@@ -1,0 +1,11 @@
+{
+  "name": "injector",
+  "command": "node",
+  "args": [
+    "main.mjs"
+  ],
+  "restart_policy": "always",
+  "health_check": {
+    "type": "process"
+  }
+}

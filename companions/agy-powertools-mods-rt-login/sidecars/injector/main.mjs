@@ -1,0 +1,450 @@
+import { existsSync, readFileSync, realpathSync, watch } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import {
+  PLUGIN_ID,
+  PLUGIN_VERSION,
+  atomicWriteJson,
+  loadOrInitRtState,
+  resolveDevToolsPortFile,
+  resolveModPaths,
+  sanitizeRtState,
+  statStamp
+} from '../../lib/config.mjs';
+import { importRtAccountToStore, syncActiveAccountFromRenderer } from '../../lib/rt-vault.mjs';
+import { buildRtLoginDisposePayload, buildRtLoginPayload } from '../../lib/ui-payload.mjs';
+
+const LOOPBACK_HTTPS_RE = /^https:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\//i;
+const BINDING_NAME = '__ptmodRtLoginSend';
+const RECEIVE_FN_NAME = '__ptmodRtLoginReceive';
+
+function isHubPageTarget(target) {
+  if (!target || target.type !== 'page') return false;
+  return LOOPBACK_HTTPS_RE.test(String(target.url || ''));
+}
+
+function connectCdpSocket(url, timeoutMs = 4000) {
+  return new Promise((resolve, reject) => {
+    let socket;
+    try {
+      socket = new WebSocket(url);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const pending = new Map();
+    const listeners = new Set();
+    let seq = 0;
+    const timer = setTimeout(() => {
+      try { socket.close(); } catch {}
+      reject(new Error('CDP socket connect timeout'));
+    }, timeoutMs);
+
+    const failAll = () => {
+      for (const p of pending.values()) {
+        clearTimeout(p.timer);
+        p.reject(new Error('CDP socket closed'));
+      }
+      pending.clear();
+    };
+
+    socket.addEventListener('error', () => {
+      clearTimeout(timer);
+      reject(new Error('CDP socket unavailable'));
+    });
+    socket.addEventListener('close', failAll);
+    socket.addEventListener('message', event => {
+      let msg;
+      try { msg = JSON.parse(String(event.data || '')); } catch { return; }
+      if (msg.id && pending.has(msg.id)) {
+        const p = pending.get(msg.id);
+        pending.delete(msg.id);
+        clearTimeout(p.timer);
+        if (msg.error) p.reject(new Error(msg.error.message || 'CDP error'));
+        else p.resolve(msg.result);
+      } else {
+        for (const fn of listeners) {
+          try { fn(msg); } catch {}
+        }
+      }
+    });
+    socket.addEventListener('open', () => {
+      clearTimeout(timer);
+      resolve({
+        socket,
+        onEvent(fn) { listeners.add(fn); },
+        send(method, params = {}) {
+          if (socket.readyState !== WebSocket.OPEN) {
+            return Promise.reject(new Error('CDP socket not open'));
+          }
+          return new Promise((res, rej) => {
+            const id = ++seq;
+            const callTimer = setTimeout(() => {
+              pending.delete(id);
+              rej(new Error(`${method} timeout`));
+            }, method === 'Runtime.evaluate' ? 12000 : 5000);
+            pending.set(id, { resolve: res, reject: rej, timer: callTimer });
+            socket.send(JSON.stringify({ id, method, params }));
+          });
+        }
+      });
+    });
+  });
+}
+
+function readDevToolsEndpoint(portFile) {
+  try {
+    if (!existsSync(portFile)) return null;
+    const lines = readFileSync(portFile, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const port = Number(lines[0]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    const browserPath = lines[1] && lines[1].startsWith('/') ? lines[1] : '';
+    return {
+      port,
+      browserWsUrl: browserPath ? `ws://127.0.0.1:${port}${browserPath}` : '',
+      listUrl: `http://127.0.0.1:${port}/json/list`
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function startRtLoginInjector({ paths = resolveModPaths(), portFile = resolveDevToolsPortFile() } = {}) {
+  // 单实例守护：若存在旧的孤儿 Sidecar 进程持有心跳锁，先静默结束旧进程防止双连接竞争
+  if (existsSync(paths.runtimePath)) {
+    try {
+      const prev = JSON.parse(readFileSync(paths.runtimePath, 'utf8'));
+      const oldPid = Number(prev?.pid);
+      if (Number.isInteger(oldPid) && oldPid > 1 && oldPid !== process.pid && Date.now() - Number(prev?.updatedAt || 0) < 30000) {
+        try { process.kill(oldPid); } catch {}
+      }
+    } catch {}
+  }
+
+  let stopped = false;
+  let revision = 1;
+  let rtState = loadOrInitRtState(paths);
+  let stateStamp = statStamp(paths.statePath);
+
+  const clients = new Map();
+  const attachingIds = new Set();
+  let browserClient = null;
+  let browserEndpointUrl = '';
+  let browserConnecting = false;
+  let activePort = 0;
+
+  function writeHeartbeat() {
+    try {
+      atomicWriteJson(paths.runtimePath, {
+        plugin: PLUGIN_ID,
+        version: PLUGIN_VERSION,
+        pid: process.pid,
+        activePort,
+        browserWsConnected: Boolean(browserClient && browserClient.socket.readyState === WebSocket.OPEN),
+        connectedTargets: clients.size,
+        revision,
+        enabled: rtState.enabled !== false,
+        rtAccountsCount: Object.keys(rtState.accounts || {}).length,
+        updatedAt: Date.now()
+      });
+    } catch {}
+  }
+
+  async function pushStateToClients() {
+    stateStamp = statStamp(paths.statePath);
+    const expr = `globalThis.${RECEIVE_FN_NAME}?.(${JSON.stringify({ type: 'state', state: rtState })});`;
+    for (const client of clients.values()) {
+      await client.send('Runtime.evaluate', { expression: expr }).catch(() => {});
+    }
+  }
+
+  async function syncClientPayload(client) {
+    if (stopped || !client || client.syncing) return;
+    client.syncing = true;
+    try {
+      while (!stopped && client.appliedRevision !== revision) {
+        const targetRev = revision;
+        const source = buildRtLoginPayload({
+          origin: client.origin,
+          state: rtState,
+          revision: targetRev
+        });
+        if (client.scriptId) {
+          await client.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: client.scriptId }).catch(() => {});
+          client.scriptId = '';
+        }
+        if (rtState.enabled !== false) {
+          const added = await client.send('Page.addScriptToEvaluateOnNewDocument', { source });
+          client.scriptId = added?.identifier || '';
+        }
+        await client.send('Runtime.evaluate', { expression: source });
+        client.appliedRevision = targetRev;
+      }
+    } catch {
+      try { client.socket.close(); } catch {}
+      clients.delete(client.targetId);
+      writeHeartbeat();
+    } finally {
+      client.syncing = false;
+    }
+  }
+
+  async function replyToClient(client, id, payload) {
+    if (!client || stopped) return;
+    const expr = `globalThis.${RECEIVE_FN_NAME}?.(${JSON.stringify({ id, ...payload })});`;
+    await client.send('Runtime.evaluate', { expression: expr }).catch(() => {});
+  }
+
+  async function handleRpcFromUi(client, rawPayload) {
+    if (stopped) return;
+    let req;
+    try { req = JSON.parse(String(rawPayload || '{}')); } catch { return; }
+    if (!req || typeof req !== 'object' || !req.id) return;
+    const { id, method, params = {} } = req;
+
+    try {
+      if (method === 'getState') {
+        await replyToClient(client, id, { result: { state: rtState } });
+        return;
+      }
+      if (method === 'importRt') {
+        const imported = importRtAccountToStore({
+          paths,
+          rtState,
+          credentialInput: params.credentialInput,
+          email: params.email,
+          alias: params.alias,
+          switchNow: params.switchNow === true
+        });
+        stateStamp = statStamp(paths.statePath);
+        revision += 1;
+        await replyToClient(client, id, { result: { ...imported, state: rtState } });
+        await pushStateToClients();
+        writeHeartbeat();
+        return;
+      }
+      if (method === 'syncActive') {
+        const synced = syncActiveAccountFromRenderer({
+          paths,
+          rtState,
+          snapshot: params
+        });
+        if (synced.changedState) {
+          stateStamp = statStamp(paths.statePath);
+          revision += 1;
+          await pushStateToClients();
+        }
+        await replyToClient(client, id, { result: { ...synced, state: rtState } });
+        writeHeartbeat();
+        return;
+      }
+      await replyToClient(client, id, { error: `Unknown method: ${method}` });
+    } catch (err) {
+      await replyToClient(client, id, { error: err?.message || '处理 RT 请求失败' });
+    }
+  }
+
+  async function attachPageTarget(targetInfo, port) {
+    const targetId = String(targetInfo?.targetId || targetInfo?.id || '');
+    if (!targetId || stopped || clients.has(targetId) || attachingIds.has(targetId)) return;
+    if (!isHubPageTarget(targetInfo)) return;
+
+    const wsUrl = targetInfo.webSocketDebuggerUrl || `ws://127.0.0.1:${port}/devtools/page/${targetId}`;
+    let origin = '';
+    try { origin = new URL(targetInfo.url).origin; } catch { return; }
+
+    attachingIds.add(targetId);
+    try {
+      const conn = await connectCdpSocket(wsUrl);
+      if (stopped) {
+        conn.socket.close();
+        return;
+      }
+      await conn.send('Page.enable');
+      await conn.send('Runtime.enable');
+      await conn.send('Runtime.addBinding', { name: BINDING_NAME }).catch(() => {});
+
+      const client = {
+        targetId,
+        origin,
+        endpoint: wsUrl,
+        socket: conn.socket,
+        send: conn.send,
+        scriptId: '',
+        appliedRevision: 0,
+        syncing: false
+      };
+      conn.onEvent(msg => {
+        if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === BINDING_NAME) {
+          void handleRpcFromUi(client, msg.params.payload);
+        }
+      });
+      conn.socket.addEventListener('close', () => {
+        if (clients.get(targetId) === client) {
+          clients.delete(targetId);
+          writeHeartbeat();
+        }
+      });
+      clients.set(targetId, client);
+      await syncClientPayload(client);
+      writeHeartbeat();
+    } catch {} finally {
+      attachingIds.delete(targetId);
+    }
+  }
+
+  async function ensureBrowserDiscovery() {
+    if (stopped || browserConnecting) return;
+    const ep = readDevToolsEndpoint(portFile);
+    if (!ep) return;
+    activePort = ep.port;
+    if (!ep.browserWsUrl) return;
+    if (browserClient && browserClient.socket.readyState === WebSocket.OPEN && browserEndpointUrl === ep.browserWsUrl) {
+      return;
+    }
+
+    browserConnecting = true;
+    try { browserClient?.socket?.close?.(); } catch {}
+    browserClient = null;
+    try {
+      const conn = await connectCdpSocket(ep.browserWsUrl, 3500);
+      if (stopped) {
+        conn.socket.close();
+        return;
+      }
+      browserClient = conn;
+      browserEndpointUrl = ep.browserWsUrl;
+      conn.onEvent(msg => {
+        if (msg.method === 'Target.targetCreated' || msg.method === 'Target.targetInfoChanged') {
+          const info = msg.params?.targetInfo;
+          if (isHubPageTarget(info)) {
+            void attachPageTarget(info, ep.port);
+          }
+        }
+      });
+      conn.socket.addEventListener('close', () => {
+        if (browserClient === conn) {
+          browserClient = null;
+          browserEndpointUrl = '';
+          writeHeartbeat();
+        }
+      });
+      await conn.send('Target.setDiscoverTargets', { discover: true });
+      writeHeartbeat();
+    } catch {} finally {
+      browserConnecting = false;
+    }
+  }
+
+  let polling = false;
+  async function pollTargets() {
+    if (stopped || polling) return;
+    polling = true;
+    try {
+      const nextStamp = statStamp(paths.statePath);
+      if (nextStamp && nextStamp !== stateStamp) {
+        stateStamp = nextStamp;
+        try {
+          const reloaded = sanitizeRtState(JSON.parse(readFileSync(paths.statePath, 'utf8')));
+          rtState = reloaded;
+          revision += 1;
+          for (const client of clients.values()) {
+            void syncClientPayload(client);
+          }
+        } catch {}
+      }
+
+      await ensureBrowserDiscovery();
+      const ep = readDevToolsEndpoint(portFile);
+      if (!ep) {
+        writeHeartbeat();
+        return;
+      }
+      activePort = ep.port;
+
+      const controller = new AbortController();
+      const abortTimer = setTimeout(() => controller.abort(), 2500);
+      let targets = [];
+      try {
+        const res = await fetch(ep.listUrl, { signal: controller.signal });
+        if (res.ok) targets = await res.json();
+      } catch {} finally {
+        clearTimeout(abortTimer);
+      }
+
+      if (Array.isArray(targets)) {
+        for (const t of targets) {
+          if (isHubPageTarget(t)) {
+            await attachPageTarget(t, ep.port);
+          }
+        }
+      }
+      writeHeartbeat();
+    } finally {
+      polling = false;
+    }
+  }
+
+  let fsWatcher = null;
+  try {
+    fsWatcher = watch(paths.dataDir, (_event, filename) => {
+      if (!filename || String(filename).toLowerCase().includes('state.json')) {
+        void pollTargets();
+      }
+    });
+  } catch {}
+
+  const pollTimer = setInterval(() => {
+    void pollTargets();
+  }, 3500);
+
+  let burstCount = 0;
+  const burstTimer = setInterval(() => {
+    burstCount += 1;
+    if (stopped || clients.size > 0 || burstCount > 20) {
+      clearInterval(burstTimer);
+      return;
+    }
+    void pollTargets();
+  }, 250);
+
+  void pollTargets();
+
+  async function stop() {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(pollTimer);
+    clearInterval(burstTimer);
+    try { fsWatcher?.close?.(); } catch {}
+    const disposeExpr = buildRtLoginDisposePayload();
+    for (const client of clients.values()) {
+      try {
+        if (client.scriptId) {
+          await client.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: client.scriptId }).catch(() => {});
+        }
+        await client.send('Runtime.evaluate', { expression: disposeExpr }).catch(() => {});
+        client.socket.close();
+      } catch {}
+    }
+    clients.clear();
+    try { browserClient?.socket?.close?.(); } catch {}
+  }
+
+  return { stop };
+}
+
+const isMain = (() => {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) {
+  const runtime = startRtLoginInjector();
+  const shutdown = () => {
+    void runtime.stop().finally(() => process.exit(0));
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}

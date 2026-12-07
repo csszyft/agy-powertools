@@ -1,0 +1,10 @@
+{
+  "name": "agy-powertools-mods-rt-login",
+  "displayName": "RT Account Login for Powertools",
+  "version": "1.1.0",
+  "description": "个人自用本地 RT 凭据导入与账号同步伴生插件：支持 Refresh Token 保存与无感切号、超长头像自动缩略、切换后配额与用量自动对齐，以及纯本地零网络语音权限识别与标签分类。",
+  "author": {
+    "name": "Personal Mod"
+  },
+  "logo": "assets/logo.svg"
+}

@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "mods": [
+    {
+      "id": "agy-powertools-mods-custom-ui",
+      "name": "Custom UI Mod for Powertools",
+      "author": "csszyft",
+      "repoUrl": "https://github.com/csszyft/agy-powertools/tree/main/companions/agy-powertools-mods-custom-ui",
+      "releasesUrl": "https://github.com/csszyft/agy-powertools/releases",
+      "category": "theme",
+      "summary": {
+        "zh-CN": "个人专属界面增强伴生插件：左下角账号弹窗与主面板 Gemini / 5H / 周配额筛选独立存储、模型思考深度快捷菜单、缓存 TTL 倒计时环、账号 5H 倒计时与本地遥测未关提醒（Fork 版默认安装）。",
+        "en": "Custom UI companion mod: independent popover vs main panel quota filters, quick effort picker, cache TTL ring, 5H countdown, and local telemetry reminder (installed by default in Fork edition)."
+      },
+      "riskNote": {
+        "zh-CN": "Fork 仓统一维护的独立伴生插件，仅通过本机 DevTools CDP 注入前端界面增强，零外部网络请求。",
+        "en": "Unified fork companion plugin injecting local UI enhancements over DevTools CDP with zero external network requests."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-rt-login",
+      "name": "RT Account Login for Powertools",
+      "author": "csszyft",
+      "repoUrl": "https://github.com/csszyft/agy-powertools/tree/main/companions/agy-powertools-mods-rt-login",
+      "releasesUrl": "https://github.com/csszyft/agy-powertools/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "纯本地离线 Refresh Token / JSON 凭据导入与无感切号伴生插件：支持 RT 离线落盘、超长头像自动缩略、切号后配额与用量自动对齐，以及纯本地语音权限识别（Fork 版默认安装）。",
+        "en": "Local offline Refresh Token & credential JSON import companion mod with avatar compaction, post-switch quota alignment, and local voice capability tagging (installed by default in Fork edition)."
+      },
+      "riskNote": {
+        "zh-CN": "Fork 仓统一维护的独立伴生插件，所有凭据仅在本地凭据库与插件数据目录处理，不上传任何第三方服务器。",
+        "en": "Unified fork companion plugin processing credentials strictly inside local system vault and plugin data directories."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-greeting",
+      "name": "Custom Greeting for Powertools",
+      "author": "csszyft",
+      "repoUrl": "https://github.com/csszyft/agy-powertools/tree/main/companions/agy-powertools-mods-greeting",
+      "releasesUrl": "https://github.com/csszyft/agy-powertools/releases",
+      "category": "theme",
+      "summary": {
+        "zh-CN": "首屏问候语称呼个性化定制伴生插件：支持自定义首屏问候称呼、无闪烁热更新与中英繁多语言自适应（Fork 版默认安装）。",
+        "en": "Start-screen greeting honorific customization companion mod with zero-flicker live updates and multilingual support (installed by default in Fork edition)."
+      },
+      "riskNote": {
+        "zh-CN": "Fork 仓统一维护的独立伴生插件，纯前端文本节点定制，零网络访问。",
+        "en": "Unified fork companion plugin customizing start-screen greeting text locally with zero network access."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
+    }
+  ]
+}
