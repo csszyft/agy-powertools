@@ -42,12 +42,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          PRERELEASE_FLAG=""
-          if echo "$TAG" | grep -Eq -- '-(alpha|beta|rc)'; then
-            PRERELEASE_FLAG="--prerelease"
-          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --prerelease=false --latest
           else
-            gh release create "$TAG" dist/* --title "$TAG" --generate-notes $PRERELEASE_FLAG
+            gh release create "$TAG" dist/* --title "$TAG" --generate-notes --latest
           fi
