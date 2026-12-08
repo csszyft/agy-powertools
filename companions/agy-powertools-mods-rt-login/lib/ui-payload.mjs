@@ -1,8 +1,17 @@
 import { PLUGIN_VERSION, sanitizeRtState } from './config.mjs';
 
-function ptmodRtLoginRunner(expectedOrigin, initialState, revision) {
+function ptmodRtLoginRunner(expectedOrigin, initialState, revision, pluginVersion = '1.2.1') {
   if (typeof window !== 'object' || window !== window.top) return;
   if (expectedOrigin && location.origin !== expectedOrigin) return;
+
+  let prevDialogRtActive = false;
+  let prevDialogCredValue = '';
+  try {
+    const prevRtTab = document.querySelector('[data-testid="agy-add-account-dialog"] [data-testid="agy-add-account-tab-rt"]');
+    const prevInput = document.querySelector('[data-testid="agy-add-account-dialog"] [data-testid="agy-add-account-rt-input"]');
+    prevDialogRtActive = prevRtTab?.getAttribute('aria-selected') === 'true';
+    prevDialogCredValue = typeof prevInput?.value === 'string' ? prevInput.value : '';
+  } catch {}
 
   try { globalThis.__ptmodRtLogin?.dispose?.(); } catch {}
 
@@ -12,7 +21,7 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision) {
 
   let modState = initialState && typeof initialState === 'object' ? initialState : { enabled: true, accounts: {} };
   if (modState.enabled === false) {
-    globalThis.__ptmodRtLogin = { version: '1.1.0', revision, active: false, dispose() {} };
+    globalThis.__ptmodRtLogin = { version: pluginVersion, revision, active: false, dispose() {} };
     return;
   }
 
@@ -369,44 +378,274 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision) {
     });
   }
 
-  // 5. 纯本地 JSON 凭据邮箱、备注与语音权限提示解析
-  function extractLocalRtHints(rawText) {
-    const trimmed = String(rawText || '').trim();
-    if (!trimmed) return { email: '', alias: '', missingAiCodeScope: null };
-    let candidate = trimmed;
+  // 5. 纯本地 JSON / 数组 / 自由文本凭据邮箱、备注、标签与语音权限即时解析
+  function decodeUtf8Base64(b64) {
+    try {
+      const raw = String(b64 || '').replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+      if (!raw || raw.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw) || typeof atob !== 'function') return '';
+      const unpadded = raw.replace(/=+$/, '');
+      if (unpadded.length % 4 === 1) return '';
+      const padded = unpadded + '='.repeat((4 - (unpadded.length % 4)) % 4);
+      const bin = atob(padded);
+      if (typeof TextDecoder === 'function') {
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+      }
+      return bin;
+    } catch {
+      return '';
+    }
+  }
+
+  function decodeLocalJwtEmail(jwt) {
+    if (typeof jwt !== 'string' || !jwt.includes('.')) return '';
+    const parts = jwt.trim().split('.');
+    if (parts.length < 2) return '';
+    try {
+      const payload = JSON.parse(decodeUtf8Base64(parts[1]));
+      return normalizeEmail(payload?.email);
+    } catch {
+      return '';
+    }
+  }
+
+  function extractLocalRtHints(rawText, _depth = 0) {
+    const empty = { count: 0, email: '', emails: [], alias: '', tags: [], tierLabel: '', missingAiCodeScope: null };
+    if (_depth > 3) return empty;
+    let candidate = String(rawText || '').trim();
+    if (!candidate) return empty;
+
+    const fenceMatch = candidate.match(/^```(?:json|jsonc|jsonl|txt|text)?\s*([\s\S]*?)\s*```$/i);
+    if (fenceMatch?.[1]) candidate = fenceMatch[1].trim();
+    if (!candidate.startsWith('{') && !candidate.startsWith('[') && (
+      (candidate.startsWith('"') && candidate.endsWith('"')) ||
+      (candidate.startsWith("'") && candidate.endsWith("'"))
+    )) {
+      candidate = candidate.slice(1, -1).trim();
+    }
+    if (!candidate) return empty;
+
     if (/^go-keyring-base64:/i.test(candidate)) {
-      const b64 = candidate.slice('go-keyring-base64:'.length).trim();
-      try { if (typeof atob === 'function') candidate = atob(b64).trim(); } catch { return { email: '', alias: '', missingAiCodeScope: null }; }
+      const decoded = decodeUtf8Base64(candidate.slice('go-keyring-base64:'.length));
+      return decoded ? extractLocalRtHints(decoded, _depth + 1) : empty;
     }
-    if (!candidate.startsWith('{')) return { email: '', alias: '', missingAiCodeScope: null };
-    let obj;
-    try { obj = JSON.parse(candidate); } catch { return { email: '', alias: '', missingAiCodeScope: null }; }
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { email: '', alias: '', missingAiCodeScope: null };
-    const emailCandidates = [
-      obj.id_token_email, obj.email, obj.account?.email,
-      obj.credentials?.id_token_email, obj.credentials?.email,
-      obj.envelope?.id_token_email, obj.envelope?.email, obj.token?.id_token_email
-    ];
-    let email = '';
-    for (const c of emailCandidates) {
-      const clean = normalizeEmail(c);
-      if (clean) { email = clean; break; }
+
+    const parseJsonLenient = src => {
+      try {
+        return { ok: true, value: JSON.parse(src) };
+      } catch {
+        if (src.startsWith('{') || src.startsWith('[')) {
+          try { return { ok: true, value: JSON.parse(src.replace(/,\s*([}\]])/g, '$1')) }; } catch {}
+        }
+        return { ok: false, value: null };
+      }
+    };
+
+    const isValidRt = val => {
+      const s = typeof val === 'string' ? val.trim() : '';
+      return Boolean(s && s.length >= 10 && s.length <= 4096 && !/[@\s\x00-\x1f\x7f]/.test(s));
+    };
+
+    const parseOneObj = obj => {
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+      let nested = null;
+      if (typeof obj.envelope === 'string' && obj.envelope.trim()) {
+        const sub = extractLocalRtHints(obj.envelope, _depth + 1);
+        if (sub.count > 0) nested = sub;
+      } else if (obj.envelope && typeof obj.envelope === 'object' && !Array.isArray(obj.envelope)) {
+        nested = parseOneObj(obj.envelope);
+      }
+      let innerWsl = null;
+      if (typeof obj.token === 'string' && obj.token.trim()) {
+        const dec = decodeUtf8Base64(obj.token);
+        if (dec && (dec.trim().startsWith('{') || dec.trim().startsWith('['))) {
+          const sub = extractLocalRtHints(dec, _depth + 1);
+          if (sub.count > 0) innerWsl = sub;
+        }
+      }
+      const tokenObj = obj.token && typeof obj.token === 'object' && !Array.isArray(obj.token) ? obj.token : null;
+      const credsObj = obj.credentials && typeof obj.credentials === 'object' && !Array.isArray(obj.credentials) ? obj.credentials : null;
+      const credsTokenObj = credsObj?.token && typeof credsObj.token === 'object' && !Array.isArray(credsObj.token) ? credsObj.token : null;
+      const acctObj = obj.account && typeof obj.account === 'object' && !Array.isArray(obj.account) ? obj.account : null;
+
+      const rtCandidates = [
+        tokenObj?.refresh_token, tokenObj?.refreshToken,
+        obj.refresh_token, obj.refreshToken, obj.rt, obj.refresh,
+        credsTokenObj?.refresh_token, credsTokenObj?.refreshToken,
+        credsObj?.refresh_token, credsObj?.refreshToken
+      ];
+      const hasRt = rtCandidates.some(isValidRt) || Boolean(innerWsl?.count) || Boolean(nested?.count);
+      if (!hasRt) return null;
+
+      const emailCandidates = [
+        obj.id_token_email, obj.email, obj.user_email, obj.mail,
+        acctObj?.email, credsObj?.id_token_email, credsObj?.email,
+        tokenObj?.id_token_email, tokenObj?.email,
+        innerWsl?.email, nested?.email
+      ];
+      let email = '';
+      for (const c of emailCandidates) {
+        const clean = normalizeEmail(c);
+        if (clean) { email = clean; break; }
+      }
+      if (!email) {
+        email = decodeLocalJwtEmail(obj.id_token)
+          || decodeLocalJwtEmail(tokenObj?.id_token)
+          || decodeLocalJwtEmail(credsObj?.id_token)
+          || decodeLocalJwtEmail(credsTokenObj?.id_token)
+          || '';
+      }
+
+      const aliasCandidates = [
+        acctObj?.alias, obj.alias, acctObj?.note, obj.note, obj.remark, obj.comment,
+        innerWsl?.alias, nested?.alias
+      ];
+      let alias = '';
+      for (const c of aliasCandidates) {
+        if (typeof c === 'string' && c.trim()) { alias = c.trim().slice(0, 40); break; }
+      }
+
+      const rawTags = obj.tags ?? acctObj?.tags ?? obj.tag;
+      const tags = (Array.isArray(rawTags) ? rawTags : (typeof rawTags === 'string' ? rawTags.split(/[,，]+/) : []))
+        .map(t => String(t ?? '').trim().slice(0, 32))
+        .filter(Boolean)
+        .slice(0, 8);
+
+      const rawTier = obj.tier ?? acctObj?.tier ?? obj.plan ?? acctObj?.plan;
+      let tierLabel = '';
+      if (rawTier && typeof rawTier === 'object' && !Array.isArray(rawTier) && (rawTier.id || rawTier.name)) {
+        const rawT = `${rawTier.id || ''} ${rawTier.name || ''}`;
+        if (/ultra/i.test(rawT)) {
+          tierLabel = rawTier.multiplier === 20 ? 'Ultra 20x' : (rawTier.multiplier === 5 ? 'Ultra 5x' : 'Ultra');
+        } else if (/pro/i.test(rawT)) tierLabel = 'Pro';
+        else if (/plus/i.test(rawT)) tierLabel = 'Plus';
+        else if (/free/i.test(rawT)) tierLabel = 'Free';
+      } else {
+        const tierTokens = [
+          ...(typeof rawTier === 'string' ? [rawTier] : []),
+          ...tags
+        ].map(s => String(s || '').trim().toLowerCase()).filter(Boolean);
+        const hasTok = re => tierTokens.some(t => re.test(t));
+        const hasUltra = hasTok(/^(?:google[\s_-]*ai[\s_-]*)?ultra(?:[\s_-]*(?:5x|20x|tier|plan))?$|^g1-ultra-tier$/i);
+        if (hasTok(/^(?:google[\s_-]*ai[\s_-]*)?ultra[\s_-]*20x$/i) || (hasUltra && hasTok(/^20x$/i))) tierLabel = 'Ultra 20x';
+        else if (hasTok(/^(?:google[\s_-]*ai[\s_-]*)?ultra[\s_-]*5x$/i) || (hasUltra && hasTok(/^5x$/i))) tierLabel = 'Ultra 5x';
+        else if (hasUltra) tierLabel = 'Ultra';
+        else if (hasTok(/^(?:(?:google[\s_-]*)?ai[\s_-]*)?pro(?:[\s_-]*(?:tier|plan))?$|^g1-pro-tier$/i)) tierLabel = 'Pro';
+        else if (hasTok(/^(?:(?:google[\s_-]*)?ai[\s_-]*)?plus(?:[\s_-]*(?:tier|plan))?$|^g1-plus-tier$/i)) tierLabel = 'Plus';
+        else if (hasTok(/^(?:(?:google[\s_-]*)?ai[\s_-]*)?free(?:[\s_-]*(?:tier|plan))?$|^free-tier$/i)) tierLabel = 'Free';
+      }
+
+      const parseScopeArr = v => Array.isArray(v)
+        ? v.map(s => String(s || '').trim()).filter(Boolean)
+        : (typeof v === 'string' && v.trim() ? v.trim().split(/[\s,]+/).filter(Boolean) : null);
+      const scopes = parseScopeArr(obj.grantedScopes) || parseScopeArr(obj.granted_scopes) || parseScopeArr(obj.scopes)
+        || parseScopeArr(obj.scope) || parseScopeArr(tokenObj?.grantedScopes) || parseScopeArr(tokenObj?.scopes) || parseScopeArr(tokenObj?.scope)
+        || parseScopeArr(credsObj?.grantedScopes) || parseScopeArr(credsObj?.scopes) || parseScopeArr(credsObj?.scope) || null;
+      const missingAiCodeScope = scopes && scopes.length
+        ? !scopes.some(s => s === 'https://www.googleapis.com/auth/aicode' || /(?:^|\/)aicode$/i.test(s))
+        : (innerWsl?.missingAiCodeScope ?? nested?.missingAiCodeScope ?? null);
+
+      return { email, alias, tags, tierLabel, missingAiCodeScope };
+    };
+
+    const summarizeItems = items => {
+      if (!items.length) return empty;
+      const first = items[0];
+      return {
+        count: items.length,
+        email: first.email || '',
+        emails: [...new Set(items.map(x => x.email).filter(Boolean))],
+        alias: first.alias || '',
+        tags: first.tags || [],
+        tierLabel: first.tierLabel || '',
+        missingAiCodeScope: first.missingAiCodeScope ?? null
+      };
+    };
+
+    if (candidate.startsWith('[')) {
+      const res = parseJsonLenient(candidate);
+      if (!res.ok || !Array.isArray(res.value)) return empty;
+      const items = [];
+      for (const entry of res.value) {
+        if (typeof entry === 'string') {
+          const sub = extractLocalRtHints(entry, _depth + 1);
+          if (sub.count > 0) {
+            if (sub.emails.length > 1) {
+              for (const em of sub.emails) {
+                items.push({ email: em, alias: sub.alias, tags: sub.tags, tierLabel: sub.tierLabel, missingAiCodeScope: sub.missingAiCodeScope });
+              }
+            } else {
+              for (let k = 0; k < sub.count; k += 1) {
+                items.push({ email: k === 0 ? sub.email : '', alias: sub.alias, tags: sub.tags, tierLabel: sub.tierLabel, missingAiCodeScope: sub.missingAiCodeScope });
+              }
+            }
+          }
+        } else {
+          const one = parseOneObj(entry);
+          if (one) items.push(one);
+        }
+      }
+      return summarizeItems(items);
     }
-    const aliasCandidates = [obj.account?.alias, obj.alias, obj.account?.name];
-    let alias = '';
-    for (const c of aliasCandidates) {
-      if (typeof c === 'string' && c.trim()) { alias = c.trim().slice(0, 40); break; }
+
+    if (candidate.startsWith('{')) {
+      const res = parseJsonLenient(candidate);
+      if (res.ok && res.value && typeof res.value === 'object' && !Array.isArray(res.value)) {
+        const one = parseOneObj(res.value);
+        if (one) return summarizeItems([one]);
+        const listField = [res.value.accounts, res.value.items, res.value.list, res.value.data, res.value.credentials]
+          .find(v => Array.isArray(v) && v.length > 0);
+        if (listField) {
+          return extractLocalRtHints(JSON.stringify(listField), _depth + 1);
+        }
+        return empty;
+      }
+      const multiRes = parseJsonLenient(`[${candidate.replace(/}\s*\r?\n\s*{/g, '},{')}]`);
+      if (multiRes.ok && Array.isArray(multiRes.value)) {
+        return extractLocalRtHints(JSON.stringify(multiRes.value), _depth + 1);
+      }
+      return empty;
     }
-    const parseScopeArr = v => Array.isArray(v)
-      ? v.map(s => String(s || '').trim()).filter(Boolean)
-      : (typeof v === 'string' && v.trim() ? v.trim().split(/[\s,]+/).filter(Boolean) : null);
-    const scopes = parseScopeArr(obj.grantedScopes) || parseScopeArr(obj.granted_scopes) || parseScopeArr(obj.scopes)
-      || parseScopeArr(obj.scope) || parseScopeArr(obj.token?.scopes) || parseScopeArr(obj.token?.scope)
-      || parseScopeArr(obj.credentials?.scopes) || parseScopeArr(obj.credentials?.scope) || null;
-    const missingAiCodeScope = scopes && scopes.length
-      ? !scopes.some(s => s === 'https://www.googleapis.com/auth/aicode' || /(?:^|\/)aicode$/i.test(s))
-      : null;
-    return { email, alias, missingAiCodeScope };
+
+    if (isValidRt(candidate)) {
+      return { count: 1, email: '', emails: [], alias: '', tags: [], tierLabel: '', missingAiCodeScope: null };
+    }
+
+    const extractAfterEmailStrip = src => {
+      const preSplit = src.replace(/-{2,}|[|,;\t]+/g, ' ');
+      const emails = [...new Set([...preSplit.matchAll(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g)].map(m => normalizeEmail(m[1])).filter(Boolean))];
+      const stripped = preSplit
+        .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, ' ')
+        .replace(/:/g, ' ');
+      const rts = [...stripped.matchAll(/(1\/\/[A-Za-z0-9_-]{20,4000})/g)]
+        .map(m => m[1].replace(/-+$/, ''))
+        .filter(isValidRt);
+      return { emails, rts };
+    };
+
+    const lines = candidate.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    if (lines.length > 1) {
+      const lineItems = [];
+      let allOk = true;
+      for (const line of lines) {
+        const { emails, rts } = extractAfterEmailStrip(line);
+        if (rts.length === 1 && emails.length === 1) {
+          lineItems.push({ email: emails[0], alias: '', tags: [], tierLabel: '', missingAiCodeScope: null });
+        } else {
+          allOk = false;
+          break;
+        }
+      }
+      if (allOk && lineItems.length > 0) return summarizeItems(lineItems);
+    }
+
+    const { emails, rts } = extractAfterEmailStrip(candidate);
+    if (rts.length === 1 && emails.length <= 1) {
+      return { count: 1, email: emails[0] || '', emails, alias: '', tags: [], tierLabel: '', missingAiCodeScope: null };
+    }
+
+    return empty;
   }
 
   // 6. 账号列表与侧栏切号浮窗：挂载 OAuth / RT 三态语音权限徽章
@@ -452,8 +691,10 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision) {
   function syncAccountMethodBadges() {
     const accounts = globalThis.__agyPowertools?.accounts?.accounts;
     if (!Array.isArray(accounts) || !accounts.length) return;
+    const byId = new Map();
     const byEmail = new Map();
     for (const acct of accounts) {
+      if (typeof acct?.id === 'string' && acct.id) byId.set(acct.id, acct);
       const em = normalizeEmail(acct?.email);
       if (em) byEmail.set(em, acct);
     }
@@ -466,15 +707,21 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision) {
       const parent = planEl.parentElement;
       if (!parent || parent.querySelector('[data-testid="agy-account-login-method"]:not([data-ptmod-rt-badge="1"])')) continue;
 
-      const row = planEl.closest('tr, .pt-acct-pop-item, [data-testid^="agy-account-card-"], [data-testid^="agy-account-row-"]') || parent.parentElement?.parentElement;
+      const row = planEl.closest('[data-testid^="agy-account-card-"], [data-testid^="agy-account-row-"], tr, .pt-acct-pop-item') || parent.parentElement?.parentElement;
       if (!row) continue;
 
       let matchedAcct = null;
-      const rowText = String(row.textContent || '').toLowerCase();
-      for (const [em, acct] of byEmail.entries()) {
-        if (rowText.includes(em)) {
-          matchedAcct = acct;
-          break;
+      const tid = row.getAttribute?.('data-testid') || '';
+      const idMatch = tid.match(/^agy-account-(?:row|card)-(.+)$/);
+      if (idMatch?.[1] && byId.has(idMatch[1])) {
+        matchedAcct = byId.get(idMatch[1]);
+      } else {
+        const rowEmails = String(row.textContent || '').toLowerCase().match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g) || [];
+        for (const em of rowEmails) {
+          if (byEmail.has(em)) {
+            matchedAcct = byEmail.get(em);
+            break;
+          }
         }
       }
       const spec = resolveBadgeSpec(matchedAcct);
@@ -563,7 +810,10 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision) {
     credTextarea.spellcheck = false;
     credTextarea.autocomplete = 'off';
     credTextarea.setAttribute('data-testid', 'agy-add-account-rt-input');
-    credTextarea.placeholder = uiText('粘贴 1//... 裸 Refresh Token 或包含 refresh_token 的 JSON', 'Paste a raw 1//... Refresh Token or JSON containing refresh_token');
+    credTextarea.placeholder = uiText(
+      '粘贴 1//... 裸 Refresh Token、凭据 JSON 对象或 [...] 凭据数组',
+      'Paste a raw 1//... Refresh Token, credential JSON object, or [...] JSON array'
+    );
     credField.append(credLabel, credTextarea);
 
     const emailField = document.createElement('label');
@@ -572,7 +822,8 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision) {
     emailLabel.className = 'ptmod-rt-label';
     emailLabel.textContent = uiText('账号邮箱（粘贴裸 RT 时必填，JSON 自动提取）', 'Account email (required for raw RT, auto-extracted from JSON)');
     const emailInput = document.createElement('input');
-    emailInput.type = 'email';
+    emailInput.type = 'text';
+    emailInput.inputMode = 'email';
     emailInput.className = 'ptmod-rt-input';
     emailInput.autocomplete = 'off';
     emailInput.setAttribute('data-testid', 'agy-add-account-rt-email');
@@ -617,6 +868,12 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision) {
 
     let mode = 'oauth';
     let submitting = false;
+    let lastAutoEmail = '';
+    let lastAutoAlias = '';
+    let emailManuallyEdited = false;
+    let aliasManuallyEdited = false;
+    const defaultSaveText = () => uiText('仅保存账号', 'Save only');
+    const defaultSwitchText = () => uiText('导入并立即切换', 'Import & switch now');
 
     const setOAuthChildrenVisible = visible => {
       for (const child of Array.from(form.children)) {
@@ -645,23 +902,93 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision) {
     };
 
     const updateHints = () => {
-      const hints = extractLocalRtHints(credTextarea.value);
-      if (hints.email && !emailInput.value.trim()) emailInput.value = hints.email;
-      if (hints.alias && !aliasInput.value.trim()) aliasInput.value = hints.alias;
-      if (hints.missingAiCodeScope === false) {
+      const rawVal = credTextarea.value;
+      const hints = extractLocalRtHints(rawVal);
+
+      if (hints.count > 1) {
+        const preview = hints.emails.length > 0
+          ? (hints.emails.length <= 2
+            ? hints.emails.join(', ')
+            : `${hints.emails.slice(0, 2).join(', ')} 等 ${hints.count} 个账号`)
+          : uiText(`共 ${hints.count} 个账号凭据`, `${hints.count} account credentials`);
+        emailInput.readOnly = true;
+        emailInput.value = preview;
+        lastAutoEmail = preview;
+        if (!aliasManuallyEdited && aliasInput.value.trim() === lastAutoAlias) {
+          aliasInput.value = '';
+          lastAutoAlias = '';
+        }
+        saveBtn.textContent = uiText(`批量保存 (${hints.count})`, `Save all (${hints.count})`);
+        switchBtn.textContent = uiText(`导入全部并切至首号`, `Import all & switch to 1st`);
+      } else {
+        if (emailInput.readOnly) {
+          emailInput.readOnly = false;
+          if (emailInput.value === lastAutoEmail) {
+            emailInput.value = '';
+            lastAutoEmail = '';
+          }
+        }
+        saveBtn.textContent = defaultSaveText();
+        switchBtn.textContent = defaultSwitchText();
+
+        if (hints.email) {
+          if (!emailManuallyEdited || !emailInput.value.trim() || emailInput.value.trim() === lastAutoEmail) {
+            emailInput.value = hints.email;
+            lastAutoEmail = hints.email;
+            emailManuallyEdited = false;
+          }
+        } else if (!emailManuallyEdited && emailInput.value.trim() === lastAutoEmail) {
+          emailInput.value = '';
+          lastAutoEmail = '';
+        }
+
+        if (hints.alias) {
+          if (!aliasManuallyEdited || !aliasInput.value.trim() || aliasInput.value.trim() === lastAutoAlias) {
+            aliasInput.value = hints.alias;
+            lastAutoAlias = hints.alias;
+            aliasManuallyEdited = false;
+          }
+        } else if (!aliasManuallyEdited && aliasInput.value.trim() === lastAutoAlias) {
+          aliasInput.value = '';
+          lastAutoAlias = '';
+        }
+      }
+
+      if (hints.count > 1) {
         scopeNotice.className = 'ptmod-rt-ok-box';
         scopeNotice.style.display = 'block';
         scopeNotice.textContent = uiText(
-          '已本地识别该凭据包含原生语音权限（aicode），切换后与常规授权完全一致。',
-          'Verified locally: this credential includes native voice dictation scope (aicode).'
+          `已自动识别 ${hints.count} 个账号凭据数组，可一键批量保存或导入后切至首个账号。`,
+          `Auto-detected ${hints.count} account credentials in JSON array; ready for batch import.`
         );
       } else if (hints.missingAiCodeScope === true) {
         scopeNotice.className = 'ptmod-rt-warn-box';
         scopeNotice.style.display = 'block';
-        scopeNotice.textContent = uiText(
-          '提示：检测到该凭据未包含语音专属权限（aicode），对话与配额正常，原生语音输入不可用。',
+        const prefix = hints.email
+          ? uiText(`已识别账号 ${hints.email} · `, `Detected ${hints.email} · `)
+          : '';
+        scopeNotice.textContent = prefix + uiText(
+          '检测到该凭据未包含语音专属权限（aicode），对话与配额正常，原生语音输入不可用。',
           'Note: This token lacks the voice dictation scope (aicode); chat and quota work normally.'
         );
+      } else if (hints.missingAiCodeScope === false) {
+        scopeNotice.className = 'ptmod-rt-ok-box';
+        scopeNotice.style.display = 'block';
+        const prefix = hints.email
+          ? uiText(`已自动识别 ${hints.email} · `, `Auto-detected ${hints.email} · `)
+          : '';
+        scopeNotice.textContent = prefix + uiText(
+          '已本地确认该凭据包含原生语音权限（aicode），切换后与常规授权完全一致。',
+          'Verified locally: this credential includes native voice dictation scope (aicode).'
+        );
+      } else if (hints.count === 1 && (hints.email || hints.tags.length > 0 || hints.tierLabel)) {
+        scopeNotice.className = 'ptmod-rt-ok-box';
+        scopeNotice.style.display = 'block';
+        const parts = [];
+        if (hints.email) parts.push(uiText(`已自动识别邮箱：${hints.email}`, `Email: ${hints.email}`));
+        if (hints.tags.length > 0) parts.push(uiText(`标签：${hints.tags.join(', ')}`, `Tags: ${hints.tags.join(', ')}`));
+        if (hints.tierLabel) parts.push(uiText(`预设等级：${hints.tierLabel}`, `Preset tier: ${hints.tierLabel}`));
+        scopeNotice.textContent = parts.join(' · ');
       } else {
         scopeNotice.style.display = 'none';
         scopeNotice.textContent = '';
@@ -703,7 +1030,7 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision) {
       try {
         const res = await callSidecar('importRt', {
           credentialInput: rawInput,
-          email: emailInput.value.trim(),
+          email: emailInput.readOnly ? '' : emailInput.value.trim(),
           alias: aliasInput.value.trim(),
           switchNow: Boolean(switchNow)
         }, 30000);
@@ -711,9 +1038,24 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision) {
         await refreshPowertoolsAccountsAndUi({ refreshQuota: false, refreshDashboard: false });
         closeNativeModal();
 
-        const label = res?.alias ? `${res.alias} (${res.email})` : (res?.email || emailInput.value.trim());
+        const importedCount = Number(res?.importedCount) || 1;
+        const label = res?.alias ? `${res.alias} (${res.email})` : (res?.email || (emailInput.readOnly ? '' : emailInput.value.trim()));
         if (switchNow && res?.accountId) {
+          if (importedCount > 1) {
+            showPowertoolsToast(
+              uiText('批量导入账号', 'Batch import accounts'),
+              uiText(`已批量导入 ${importedCount} 个账号，正在切换至 ${label}...`, `Imported ${importedCount} accounts; switching to ${label}...`)
+            );
+          }
           await triggerPowertoolsSwitch(res.accountId);
+        } else if (importedCount > 1) {
+          showPowertoolsToast(
+            uiText('批量导入账号', 'Batch import accounts'),
+            uiText(
+              `已批量导入 ${importedCount} 个 RT 账号（新增 ${res?.createdCount ?? 0}，更新 ${res?.updatedCount ?? 0}）`,
+              `Imported ${importedCount} RT accounts (${res?.createdCount ?? 0} added, ${res?.updatedCount ?? 0} updated)`
+            )
+          );
         } else {
           const baseToast = res?.activeNeedsRelaunch
             ? uiText(`已更新当前账号 ${label} 的 RT 凭据，重启客户端后生效`, `Updated RT credentials for ${label}; restart to apply`)
@@ -742,16 +1084,42 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision) {
 
     oauthTab.addEventListener('click', () => { if (!submitting) syncModeUi('oauth'); });
     rtTab.addEventListener('click', () => { if (!submitting) syncModeUi('rt'); });
-    credTextarea.addEventListener('input', () => {
+    emailInput.addEventListener('input', () => {
+      if (emailInput.readOnly) return;
+      const cur = emailInput.value.trim();
+      emailManuallyEdited = Boolean(cur && cur !== lastAutoEmail);
+    });
+    aliasInput.addEventListener('input', () => {
+      const cur = aliasInput.value.trim();
+      aliasManuallyEdited = Boolean(cur && cur !== lastAutoAlias);
+    });
+    const onCredChanged = () => {
       if (errorBox.style.display !== 'none') errorBox.style.display = 'none';
       updateHints();
+    };
+    credTextarea.addEventListener('paste', () => {
+      emailManuallyEdited = false;
+      aliasManuallyEdited = false;
+      setTimeout(onCredChanged, 0);
     });
+    credTextarea.addEventListener('input', onCredChanged);
+    credTextarea.addEventListener('change', onCredChanged);
     cancelBtn.addEventListener('click', () => { if (!submitting) closeNativeModal(); });
     saveBtn.addEventListener('click', () => { void runImport(false); });
     switchBtn.addEventListener('click', () => { void runImport(true); });
 
     form.insertBefore(rtPanel, form.firstChild);
     form.insertBefore(tabsWrap, form.firstChild);
+
+    if (prevDialogRtActive) {
+      prevDialogRtActive = false;
+      syncModeUi('rt');
+      if (prevDialogCredValue) {
+        credTextarea.value = prevDialogCredValue;
+        prevDialogCredValue = '';
+        updateHints();
+      }
+    }
   }
 
   onCleanup(() => {
@@ -894,9 +1262,10 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision) {
   }
 
   globalThis.__ptmodRtLogin = {
-    version: '1.1.0',
+    version: pluginVersion,
     revision,
     active: true,
+    extractHints: raw => extractLocalRtHints(raw),
     get state() { return modState; },
     syncNow: () => syncActiveIdentityToSidecar(true),
     dispose() {
@@ -916,7 +1285,7 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision) {
 
 export function buildRtLoginPayload({ origin = '', state = {}, revision = 1 } = {}) {
   const cleanState = sanitizeRtState(state);
-  return `(${ptmodRtLoginRunner.toString()})(${JSON.stringify(String(origin || ''))},${JSON.stringify(cleanState)},${Number(revision) || 1});`;
+  return `(${ptmodRtLoginRunner.toString()})(${JSON.stringify(String(origin || ''))},${JSON.stringify(cleanState)},${Number(revision) || 1},${JSON.stringify(PLUGIN_VERSION)});`;
 }
 
 export function buildRtLoginDisposePayload() {

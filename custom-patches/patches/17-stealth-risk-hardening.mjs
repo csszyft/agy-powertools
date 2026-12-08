@@ -164,7 +164,7 @@ function nativeUi(text) {
   }
   edits.push(['ui-defaults-bridge-off', "externalSubagents: false, externalWorkerTarget: '',",
     "externalSubagents: false, externalSwarmBridge: false, externalWorkerTarget: '',"]);
-  edits.push(['ui-apply-options-stealth', /if\(!options\.enabled\|\|options\.officePreview!==true\|\|isOfficeSshWindow\(\)\)\{disposeOfficePreviewRuntime\(\);\}else if\(globalThis\.__agyOfficePreview\)\{syncNativeOfficePreview\(\);\}[^\n]*?adapter\.setSidebarProjectLimit\?\.\(options\.sidebarProjectLimit\);autoAllowController\?\.sync\?\.\(\);conversationCollapseController\?\.sync\?\.\(\);\};/,
+  edits.push(['ui-apply-options-stealth', /(?:if\(!options\.enabled\|\|options\.officePreview!==true\|\|isOfficeSshWindow\(\)\)\{disposeOfficePreviewRuntime\(\);\}else if\(globalThis\.__agyOfficePreview\)\{syncNativeOfficePreview\(\);\}[^\n]*?|if\(!options\.enabled\)\{cancelAutoSwitch\(\);\}[^\n]*?)adapter\.setEnabled\?\.\(options\.enabled\);[^\n]*?adapter\.setSidebarProjectLimit\?\.\(options\.sidebarProjectLimit\);autoAllowController\?\.sync\?\.\(\);conversationCollapseController\?\.sync\?\.\(\);\};/,
     match => `${marker}${match.replace(
       'adapter.setEnabled?.(options.enabled);',
       'if(!options.enabled||!options.multiAccount||!options.autoSwitchAccount){cancelAutoSwitch();}adapter.setEnabled?.(options.enabled);'

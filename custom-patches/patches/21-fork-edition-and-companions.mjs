@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyAnchorEdits, applyModule } from '../lib/patch-utils.mjs';
@@ -32,7 +33,7 @@ function patchPackageMjs(text) {
       [
         'package-skip-patch-report',
         "if(name.startsWith('docs/images/')||name.startsWith('docs/local-font/'))return;",
-        "if(name.startsWith('docs/images/')||name.startsWith('docs/local-font/')||name==='custom-patches/last-patch-report.json')return;"
+        "if(name.startsWith('docs/images/')||name.startsWith('docs/local-font/')||name==='custom-patches/last-patch-report.json'||(name.startsWith('custom-patches/')&&/(?:^|\\/)\\.[^/]+/.test(name)))return;"
       ]
     ]
   });
@@ -184,6 +185,10 @@ function patchLifecycleMjs(text) {
                   writeFileSync(modSidecar, JSON.stringify(sc, null, 2) + String.fromCharCode(10), 'utf8');
                 }
                 if (existsSync(modDst)) {
+                  for (const subDir of ['lib', 'sidecars', 'scripts', 'assets']) {
+                    const dstSub = join(modDst, subDir);
+                    if (existsSync(dstSub)) rmSync(dstSub, { recursive: true, force: true });
+                  }
                   copyPlainTree(modTmp, modDst);
                 } else {
                   renameSync(modTmp, modDst);
@@ -215,6 +220,16 @@ function patchLifecycleMjs(text) {
 }
 
 export function apply(dir) {
+  if (!existsSync(join(dir, 'plugins')) || !existsSync(join(dir, 'lib', 'companion-mods.mjs'))) {
+    return {
+      status: 'skipped',
+      reason: 'companion-mods-baseline-not-present',
+      files: [],
+      changedFiles: [],
+      addedFiles: [],
+      checkedFiles: []
+    };
+  }
   return applyModule(
     dir,
     [

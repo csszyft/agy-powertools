@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 export const PLUGIN_ID = 'agy-powertools-mods-greeting';
-export const PLUGIN_VERSION = '1.0.2';
+export const PLUGIN_VERSION = '1.0.3';
 export const MAX_HONORIFIC_LENGTH = 24;
 
 // 默认留空：不替换原生欢迎语中的账户名称，用户在外观设置填写后才生效

@@ -594,10 +594,10 @@ function ptmodGreetingRunner(expectedOrigin, rawModConfig, revision) {
     },
     dispose() {
       if (disposed) return;
-      disposed = true;
       currentEnabled = false;
       currentHonorific = '';
       try { applyOrRestoreGreeting(); } catch {}
+      disposed = true;
       abortController.abort();
       while (cleanups.length) {
         const fn = cleanups.pop();

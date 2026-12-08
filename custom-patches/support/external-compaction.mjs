@@ -89,7 +89,7 @@ function projectMessages(messages, working, repair) {
   return result;
 }
 
-export function createContextProjection({ messages, resumeSession, repair, estimate, getWindow, summarize, onStart, onCommit, now, runId, outputTokenLimit, requestedOutputTokens, signal, deadline }) {
+export function createContextProjection({ messages, resumeSession, repair, estimate, getWindow, summarize, onStart = () => {}, onCommit = () => {}, now = () => Date.now(), runId, outputTokenLimit, requestedOutputTokens, signal, deadline }) {
   let working = restore(messages, resumeSession?.workingContext);
   const priorCompactions = Array.isArray(resumeSession?.compactions) ? resumeSession.compactions : [];
   let revision = priorCompactions.reduce((max, c) => Number.isSafeInteger(c?.revision) ? Math.max(max, c.revision) : max, working?.revision || 0);

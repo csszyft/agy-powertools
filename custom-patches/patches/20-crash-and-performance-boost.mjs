@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { applyAnchorEdits, applyModule } from '../lib/patch-utils.mjs';
 import { superseded } from '../support/patch-scopes.mjs';
 
@@ -984,8 +986,29 @@ function patchNativeUi(text) {
   return edited(text, edits);
 }
 
+function patchExternalCompaction(text) {
+  if (text.includes(marker)) return { status: 'already-present' };
+  const edits = [];
+  if (text.includes('  onStart,\n  onCommit,\n  now,')) {
+    edits.push([
+      'compaction-default-callbacks',
+      '  onStart,\n  onCommit,\n  now,',
+      `  ${marker}\n  onStart = () => {},\n  onCommit = () => {},\n  now = () => Date.now(),`
+    ]);
+  }
+  if (text.includes('      candidate.summary = notes[0];') && !text.includes('CONTEXT_COMPACTION_FAILED')) {
+    edits.push([
+      'compaction-reject-blank-summary',
+      '      candidate.summary = notes[0];',
+      `      if (typeof notes[0] !== 'string' || !notes[0].trim()) {\n        throw Object.assign(new Error('No compaction summary'), { code: 'CONTEXT_COMPACTION_FAILED' });\n      }\n      candidate.summary = notes[0].trim();`
+    ]);
+  }
+  if (!edits.length) return superseded('external-compaction already hardened');
+  return edited(text, edits);
+}
+
 export function apply(dir) {
-  return applyModule(dir, [
+  const targets = [
     ['lib/native-i18n.js', patchNativeI18n],
     ['lib/native-panels.js', patchNativePanels],
     ['lib/dashboard.mjs', patchDashboard],
@@ -994,5 +1017,9 @@ export function apply(dir) {
     ['lib/analytics.mjs', patchAnalytics],
     ['lib/native-host.mjs', patchNativeHost],
     ['lib/native-ui.js', patchNativeUi]
-  ]);
+  ];
+  if (existsSync(join(dir, 'lib', 'external-compaction.mjs'))) {
+    targets.push(['lib/external-compaction.mjs', patchExternalCompaction]);
+  }
+  return applyModule(dir, targets);
 }

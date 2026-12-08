@@ -30,8 +30,12 @@ function hashRefreshLower(secret) {
 }
 
 function decodeBase64Text(encoded) {
-  const compact = String(encoded || '').replace(/\s+/g, '');
-  if (!compact || !BASE64_BODY_RE.test(compact)) return '';
+  const raw = String(encoded || '').replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  if (!raw || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw) || raw.length % 4 === 1) return '';
+  const unpadded = raw.replace(/=+$/, '');
+  if (unpadded.length % 4 === 1) return '';
+  const compact = unpadded + '='.repeat((4 - (unpadded.length % 4)) % 4);
+  if (!BASE64_BODY_RE.test(compact)) return '';
   const buf = Buffer.from(compact, 'base64');
   try {
     return buf.length ? buf.toString('utf8') : '';
@@ -73,62 +77,118 @@ export function evaluateMissingAiCodeScope(grantedScopes) {
 
 function validateBareRefreshToken(value) {
   const clean = typeof value === 'string' ? value.trim() : '';
-  return Boolean(clean && clean.length >= 10 && clean.length <= 4096 && !/[\s\x00-\x1f\x7f]/.test(clean));
+  return Boolean(clean && clean.length >= 10 && clean.length <= 4096 && !/[@\s\x00-\x1f\x7f]/.test(clean));
 }
 
-export function parseRefreshTokenInput(rawInput, _depth = 0) {
-  if (typeof rawInput !== 'string' || !rawInput.trim()) {
-    throw new Error('请输入 Refresh Token 或凭据 JSON');
+function sanitizeShortText(raw, maxLen = 40) {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+function sanitizeTagsList(raw) {
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    list = raw.split(/[,，]+/);
   }
-  if (_depth > 2) {
-    throw new Error('凭据嵌套层数过多，请提供标准凭据 JSON 或 Refresh Token');
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const clean = sanitizeShortText(String(item ?? ''), 32);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 16) break;
   }
-  let text = rawInput.trim();
-  if (!text.startsWith('{') && ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'")))) {
+  return out;
+}
+
+function inferTierFromTagsOrField(rawTier, tags = []) {
+  if (rawTier && typeof rawTier === 'object' && !Array.isArray(rawTier)) {
+    const id = sanitizeShortText(String(rawTier.id || ''), 120);
+    const name = sanitizeShortText(String(rawTier.name || ''), 120);
+    if (id || name) {
+      const out = { id, name };
+      if (rawTier.multiplier === 5 || rawTier.multiplier === 20) out.multiplier = rawTier.multiplier;
+      return out;
+    }
+  }
+  const tokens = [
+    ...(typeof rawTier === 'string' ? [rawTier] : []),
+    ...(Array.isArray(tags) ? tags : [])
+  ].map(s => String(s || '').trim().toLowerCase()).filter(Boolean);
+  if (!tokens.length) return null;
+  const hasToken = re => tokens.some(t => re.test(t));
+  const hasUltra = hasToken(/^(?:google[\s_-]*ai[\s_-]*)?ultra(?:[\s_-]*(?:5x|20x|tier|plan))?$|^g1-ultra-tier$/i);
+  if (hasToken(/^(?:google[\s_-]*ai[\s_-]*)?ultra[\s_-]*20x$/i) || (hasUltra && hasToken(/^20x$/i))) {
+    return { id: 'g1-ultra-tier', name: 'Google AI Ultra', multiplier: 20 };
+  }
+  if (hasToken(/^(?:google[\s_-]*ai[\s_-]*)?ultra[\s_-]*5x$/i) || (hasUltra && hasToken(/^5x$/i))) {
+    return { id: 'g1-ultra-tier', name: 'Google AI Ultra', multiplier: 5 };
+  }
+  if (hasUltra) {
+    return { id: 'g1-ultra-tier', name: 'Google AI Ultra' };
+  }
+  if (hasToken(/^(?:(?:google[\s_-]*)?ai[\s_-]*)?pro(?:[\s_-]*(?:tier|plan))?$|^g1-pro-tier$/i)) {
+    return { id: 'g1-pro-tier', name: 'Google AI Pro' };
+  }
+  if (hasToken(/^(?:(?:google[\s_-]*)?ai[\s_-]*)?plus(?:[\s_-]*(?:tier|plan))?$|^g1-plus-tier$/i)) {
+    return { id: 'g1-plus-tier', name: 'Google AI Plus' };
+  }
+  if (hasToken(/^(?:(?:google[\s_-]*)?ai[\s_-]*)?free(?:[\s_-]*(?:tier|plan))?$|^free-tier$/i)) {
+    return { id: 'free-tier', name: 'Free' };
+  }
+  return null;
+}
+
+function unwrapCredentialText(rawInput) {
+  let text = typeof rawInput === 'string' ? rawInput.trim() : '';
+  if (!text) return '';
+  const fenceMatch = text.match(/^```(?:json|jsonc|jsonl|txt|text)?\s*([\s\S]*?)\s*```$/i);
+  if (fenceMatch?.[1]) {
+    text = fenceMatch[1].trim();
+  }
+  if (!text.startsWith('{') && !text.startsWith('[') && (
+    (text.startsWith('"') && text.endsWith('"')) ||
+    (text.startsWith("'") && text.endsWith("'"))
+  )) {
     text = text.slice(1, -1).trim();
   }
-  if (!text) {
-    throw new Error('请输入 Refresh Token 或凭据 JSON');
-  }
-  if (text.startsWith(GO_KEYRING_B64_PREFIX)) {
-    const decoded = decodeBase64Text(text.slice(GO_KEYRING_B64_PREFIX.length));
-    if (!decoded) throw new Error('凭据 Base64 格式无效，请检查粘贴内容');
-    return parseRefreshTokenInput(decoded, _depth + 1);
-  }
-  if (!text.startsWith('{')) {
-    if (!validateBareRefreshToken(text)) {
-      throw new Error('Refresh Token 格式无效（长度需在 10 到 4096 个字符之间，且不能包含空白或控制字符）');
-    }
-    return {
-      refreshToken: text,
-      accessToken: '',
-      expiry: '',
-      email: '',
-      alias: '',
-      name: '',
-      grantedScopes: null
-    };
-  }
-  let parsed;
+  return text;
+}
+
+function tryParseLenientJson(text) {
   try {
-    parsed = JSON.parse(text);
+    return { ok: true, value: JSON.parse(text) };
   } catch {
-    throw new Error('凭据 JSON 语法无效，请检查粘贴内容是否完整');
+    if (text.startsWith('{') || text.startsWith('[')) {
+      const cleaned = text.replace(/,\s*([}\]])/g, '$1');
+      try {
+        return { ok: true, value: JSON.parse(cleaned) };
+      } catch {}
+    }
+    return { ok: false, value: null };
   }
+}
+
+function parseCredentialObject(parsed, _depth = 0) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('凭据 JSON 必须为对象格式');
+    throw new Error('凭据 JSON 项必须为对象格式');
   }
 
   let nested = null;
   if (typeof parsed.envelope === 'string' && parsed.envelope.trim()) {
     try { nested = parseRefreshTokenInput(parsed.envelope, _depth + 1); } catch {}
   } else if (parsed.envelope && typeof parsed.envelope === 'object' && !Array.isArray(parsed.envelope)) {
-    try { nested = parseRefreshTokenInput(JSON.stringify(parsed.envelope), _depth + 1); } catch {}
+    try { nested = parseCredentialObject(parsed.envelope, _depth + 1); } catch {}
   }
   let innerWsl = null;
   if (typeof parsed.token === 'string' && parsed.token.trim()) {
     const decodedToken = decodeBase64Text(parsed.token);
-    if (decodedToken && decodedToken.trim().startsWith('{')) {
+    if (decodedToken && (decodedToken.trim().startsWith('{') || decodedToken.trim().startsWith('['))) {
       try { innerWsl = parseRefreshTokenInput(decodedToken, _depth + 1); } catch {}
     }
   }
@@ -150,7 +210,10 @@ export function parseRefreshTokenInput(rawInput, _depth = 0) {
     tokenObj?.refreshToken,
     parsed.refresh_token,
     parsed.refreshToken,
+    parsed.rt,
+    parsed.refresh,
     credsTokenObj?.refresh_token,
+    credsTokenObj?.refreshToken,
     credsObj?.refresh_token,
     credsObj?.refreshToken,
     innerWsl?.refreshToken,
@@ -184,6 +247,8 @@ export function parseRefreshTokenInput(rawInput, _depth = 0) {
   const rawEmail = pickStr(
     parsed.id_token_email,
     parsed.email,
+    parsed.user_email,
+    parsed.mail,
     acctObj?.email,
     credsObj?.id_token_email,
     credsObj?.email,
@@ -198,8 +263,14 @@ export function parseRefreshTokenInput(rawInput, _depth = 0) {
     || extractJwtEmail(credsObj?.id_token)
     || extractJwtEmail(credsTokenObj?.id_token)
     || '';
-  const alias = pickStr(acctObj?.alias, parsed.alias, innerWsl?.alias, nested?.alias).slice(0, 40);
-  const name = pickStr(acctObj?.name, parsed.name, innerWsl?.name, nested?.name).slice(0, 80);
+  const alias = sanitizeShortText(pickStr(acctObj?.alias, parsed.alias, innerWsl?.alias, nested?.alias), 40);
+  const note = sanitizeShortText(pickStr(acctObj?.note, parsed.note, parsed.remark, parsed.comment, innerWsl?.note, nested?.note), 80);
+  const name = sanitizeShortText(pickStr(acctObj?.name, parsed.name, innerWsl?.name, nested?.name), 80);
+  const tags = sanitizeTagsList(parsed.tags ?? acctObj?.tags ?? parsed.tag ?? innerWsl?.tags ?? nested?.tags);
+  const inferredTier = inferTierFromTagsOrField(parsed.tier ?? acctObj?.tier ?? parsed.plan ?? acctObj?.plan, tags)
+    || innerWsl?.inferredTier
+    || nested?.inferredTier
+    || null;
 
   const grantedScopes =
     normalizeScopeList(parsed.grantedScopes)
@@ -216,7 +287,152 @@ export function parseRefreshTokenInput(rawInput, _depth = 0) {
     || nested?.grantedScopes
     || null;
 
-  return { refreshToken, accessToken, expiry, email, alias, name, grantedScopes };
+  return { refreshToken, accessToken, expiry, email, alias, note, name, tags, inferredTier, grantedScopes };
+}
+
+export function parseRefreshTokenBatch(rawInput, _depth = 0) {
+  if (typeof rawInput !== 'string' || !rawInput.trim()) {
+    throw new Error('请输入 Refresh Token 或凭据 JSON');
+  }
+  if (_depth > 3) {
+    throw new Error('凭据嵌套层数过多，请提供标准凭据 JSON 或 Refresh Token');
+  }
+  const text = unwrapCredentialText(rawInput);
+  if (!text) {
+    throw new Error('请输入 Refresh Token 或凭据 JSON');
+  }
+  if (/^go-keyring-base64:/i.test(text)) {
+    const decoded = decodeBase64Text(text.slice(GO_KEYRING_B64_PREFIX.length));
+    if (!decoded) throw new Error('凭据 Base64 格式无效，请检查粘贴内容');
+    return parseRefreshTokenBatch(decoded, _depth + 1);
+  }
+
+  if (text.startsWith('[')) {
+    const parsedArr = tryParseLenientJson(text);
+    if (!parsedArr.ok || !Array.isArray(parsedArr.value)) {
+      throw new Error('凭据 JSON 数组语法无效，请检查粘贴内容是否完整');
+    }
+    if (parsedArr.value.length === 0) {
+      throw new Error('凭据 JSON 数组为空，请提供至少一条包含 refresh_token 的记录');
+    }
+    const items = [];
+    for (let i = 0; i < parsedArr.value.length; i += 1) {
+      const entry = parsedArr.value[i];
+      if (typeof entry === 'string' && entry.trim()) {
+        items.push(...parseRefreshTokenBatch(entry, _depth + 1));
+      } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        try {
+          items.push(parseCredentialObject(entry, _depth + 1));
+        } catch (err) {
+          throw new Error(`凭据数组第 ${i + 1} 项无效：${err?.message || '缺少有效 refresh_token'}`);
+        }
+      } else {
+        throw new Error(`凭据数组第 ${i + 1} 项必须为凭据对象`);
+      }
+    }
+    return items;
+  }
+
+  if (text.startsWith('{')) {
+    const parsedObj = tryParseLenientJson(text);
+    if (parsedObj.ok && parsedObj.value && typeof parsedObj.value === 'object' && !Array.isArray(parsedObj.value)) {
+      const obj = parsedObj.value;
+      let directParsed = null;
+      try { directParsed = parseCredentialObject(obj, _depth); } catch {}
+      if (directParsed) return [directParsed];
+      const listField = [obj.accounts, obj.items, obj.list, obj.data, obj.credentials].find(v => Array.isArray(v) && v.length > 0);
+      if (listField) {
+        return parseRefreshTokenBatch(JSON.stringify(listField), _depth + 1);
+      }
+      return [parseCredentialObject(obj, _depth)];
+    }
+    // 支持多行 JSONL 或逗号分隔的多个 JSON 对象片段
+    const wrappedAsArray = tryParseLenientJson(`[${text.replace(/}\s*\r?\n\s*{/g, '},{')}]`);
+    if (wrappedAsArray.ok && Array.isArray(wrappedAsArray.value) && wrappedAsArray.value.length > 0) {
+      return parseRefreshTokenBatch(JSON.stringify(wrappedAsArray.value), _depth + 1);
+    }
+    throw new Error('凭据 JSON 语法无效，请检查粘贴内容是否完整');
+  }
+
+  if (validateBareRefreshToken(text)) {
+    return [{
+      refreshToken: text,
+      accessToken: '',
+      expiry: '',
+      email: '',
+      alias: '',
+      note: '',
+      name: '',
+      tags: [],
+      inferredTier: null,
+      grantedScopes: null
+    }];
+  }
+
+  // 自由文本提取回退：先拆分多连字符分隔符（如 ----），再剥离邮箱，最后提取 1//... Token
+  const extractTokensAfterEmailStrip = src => {
+    const preSplit = src.replace(/-{2,}|[|,;\t]+/g, ' ');
+    const emails = [...new Set([...preSplit.matchAll(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g)].map(m => normalizeEmail(m[1])).filter(Boolean))];
+    const stripped = preSplit
+      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, ' ')
+      .replace(/:/g, ' ');
+    const rts = [...stripped.matchAll(/(1\/\/[A-Za-z0-9_-]{20,4000})/g)]
+      .map(m => m[1].replace(/-+$/, ''))
+      .filter(validateBareRefreshToken);
+    return { emails, rts };
+  };
+
+  const nonEmptyLines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (nonEmptyLines.length > 1) {
+    const lineItems = [];
+    let allLinesMatched = true;
+    for (const line of nonEmptyLines) {
+      const { emails, rts } = extractTokensAfterEmailStrip(line);
+      if (rts.length === 1 && emails.length === 1) {
+        lineItems.push({
+          refreshToken: rts[0],
+          accessToken: '',
+          expiry: '',
+          email: emails[0],
+          alias: '',
+          note: '',
+          name: '',
+          tags: [],
+          inferredTier: null,
+          grantedScopes: null
+        });
+      } else {
+        allLinesMatched = false;
+        break;
+      }
+    }
+    if (allLinesMatched && lineItems.length > 0) {
+      return lineItems;
+    }
+  }
+
+  const { emails: uniqueEmails, rts: rtMatches } = extractTokensAfterEmailStrip(text);
+  if (rtMatches.length === 1 && uniqueEmails.length <= 1) {
+    return [{
+      refreshToken: rtMatches[0],
+      accessToken: '',
+      expiry: '',
+      email: uniqueEmails[0] || '',
+      alias: '',
+      note: '',
+      name: '',
+      tags: [],
+      inferredTier: null,
+      grantedScopes: null
+    }];
+  }
+
+  throw new Error('Refresh Token 格式无效（请粘贴 1//... 裸 Token、凭据 JSON 对象或 [...] 凭据数组）');
+}
+
+export function parseRefreshTokenInput(rawInput, _depth = 0) {
+  const items = parseRefreshTokenBatch(rawInput, _depth);
+  return items[0];
 }
 
 function extractEnvelopeMeta(bufOrText, depth = 0) {
@@ -543,114 +759,178 @@ function appendAccountTimeline(timelinePath, email, sinceMs) {
 }
 
 export function importRtAccountToStore({ paths, rtState, credentialInput, email = '', alias = '', switchNow = false }) {
-  const parsed = parseRefreshTokenInput(credentialInput);
-  const inputEmail = normalizeEmail(email);
-  if (email && String(email).trim() && !inputEmail) {
-    throw new Error('输入的邮箱格式无效');
-  }
-  if (parsed.email && inputEmail && parsed.email !== inputEmail) {
-    throw new Error(`输入的邮箱 (${inputEmail}) 与凭据内邮箱 (${parsed.email}) 不一致`);
-  }
-  const finalEmail = parsed.email || inputEmail;
-  if (!finalEmail) {
-    throw new Error('粘贴裸 Refresh Token 时请填写对应的 Google 账号邮箱');
-  }
+  const rawItems = parseRefreshTokenBatch(credentialInput);
+  const isBatch = rawItems.length > 1;
+  const cleanInputAlias = sanitizeShortText(String(alias || ''), 40);
 
-  const cleanAlias = String(alias || parsed.alias || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 40);
-  const missingAiCodeScope = evaluateMissingAiCodeScope(parsed.grantedScopes);
-  const ptState = readPowertoolsAccounts(paths.powertoolsAccountsPath);
-
-  const existing = ptState.accounts.find(a => normalizeEmail(a?.email) === finalEmail) || null;
-  const targetId = existing ? existing.id : `acct-${randomUUID().slice(0, 8)}`;
-  const vaultTarget = `agy-powertools:account:${targetId}`;
-
-  const effectiveAccessToken = parsed.accessToken || `${PLACEHOLDER_AT_PREFIX}${randomUUID().replace(/-/g, '').slice(0, 16)}`;
-  const effectiveExpiry = parsed.accessToken && parsed.expiry ? parsed.expiry : EXPIRED_PLACEHOLDER_ISO;
-  const envelopeJson = JSON.stringify({
-    token: {
-      access_token: effectiveAccessToken,
-      token_type: 'Bearer',
-      refresh_token: parsed.refreshToken,
-      expiry: effectiveExpiry
-    },
-    id_token_email: finalEmail
-  });
-
-  const saved = writeVaultTarget(vaultTarget, envelopeJson, paths.platform);
-  if (!saved.ok) {
-    throw new Error(saved.error || '无法将 RT 凭据写入系统凭据库');
-  }
-
-  const ts = Date.now();
-  let activeNeedsRelaunch = false;
-  let targetRecord = existing;
-
-  if (targetRecord) {
-    targetRecord.email = finalEmail;
-    targetRecord.hasCredential = true;
-    targetRecord.credHash = saved.hash;
-    targetRecord.refreshHash = saved.refreshHash;
-    targetRecord.invalidCredHash = '';
-    targetRecord.invalidRefreshHash = '';
-    targetRecord.quarantined = false;
-    targetRecord.disabled = false;
-    targetRecord.onboardingAccepted = true;
-    if (cleanAlias) targetRecord.alias = cleanAlias;
-    if (!targetRecord.name && parsed.name) targetRecord.name = parsed.name;
-    targetRecord.lastUsedAtMs = ts;
-
-    if (targetRecord.id === ptState.activeId && !switchNow) {
-      const activeMeta = readVaultTarget(ACTIVE_TARGET, paths.platform);
-      if (!activeMeta.exists || activeMeta.refreshHash !== saved.refreshHash) {
-        activeNeedsRelaunch = true;
-      }
+  let resolvedItems = [];
+  if (!isBatch) {
+    const parsed = rawItems[0];
+    const inputEmail = normalizeEmail(email);
+    if (email && String(email).trim() && !inputEmail) {
+      throw new Error('输入的邮箱格式无效');
     }
+    if (parsed.email && inputEmail && parsed.email !== inputEmail) {
+      throw new Error(`输入的邮箱 (${inputEmail}) 与凭据内邮箱 (${parsed.email}) 不一致`);
+    }
+    const finalEmail = parsed.email || inputEmail;
+    if (!finalEmail) {
+      throw new Error('粘贴裸 Refresh Token 时请填写对应的 Google 账号邮箱');
+    }
+    resolvedItems.push({
+      ...parsed,
+      finalEmail,
+      cleanAlias: sanitizeShortText(cleanInputAlias || parsed.alias || '', 40),
+      cleanNote: sanitizeShortText(parsed.note || '', 80)
+    });
   } else {
-    targetRecord = {
-      id: targetId,
+    const dedupMap = new Map();
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const item = rawItems[i];
+      const finalEmail = normalizeEmail(item.email);
+      if (!finalEmail) {
+        throw new Error(`批量凭据第 ${i + 1} 项缺少有效邮箱 (email) 字段`);
+      }
+      dedupMap.set(finalEmail, {
+        ...item,
+        finalEmail,
+        cleanAlias: sanitizeShortText(item.alias || cleanInputAlias || '', 40),
+        cleanNote: sanitizeShortText(item.note || '', 80)
+      });
+    }
+    resolvedItems = [...dedupMap.values()];
+  }
+
+  const ptState = readPowertoolsAccounts(paths.powertoolsAccountsPath);
+  const ts = Date.now();
+  const results = [];
+  let activeVaultMeta = null;
+
+  for (let idx = 0; idx < resolvedItems.length; idx += 1) {
+    const item = resolvedItems[idx];
+    const { finalEmail, cleanAlias, cleanNote } = item;
+    const itemTags = Array.isArray(item.tags) ? item.tags : [];
+    const missingAiCodeScope = evaluateMissingAiCodeScope(item.grantedScopes);
+    const existing = ptState.accounts.find(a => normalizeEmail(a?.email) === finalEmail) || null;
+    const targetId = existing ? existing.id : `acct-${randomUUID().slice(0, 8)}`;
+    const vaultTarget = `agy-powertools:account:${targetId}`;
+
+    const effectiveAccessToken = item.accessToken || `${PLACEHOLDER_AT_PREFIX}${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const effectiveExpiry = item.accessToken && item.expiry ? item.expiry : EXPIRED_PLACEHOLDER_ISO;
+    const envelopeJson = JSON.stringify({
+      token: {
+        access_token: effectiveAccessToken,
+        token_type: 'Bearer',
+        refresh_token: item.refreshToken,
+        expiry: effectiveExpiry
+      },
+      id_token_email: finalEmail
+    });
+
+    const saved = writeVaultTarget(vaultTarget, envelopeJson, paths.platform);
+    if (!saved.ok) {
+      throw new Error(saved.error || `无法将账号 ${finalEmail} 的 RT 凭据写入系统凭据库`);
+    }
+
+    const isSwitchTarget = Boolean(switchNow && idx === 0);
+    let activeNeedsRelaunch = false;
+    let targetRecord = existing;
+
+    if (targetRecord) {
+      targetRecord.email = finalEmail;
+      targetRecord.hasCredential = true;
+      targetRecord.credHash = saved.hash;
+      targetRecord.refreshHash = saved.refreshHash;
+      targetRecord.invalidCredHash = '';
+      targetRecord.invalidRefreshHash = '';
+      targetRecord.quarantined = false;
+      targetRecord.disabled = false;
+      targetRecord.onboardingAccepted = true;
+      if (cleanAlias) targetRecord.alias = cleanAlias;
+      if (cleanNote && !targetRecord.note) targetRecord.note = cleanNote;
+      if (itemTags.length > 0) {
+        const mergedTags = sanitizeTagsList([...(Array.isArray(targetRecord.tags) ? targetRecord.tags : []), ...itemTags]);
+        if (mergedTags.length > 0) targetRecord.tags = mergedTags;
+      }
+      if (!targetRecord.tier?.id && item.inferredTier) {
+        targetRecord.tier = { ...item.inferredTier };
+      }
+      if (!targetRecord.name && item.name) targetRecord.name = item.name;
+      targetRecord.lastUsedAtMs = ts;
+
+      if (targetRecord.id === ptState.activeId && !isSwitchTarget) {
+        if (!activeVaultMeta) activeVaultMeta = readVaultTarget(ACTIVE_TARGET, paths.platform);
+        if (!activeVaultMeta.exists || activeVaultMeta.refreshHash !== saved.refreshHash) {
+          activeNeedsRelaunch = true;
+        }
+      }
+    } else {
+      targetRecord = {
+        id: targetId,
+        email: finalEmail,
+        name: item.name || finalEmail.split('@')[0],
+        alias: cleanAlias,
+        ...(cleanNote ? { note: cleanNote } : {}),
+        ...(itemTags.length > 0 ? { tags: itemTags } : {}),
+        avatarUrl: '',
+        tier: item.inferredTier ? { ...item.inferredTier } : { id: '', name: '' },
+        groups: [],
+        disabled: false,
+        hasCredential: true,
+        credHash: saved.hash,
+        refreshHash: saved.refreshHash,
+        invalidCredHash: '',
+        invalidRefreshHash: '',
+        quarantined: false,
+        onboardingAccepted: true,
+        isGcpTos: false,
+        syncedAtMs: null,
+        lastUsedAtMs: ts
+      };
+      ptState.accounts.push(targetRecord);
+    }
+
+    const prevMeta = rtState.accounts[finalEmail];
+    rtState.accounts[finalEmail] = {
       email: finalEmail,
-      name: parsed.name || finalEmail.split('@')[0],
-      alias: cleanAlias,
-      avatarUrl: '',
-      tier: { id: '', name: '' },
-      groups: [],
-      disabled: false,
-      hasCredential: true,
-      credHash: saved.hash,
-      refreshHash: saved.refreshHash,
-      invalidCredHash: '',
-      invalidRefreshHash: '',
-      quarantined: false,
-      onboardingAccepted: true,
-      isGcpTos: false,
-      syncedAtMs: null,
-      lastUsedAtMs: ts
+      loginMethod: 'rt',
+      missingAiCodeScope: missingAiCodeScope !== null ? missingAiCodeScope : (prevMeta?.missingAiCodeScope ?? null),
+      pendingSwitchSinceMs: isSwitchTarget ? ts : (prevMeta?.pendingSwitchSinceMs ?? null),
+      updatedAtMs: ts
     };
-    ptState.accounts.push(targetRecord);
+
+    results.push({
+      accountId: targetId,
+      email: finalEmail,
+      name: targetRecord.name || finalEmail,
+      alias: targetRecord.alias || '',
+      tags: Array.isArray(targetRecord.tags) ? targetRecord.tags : [],
+      created: !existing,
+      updated: Boolean(existing),
+      activeNeedsRelaunch,
+      missingAiCodeScope: rtState.accounts[finalEmail].missingAiCodeScope
+    });
   }
 
   atomicWriteJson(paths.powertoolsAccountsPath, ptState);
-
-  const prevMeta = rtState.accounts[finalEmail];
-  rtState.accounts[finalEmail] = {
-    email: finalEmail,
-    loginMethod: 'rt',
-    missingAiCodeScope: missingAiCodeScope !== null ? missingAiCodeScope : (prevMeta?.missingAiCodeScope ?? null),
-    pendingSwitchSinceMs: switchNow ? ts : (prevMeta?.pendingSwitchSinceMs ?? null),
-    updatedAtMs: ts
-  };
   atomicWriteJson(paths.statePath, rtState);
 
+  const primary = results[0];
   return {
     ok: true,
-    accountId: targetId,
-    email: finalEmail,
-    name: targetRecord.name || finalEmail,
-    alias: targetRecord.alias || '',
-    created: !existing,
-    updated: Boolean(existing),
-    activeNeedsRelaunch,
-    missingAiCodeScope: rtState.accounts[finalEmail].missingAiCodeScope
+    importedCount: results.length,
+    createdCount: results.filter(r => r.created).length,
+    updatedCount: results.filter(r => r.updated).length,
+    accountId: primary.accountId,
+    email: primary.email,
+    emails: results.map(r => r.email),
+    name: primary.name,
+    alias: primary.alias,
+    tags: primary.tags,
+    created: primary.created,
+    updated: primary.updated,
+    activeNeedsRelaunch: results.some(r => r.activeNeedsRelaunch),
+    missingAiCodeScope: primary.missingAiCodeScope
   };
 }
 
@@ -725,13 +1005,25 @@ export function syncActiveAccountFromRenderer({ paths, rtState, snapshot = {} })
       const nextPlanName = String(rawTier?.name || snapshot.plan || '').trim().slice(0, 120);
       const nextUpgradeText = typeof rawTier?.upgradeSubscriptionText === 'string' ? rawTier.upgradeSubscriptionText.trim().slice(0, 300) : '';
       const nextUpgradeUri = typeof rawTier?.upgradeSubscriptionUri === 'string' ? rawTier.upgradeSubscriptionUri.trim().slice(0, 500) : '';
-      if (nextPlanId && (!target.tier?.id || (nextUpgradeText && target.tier?.upgradeSubscriptionText !== nextUpgradeText) || (nextUpgradeUri && target.tier?.upgradeSubscriptionUri !== nextUpgradeUri))) {
+      const nextMultiplier = rawTier?.multiplier === 5 || rawTier?.multiplier === 20 ? rawTier.multiplier : null;
+      if (
+        nextPlanId && (
+          !target.tier?.id ||
+          target.tier.id !== nextPlanId ||
+          (nextUpgradeText && target.tier?.upgradeSubscriptionText !== nextUpgradeText) ||
+          (nextUpgradeUri && target.tier?.upgradeSubscriptionUri !== nextUpgradeUri) ||
+          (nextMultiplier && target.tier?.multiplier !== nextMultiplier)
+        )
+      ) {
+        const samePlan = target.tier?.id === nextPlanId;
+        const keptMultiplier = nextMultiplier || (samePlan && (target.tier?.multiplier === 5 || target.tier?.multiplier === 20) ? target.tier.multiplier : null);
         target.tier = {
           id: nextPlanId,
-          name: nextPlanName || String(target.tier?.name || ''),
+          name: nextPlanName || (samePlan ? String(target.tier?.name || '') : ''),
           ...(typeof rawTier?.description === 'string' && rawTier.description.trim() ? { description: rawTier.description.trim().slice(0, 200) } : {}),
           ...(nextUpgradeText ? { upgradeSubscriptionText: nextUpgradeText } : {}),
-          ...(nextUpgradeUri ? { upgradeSubscriptionUri: nextUpgradeUri } : {})
+          ...(nextUpgradeUri ? { upgradeSubscriptionUri: nextUpgradeUri } : {}),
+          ...(keptMultiplier ? { multiplier: keptMultiplier } : {})
         };
         ptDirty = true;
         updatedAvatarOrProfile = true;

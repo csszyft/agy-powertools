@@ -1,4 +1,7 @@
+/* __AGY_WORKER_CONTEXT_V1__ */
+/* __AGY_WORKER_LIMITS_V1__ */
 import { randomBytes } from 'node:crypto';
+import { normalizeTimeoutMs } from '../lib/long-timeout.mjs';
 import { readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -11,11 +14,15 @@ import {
 import {
   createExternalAgentService,
   DEFAULT_WORKER_TIMEOUT_MS,
-  MAX_WORKER_TIMEOUT_MS,
   normalizeConversationId,
   parseExternalTarget,
   resolveParentConversationId
 } from '../lib/external-agent.mjs';
+/* __AGY_EXTERNAL_SWARM_FUSION_V1__ */
+import {
+  EXTERNAL_SWARM_TOOL_DEFINITION,
+  createExternalSwarmService
+} from '../lib/external-swarm.mjs';
 import {
   allocateBatchId,
   allocateRunId,
@@ -68,10 +75,7 @@ function normalizeWaitMs(raw, asyncRequested) {
 }
 
 function normalizeWorkerTimeoutMs(raw) {
-  if (raw === undefined || raw === null || raw === '') return DEFAULT_WORKER_TIMEOUT_MS;
-  const num = Number(raw);
-  if (!Number.isFinite(num) || num <= 0) return DEFAULT_WORKER_TIMEOUT_MS;
-  return Math.min(MAX_WORKER_TIMEOUT_MS, Math.max(50, Math.floor(num)));
+  return normalizeTimeoutMs(raw, DEFAULT_WORKER_TIMEOUT_MS, 50);
 }
 
 function fallbackAllocateSessionId(target = '') {
@@ -168,9 +172,23 @@ export const TOOLS = [
       additionalProperties: false
     }
   },
+  /* __AGY_SUBAGENT_ABORT_WAKE_V1__ */
+  {
+    name: 'external_worker_abort',
+    description: 'Stop a single external worker without stopping any other sessions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'Session ID of the worker to stop.' },
+        runId: { type: 'string', description: 'Optional exact run to stop. A newer run is not stopped.' }
+      },
+      required: ['sessionId'],
+      additionalProperties: false
+    }
+  },
   {
     name: 'external_worker_run',
-    description: 'Delegate a local-codebase task to a Direct-API, Native OpenAI Codex, or native Claude Code external subagent (子智能体 (Powertools)). Always pass the absolute project cwd on launch or follow-up. Omit target and reasoningEffort by default to use the user configured Settings; when the user has not enabled model override in Settings, explicit target and reasoningEffort overrides are locked to the user configured settings. For parallel workers, launch each with waitMs: 0 (or async: true) so workers start even when Antigravity dispatches MCP calls serially, then group them with external_wait_workers({ members, until: "all", waitMs: 0 }). When a background call yields wakeArmed: true, stop polling and end your turn now because Antigravity will automatically wake you via <SYSTEM_MESSAGE> when finished; when wakeArmed is false, prefer Antigravity native schedule timer or bounded wait rather than tight polling. Ordinary calls default to a 120s wait (max 150s). Background workers have a 30-minute default execution timeout (max 60 min). Codex defaults to a 15-minute inactivity watchdog, and Claude Code defaults to 90 seconds. Use idleTimeoutMs to override it. Pass sessionId with a new prompt after completion to continue the session with full history. Permissions respect the user configured ceiling.',
+    description: 'Delegate a local-codebase task to a Direct-API, Native OpenAI Codex, or native Claude Code external subagent (子智能体 (Powertools)). Always pass the absolute project cwd on launch or follow-up. Omit target and reasoningEffort by default to use the user configured Settings; when the user has not enabled model override in Settings, explicit target and reasoningEffort overrides are locked to the user configured settings. For parallel workers, launch each with waitMs: 0 (or async: true) so workers start even when Antigravity dispatches MCP calls serially, then group them with external_wait_workers({ members, until: "all", waitMs: 0 }). When a background call yields wakeArmed: true, stop polling and end your turn now because Antigravity will automatically wake you via <SYSTEM_MESSAGE> when finished; when wakeArmed is false, prefer Antigravity native schedule timer or bounded wait rather than tight polling. Ordinary calls default to a 120s wait (max 150s). Background workers have no total timeout unless timeoutMs is set. Codex defaults to a 15-minute inactivity watchdog, and Claude Code defaults to 90 seconds. Use idleTimeoutMs to override it. Pass sessionId with a new prompt after completion to continue the session with full history. Permissions respect the user configured ceiling.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -218,11 +236,11 @@ export const TOOLS = [
         },
         maxSteps: {
           type: 'integer',
-          description: 'Maximum multi-turn tool steps for Direct-API targets (default 12, max 32).'
+          description: 'Optional multi-turn tool step limit for Direct-API targets (default 0, unlimited).'
         },
         timeoutMs: {
           type: 'integer',
-          description: 'Optional total background worker execution timeout in milliseconds (default 1800000 = 30 min, clamped up to 3600000 = 60 min). Decoupled from per-call waitMs.'
+          description: 'Optional total background worker execution timeout in milliseconds (default 0, no deadline). Decoupled from per-call waitMs.'
         },
         idleTimeoutMs: {
           type: 'integer',
@@ -236,6 +254,10 @@ export const TOOLS = [
         async: {
           type: 'boolean',
           description: 'When true, use waitMs: 0 unless a positive waitMs is explicitly supplied.'
+        },
+        contextWindow: {
+          anyOf: [{ type: 'integer', minimum: 0 }, { type: 'string' }],
+          description: 'Optional context window in tokens (for example 512000 or 512k). Omit to inherit; pass 0 to restore the model default.'
         },
         waitOnly: {
           type: 'boolean',
@@ -302,7 +324,8 @@ export const TOOLS = [
       },
       additionalProperties: false
     }
-  }
+  },
+  EXTERNAL_SWARM_TOOL_DEFINITION
 ];
 
 function sleepWithAbort(ms, signal) {
@@ -553,11 +576,28 @@ export function createExternalAgentMcpServer({
   pluginRoot = PLUGIN_ROOT,
   now = () => Date.now(),
   writeMessage: writeMessageFn,
-  maxFinishedJobs = MAX_FINISHED_BACKGROUND_JOBS
+  maxFinishedJobs = MAX_FINISHED_BACKGROUND_JOBS,
+  externalSwarm: injectedExternalSwarm
 } = {}) {
   const service = injectedService || createExternalAgentService({ dataDir });
   const backgroundJobs = new Map();
   const inFlightRequests = new Map();
+  let externalSwarmService = injectedExternalSwarm || null;
+  function getExternalSwarmService() {
+    if (!externalSwarmService) {
+      externalSwarmService = createExternalSwarmService({
+        dataDir,
+        ...(typeof env === 'undefined' ? {} : { env }),
+        externalAgent: {
+          runWorker: opts => service.runWorker(opts),
+          continueWorker: opts => service.continueWorker(opts),
+          listWorkers: opts => service.listWorkers(opts),
+          abortWorker: opts => service.abortWorker?.(opts)
+        }
+      });
+    }
+    return externalSwarmService;
+  }
   const ownedBatchIds = new Set();
   const inFlightWakes = new Set();
   let shuttingDown = false;
@@ -1306,6 +1346,23 @@ export function createExternalAgentMcpServer({
     };
   }
 
+  async function handleExternalWorkerAbort(args) {
+    const cleanId = typeof args?.sessionId === 'string' ? args.sessionId.trim() : '';
+    if (!cleanId) return { ok: false, code: 'session-id-required', error: 'sessionId is required to abort a worker' };
+    const job = backgroundJobs.get(cleanId);
+    if (args?.runId && job?.runId && job.runId !== args.runId) {
+      return { ok: false, sessionId: cleanId, signaled: false, code: 'worker-run-changed', error: 'The worker continued in another run' };
+    }
+    const result = typeof service.abortWorker === 'function'
+      ? await service.abortWorker({ sessionId: cleanId })
+      : { ok: false, code: 'abort-unsupported', error: 'abortWorker unavailable' };
+    if (result?.signaled && job) {
+      job.abortRequested = true;
+      backgroundJobs.delete(cleanId);
+    }
+    return result;
+  }
+
   async function handleExternalWorkerRun(args, { signal, onProgress, meta = null }) {
     const waitOnly = args.waitOnly === true;
     const waitMs = normalizeWaitMs(args.waitMs, args.async === true);
@@ -1530,6 +1587,7 @@ export function createExternalAgentMcpServer({
       cwd,
       permission: args.permission,
       reasoningEffort: args.reasoningEffort,
+      contextWindow: args.contextWindow,
       serviceTier: args.serviceTier,
       images: args.images,
       ephemeral: args.ephemeral,
@@ -1651,6 +1709,63 @@ export function createExternalAgentMcpServer({
     };
   }
 
+  function isExternalSwarmBridgeEnabled() {
+    try {
+      const raw = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8'));
+      return raw?.enabled !== false && raw?.externalSubagents === true && raw?.externalSwarmBridge === true;
+    } catch {
+      return false;
+    }
+  }
+  function getActiveTools() {
+    return isExternalSwarmBridgeEnabled()
+      ? TOOLS
+      : TOOLS.filter(tool => tool?.name !== 'external_swarm');
+  }
+
+  // 解析蜂群所属父会话：先尝试严格校验，全局单例 MCP 下若为空则仅在本分支回退宽松解析
+  function resolveSwarmParentConversationId(args, meta) {
+    const explicitId = args?.parentConversationId || args?.conversationId || args?.swarmId || '';
+    const cwd = typeof args?.cwd === 'string' ? args.cwd.trim() : '';
+    const baseOpts = {
+      explicitId,
+      meta,
+      toolName: 'external_swarm',
+      prompt: typeof args?.brief === 'string' ? args.brief : (typeof args?.text === 'string' ? args.text : ''),
+      role: typeof args?.name === 'string' ? args.name : '',
+      cwd,
+      dataDir,
+      ...(typeof env === 'undefined' ? {} : { env })
+    };
+    const verified = normalizeConversationId(resolveParentConversationId({
+      ...baseOpts,
+      allowActiveIdFallback: false,
+      verifiedOnly: true
+    }));
+    if (verified) return verified;
+    return normalizeConversationId(resolveParentConversationId({
+      ...baseOpts,
+      allowActiveIdFallback: true,
+      verifiedOnly: false
+    }));
+  }
+
+  async function handleExternalSwarm(args, { meta = null } = {}) {
+    if (!isExternalSwarmBridgeEnabled()) {
+      return {
+        ok: false,
+        code: 'swarm-bridge-disabled',
+        error: '原生 /swarm 蜂群桥接未启用（请在 Powertools 设置中开启 externalSwarmBridge）。'
+      };
+    }
+    const cwd = typeof args?.cwd === 'string' ? args.cwd.trim() : '';
+    const parentConversationId = resolveSwarmParentConversationId(args, meta);
+    return await getExternalSwarmService().handleAction(args, {
+      parentConversationId,
+      cwd
+    });
+  }
+
   async function handleToolCall(params, signal) {
     const name = typeof params?.name === 'string' ? params.name : '';
     const args = (params?.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments))
@@ -1695,6 +1810,8 @@ export function createExternalAgentMcpServer({
           timeoutMs: args.timeoutMs,
           signal
         });
+      } else if (name === 'external_worker_abort') {
+        payload = await handleExternalWorkerAbort(args);
       } else if (name === 'external_worker_run') {
         payload = await handleExternalWorkerRun(args, {
           signal,
@@ -1703,6 +1820,10 @@ export function createExternalAgentMcpServer({
         });
       } else if (name === 'external_wait_workers') {
         payload = await handleExternalWaitWorkers(args, { signal });
+      } else if (name === 'external_swarm') {
+        payload = await handleExternalSwarm(args, {
+          meta: (params?._meta && typeof params._meta === 'object') ? params._meta : null
+        });
       } else {
         return {
           isError: true,
@@ -1710,9 +1831,13 @@ export function createExternalAgentMcpServer({
         };
       }
 
+      const jsonText = JSON.stringify(payload, null, 2);
+      const openBoardSuffix = name === 'external_swarm' && typeof payload?.open_board === 'string' && payload.open_board.trim()
+        ? `\n\n${payload.open_board.trim()}`
+        : '';
       return {
         isError: payload?.ok === false,
-        content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }]
+        content: [{ type: 'text', text: `${jsonText}${openBoardSuffix}` }]
       };
     } catch (err) {
       return {
@@ -1771,7 +1896,7 @@ export function createExternalAgentMcpServer({
     }
 
     if (method === 'tools/list') {
-      sendResult(id, { tools: TOOLS });
+      sendResult(id, { tools: getActiveTools() });
       return;
     }
 
@@ -1796,6 +1921,7 @@ export function createExternalAgentMcpServer({
   }
 
   async function shutdown({ abortActive = true, graceMs = 150, settleTimeoutMs = 500 } = {}) {
+    try { externalSwarmService?.dispose?.(); } catch {}
     shuttingDown = true;
     try {
       suppressBatchesForShutdown({

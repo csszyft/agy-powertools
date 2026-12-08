@@ -3,7 +3,7 @@ import { homedir, platform as osPlatform } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 export const PLUGIN_ID = 'agy-powertools-mods-rt-login';
-export const PLUGIN_VERSION = '1.1.0';
+export const PLUGIN_VERSION = '1.2.1';
 
 export function normalizeEmail(raw) {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
@@ -13,9 +13,12 @@ export function normalizeEmail(raw) {
 export function resolveModPaths(customHome, env = process.env, platform = osPlatform()) {
   const home = resolve(customHome || env.HOME || env.USERPROFILE || homedir());
   const geminiRoot = join(home, '.gemini');
+  const appRoot = env.ANTIGRAVITY_APP_DATA_DIR
+    ? resolve(env.ANTIGRAVITY_APP_DATA_DIR)
+    : join(geminiRoot, 'antigravity');
   const pluginDir = join(geminiRoot, 'config', 'plugins', PLUGIN_ID);
-  const dataDir = join(geminiRoot, 'antigravity', 'plugin_data', PLUGIN_ID);
-  const powertoolsDataDir = join(geminiRoot, 'antigravity', 'plugin_data', 'agy-powertools');
+  const dataDir = join(appRoot, 'plugin_data', PLUGIN_ID);
+  const powertoolsDataDir = join(appRoot, 'plugin_data', 'agy-powertools');
   return {
     home,
     platform,
@@ -30,6 +33,7 @@ export function resolveModPaths(customHome, env = process.env, platform = osPlat
 }
 
 export function resolveDevToolsPortFile(customHome, env = process.env, platform = osPlatform()) {
+  if (env.AGY_DEVTOOLS_PORT_FILE) return resolve(env.AGY_DEVTOOLS_PORT_FILE);
   const home = resolve(customHome || env.HOME || env.USERPROFILE || homedir());
   if (platform === 'win32') {
     const appData = env.APPDATA || join(home, 'AppData', 'Roaming');

@@ -17,29 +17,35 @@ function hook(_match, writeReceipt) {
         const alreadyForkPatched = existsSync(join(stage, 'plugins', 'fork-registry.json'));
         if (existsSync(patcher) && !alreadyForkPatched) {
           const { pathToFileURL } = await import('node:url');
-          const { tmpdir } = await import('node:os');
-          const copyPlainTree = (src, dst) => {
-            if (lstatSync(src).isDirectory()) {
-              mkdirSync(dst, { recursive: true });
-              for (const entry of readdirSync(src)) copyPlainTree(join(src, entry), join(dst, entry));
-            } else {
-              mkdirSync(dirname(dst), { recursive: true });
-              writeFileSync(dst, readFileSync(src));
-            }
-          };
-          let loaderPath = patcher, asciiTmp = '';
+          let loaderUrl = '', asciiTmp = '';
           if (process.platform === 'win32' && /[^\\x00-\\x7f]/.test(patcher)) {
+            const { tmpdir } = await import('node:os');
+            const { dirname } = await import('node:path');
+            const { randomUUID } = await import('node:crypto');
+            const { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } = await import('node:fs');
+            const copyPlainTree = (src, dst) => {
+              if (lstatSync(src).isDirectory()) {
+                mkdirSync(dst, { recursive: true });
+                for (const entry of readdirSync(src)) copyPlainTree(join(src, entry), join(dst, entry));
+              } else {
+                mkdirSync(dirname(dst), { recursive: true });
+                writeFileSync(dst, readFileSync(src));
+              }
+            };
             const asciiBase = [tmpdir(), process.env.PUBLIC, process.env.ProgramData, 'C:\\\\Windows\\\\Temp'].find(
               d => typeof d === 'string' && d && !/[^\\x00-\\x7f]/.test(d) && existsSync(d)
             );
             if (asciiBase) {
               asciiTmp = join(asciiBase, '.agy-cp-' + randomUUID());
               copyPlainTree(dirname(patcher), asciiTmp);
-              loaderPath = join(asciiTmp, 'apply-custom-patches.mjs');
+              loaderUrl = pathToFileURL(join(asciiTmp, 'apply-custom-patches.mjs')).href;
             }
           }
+          if (!loaderUrl) {
+            loaderUrl = pathToFileURL(patcher).href + (!/[^\\x00-\\x7f]/.test(patcher) ? '?t=' + Date.now() + '_' + Math.random().toString(36).slice(2, 8) : '');
+          }
           try {
-            const mod = await import(pathToFileURL(loaderPath).href);
+            const mod = await import(loaderUrl);
             const report = await mod.applyCustomPatches(stage, { version: payload.version, dataDir: paths.data });
             if (report.summary.error || Object.values(report.results).some(result => result.status === 'error')) {
               throw new Error('本地补丁执行失败，继续安装干净官方包');

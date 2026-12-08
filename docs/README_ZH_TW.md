@@ -316,6 +316,10 @@ sh ./install.sh
 
 ## 更新日誌
 
+### v2.20.0-beta.21.2
+
+- **2.39 安全加固與伴生外掛升級**：修復 `native-scope` 在開啟 DevTools 中斷點時的誤恢復與逾時競態，強化跨版本退場守衛；升級 `rt-login v1.2.1`（支援 `[...]` JSON 陣列與批次憑證自動識別填入、隱私打碼下徽章保持）、`custom-ui v1.2.1`（修復左下角彈窗獨立配額篩選）與 `greeting v1.0.3`。
+
 ### v2.20.0-beta.21.1
 
 - **Antigravity 2.39.0 相容修復**：新增 CDP IIFE 閉包作用域橋接（`lib/native-scope.mjs`）與 `cloudCodeService` 配額回退，完整恢復 Antigravity `2.39.0` 下全部 36 項原生綁定與 4 項執行期鉤子。

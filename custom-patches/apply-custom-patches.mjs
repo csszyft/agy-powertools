@@ -74,7 +74,9 @@ async function cli() {
       refreshReceipt(receipt, dir, report.addedFiles);
       if (JSON.stringify(receipt) !== before) atomicWrite(receiptPath, JSON.stringify(receipt, null, 2) + '\n');
     }
-    writeReport(report);
+    if (!sandbox) {
+      writeReport(report);
+    }
     console.log(JSON.stringify(report, null, 2));
     if (report.needsAdaptation.length) process.exitCode = 1;
   } finally { if (sandbox) rmSync(sandbox, { recursive: true, force: true }); }

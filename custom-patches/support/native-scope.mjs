@@ -95,30 +95,39 @@ async function resolvePendingHooks(client, bindingsSource, declaredNames) {
     const hookResolution = await client.send('Runtime.evaluate', {
       expression: `(() => {
         ${bindingsSource}
-        const resolved = globalThis.__agyResolveNativeBindings(${JSON.stringify(declaredNames)});
-        const kept = Object.values(resolved?.names || {}).filter(n => typeof n === 'string' && n);
-        const prev = globalThis.__agyClosureScope;
-        if (prev && typeof prev === 'object' && kept.length) {
-          const slim = Object.create(null);
-          for (const n of kept) {
-            if (Object.hasOwn(prev, n)) slim[n] = prev[n];
+        try {
+          const resolved = globalThis.__agyResolveNativeBindings(${JSON.stringify(declaredNames)});
+          const kept = Object.values(resolved?.names || {}).filter(n => typeof n === 'string' && n);
+          const prev = globalThis.__agyClosureScope;
+          if (prev && typeof prev === 'object') {
+            if (kept.length) {
+              const slim = Object.create(null);
+              for (const n of kept) {
+                if (Object.hasOwn(prev, n)) slim[n] = prev[n];
+              }
+              Object.defineProperty(globalThis, '__agyClosureScope', {
+                value: slim,
+                configurable: true,
+                writable: true,
+                enumerable: false
+              });
+            } else {
+              delete globalThis.__agyClosureScope;
+            }
           }
-          Object.defineProperty(globalThis, '__agyClosureScope', {
-            value: slim,
-            configurable: true,
-            writable: true,
-            enumerable: false
-          });
-        }
-        const store = globalThis.__agyNativeHookStore;
-        const pending = [];
-        for (const key of ${JSON.stringify(HOOK_KEYS)}) {
-          const name = resolved?.names?.[key];
-          if (typeof name === 'string' && name && store?.[name]?.installed !== true && !pending.includes(name)) {
-            pending.push(name);
+          const store = globalThis.__agyNativeHookStore;
+          const pending = [];
+          for (const key of ${JSON.stringify(HOOK_KEYS)}) {
+            const name = resolved?.names?.[key];
+            if (typeof name === 'string' && name && store?.[name]?.installed !== true && !pending.includes(name)) {
+              pending.push(name);
+            }
           }
+          return pending;
+        } catch (err) {
+          delete globalThis.__agyClosureScope;
+          throw err;
         }
-        return pending;
       })()`,
       returnByValue: true
     });
@@ -130,39 +139,42 @@ async function resolvePendingHooks(client, bindingsSource, declaredNames) {
 }
 
 async function deoptimizeHookCallsites(client, mainScriptId, installedNames) {
+  if (!mainScriptId || !installedNames.length) return;
   // Disable breakpoints before transient callsite deopt breakpoints so live rendering never pauses.
   await client.send('Debugger.setBreakpointsActive', { active: false }).catch(() => {});
-  if (!mainScriptId || !installedNames.length) return;
-
-  const searchResults = await Promise.all(
-    installedNames.map(name =>
-      client.send('Debugger.searchInContent', {
-        scriptId: mainScriptId,
-        query: `${name}(`,
-        caseSensitive: true,
-        isRegex: false
-      }).then(res => ({ name, matches: res?.result || [] })).catch(() => ({ name, matches: [] }))
-    )
-  );
-  for (const { name, matches } of searchResults) {
-    let count = 0;
-    for (const match of matches) {
-      const cols = findCallsiteColumns(String(match.lineContent || ''), name);
-      for (const columnNumber of cols) {
+  try {
+    const searchResults = await Promise.all(
+      installedNames.map(name =>
+        client.send('Debugger.searchInContent', {
+          scriptId: mainScriptId,
+          query: `${name}(`,
+          caseSensitive: true,
+          isRegex: false
+        }).then(res => ({ name, matches: res?.result || [] })).catch(() => ({ name, matches: [] }))
+      )
+    );
+    for (const { name, matches } of searchResults) {
+      let count = 0;
+      for (const match of matches) {
+        const cols = findCallsiteColumns(String(match.lineContent || ''), name);
+        for (const columnNumber of cols) {
+          if (count >= MAX_CALLSITES_PER_HOOK) break;
+          count += 1;
+          try {
+            const bp = await client.send('Debugger.setBreakpoint', {
+              location: { scriptId: mainScriptId, lineNumber: match.lineNumber, columnNumber },
+              condition: 'false'
+            });
+            if (bp?.breakpointId) {
+              await client.send('Debugger.removeBreakpoint', { breakpointId: bp.breakpointId }).catch(() => {});
+            }
+          } catch {}
+        }
         if (count >= MAX_CALLSITES_PER_HOOK) break;
-        count += 1;
-        try {
-          const bp = await client.send('Debugger.setBreakpoint', {
-            location: { scriptId: mainScriptId, lineNumber: match.lineNumber, columnNumber },
-            condition: 'false'
-          });
-          if (bp?.breakpointId) {
-            await client.send('Debugger.removeBreakpoint', { breakpointId: bp.breakpointId }).catch(() => {});
-          }
-        } catch {}
       }
-      if (count >= MAX_CALLSITES_PER_HOOK) break;
     }
+  } finally {
+    await client.send('Debugger.setBreakpointsActive', { active: true }).catch(() => {});
   }
 }
 
@@ -224,6 +236,8 @@ async function installClosureHooks(client, { cfrObjectId, hookNames, propByName,
   let mainScriptEndLine = -1;
   let breakpointId = null;
   let pausedHandled = false;
+  let pausedSettled = false;
+  let pausedByUs = false;
   let debuggerEnabled = false;
   let resolvePaused;
   let rejectPaused;
@@ -248,11 +262,14 @@ async function installClosureHooks(client, { cfrObjectId, hookNames, propByName,
     if (event.method === 'Debugger.paused') {
       const hit = event.params?.hitBreakpoints;
       const isOurBreak = Boolean(breakpointId && Array.isArray(hit) && hit.includes(breakpointId));
-      if (!isOurBreak || pausedHandled) {
+      // Never call Debugger.resume on user DevTools breakpoints or unrelated debugger statements.
+      if (!isOurBreak) return;
+      if (pausedHandled) {
         void client.send('Debugger.resume').catch(() => {});
         return;
       }
       pausedHandled = true;
+      pausedByUs = true;
       (async () => {
         try {
           const frame = event.params?.callFrames?.[0];
@@ -285,6 +302,8 @@ async function installClosureHooks(client, { cfrObjectId, hookNames, propByName,
             await client.send('Debugger.removeBreakpoint', { breakpointId: bp }).catch(() => {});
           }
           await client.send('Debugger.resume').catch(() => {});
+          pausedByUs = false;
+          pausedSettled = true;
           resolvePaused();
         }
       })().catch(err => rejectPaused(err));
@@ -308,15 +327,30 @@ async function installClosureHooks(client, { cfrObjectId, hookNames, propByName,
     }).catch(() => null);
 
     let timer;
+    let timedOut = false;
     const timeoutP = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('Native hook breakpoint timeout')), hookTimeoutMs);
+      timer = setTimeout(() => {
+        timedOut = true;
+        reject(new Error('Native hook breakpoint timeout'));
+      }, hookTimeoutMs);
     });
     try {
       await Promise.race([pausedDone, timeoutP]);
+    } catch (raceErr) {
+      if (pausedHandled) {
+        let graceTimer;
+        await Promise.race([
+          pausedDone.catch(() => {}),
+          new Promise(r => { graceTimer = setTimeout(r, Math.max(1500, hookTimeoutMs)); })
+        ]);
+        clearTimeout(graceTimer);
+      }
+      if (!installedNames.length) throw raceErr;
     } finally {
       clearTimeout(timer);
     }
-    await triggerP;
+    if (!timedOut) await triggerP;
+    else void triggerP.catch(() => {});
 
     if (installedNames.length) {
       await client.send('Runtime.evaluate', {
@@ -342,21 +376,27 @@ async function installClosureHooks(client, { cfrObjectId, hookNames, propByName,
       await client.send('Debugger.removeBreakpoint', { breakpointId: bp }).catch(() => {});
     }
     if (debuggerEnabled) {
-      await client.send('Debugger.resume').catch(() => {});
+      if (pausedByUs) {
+        await client.send('Debugger.resume').catch(() => {});
+        pausedByUs = false;
+      }
       await client.send('Debugger.disable').catch(() => {});
     }
-    const uninstalled = hookNames.filter(n => !installedNames.includes(n));
-    if (uninstalled.length) {
-      await client.send('Runtime.evaluate', {
-        expression: `(() => {
-          const s = globalThis.__agyNativeHookStore;
-          if (!s) return;
-          for (const n of ${JSON.stringify(uninstalled)}) {
-            if (s[n] && s[n].installed !== true) delete s[n];
-          }
-        })()`,
-        returnByValue: true
-      }).catch(() => {});
+    // Never delete store entries if pausedHandled fired and setVariableValue is still in flight (!pausedSettled).
+    if (!pausedHandled || pausedSettled) {
+      const uninstalled = hookNames.filter(n => !installedNames.includes(n));
+      if (uninstalled.length) {
+        await client.send('Runtime.evaluate', {
+          expression: `(() => {
+            const s = globalThis.__agyNativeHookStore;
+            if (!s) return;
+            for (const n of ${JSON.stringify(uninstalled)}) {
+              if (s[n] && s[n].installed !== true) delete s[n];
+            }
+          })()`,
+          returnByValue: true
+        }).catch(() => {});
+      }
     }
   }
 }

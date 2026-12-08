@@ -360,6 +360,10 @@ export function startRtLoginInjector({ paths = resolveModPaths(), portFile = res
         return;
       }
       activePort = ep.port;
+      if (browserClient && browserClient.socket.readyState === WebSocket.OPEN && clients.size > 0) {
+        writeHeartbeat();
+        return;
+      }
 
       const controller = new AbortController();
       const abortTimer = setTimeout(() => controller.abort(), 2500);

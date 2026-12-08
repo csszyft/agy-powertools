@@ -608,8 +608,11 @@ const hostSwarmDaemonBlock = `  const resolveSwarmContext = (preferredConvId = '
       }
       const adapter = globalThis.__agyNativeAdapter;
       if (adapter?.runningConversationIds?.()?.includes(convId)) return { ok: false, reason: 'running' };
-      const execState = String(adapter?.executionState?.(convId) || '').toUpperCase();
-      if (execState.includes('RUNNING') || execState.includes('GENERATING') || execState.includes('STREAM')) {
+      const rawExec = adapter?.executionState?.(convId);
+      const isExecBusy = typeof rawExec === 'string'
+        ? /RUNNING|GENERATING|STREAM|WORKING|ACTIVE|PENDING/i.test(rawExec)
+        : Boolean(rawExec && typeof rawExec === 'object' && ([2, 3, 4].includes(Number(rawExec.status)) || rawExec.notFullyIdle));
+      if (isExecBusy) {
         return { ok: false, reason: 'running' };
       }
       if (document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="停止生成"]')) {

@@ -1,6 +1,6 @@
 import { PLUGIN_VERSION, sanitizeModConfig } from './config.mjs';
 
-function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision) {
+function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision, pluginVersion = '1.2.1') {
   if (typeof window !== 'object' || window !== window.top) return;
   if (expectedOrigin && location.origin !== expectedOrigin) return;
 
@@ -15,7 +15,7 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision) {
     globalThis.__ptmodPopoverSplitActive = false;
     try { window.dispatchEvent(new Event('__ptmod_popover_prefs_changed')); } catch {}
     delete globalThis.__agyCustomUiCompanionActive;
-    globalThis.__ptmodCustomUi = { version: '1.2.0', revision, active: false, dispose() {} };
+    globalThis.__ptmodCustomUi = { version: pluginVersion, revision, active: false, dispose() {} };
     return;
   }
 
@@ -50,11 +50,44 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision) {
         globalThis.localStorage?.setItem?.(PREFS_STORAGE_KEY, JSON.stringify(next));
       } catch {}
     }
+    if (!globalThis.__ptmodPopoverCaptureInstalled && typeof document === 'object' && typeof document.addEventListener === 'function') {
+      globalThis.__ptmodPopoverCaptureInstalled = true;
+      const markPopoverEvent = ev => {
+        const t = ev?.target;
+        if (t && typeof t.closest === 'function' && t.closest('[data-testid="agy-account-popover"]')) {
+          globalThis.__ptmodLastPopoverInteractMs = Date.now();
+        } else {
+          globalThis.__ptmodLastPopoverInteractMs = 0;
+        }
+      };
+      document.addEventListener('pointerdown', markPopoverEvent, true);
+      document.addEventListener('click', markPopoverEvent, true);
+      document.addEventListener('keydown', markPopoverEvent, true);
+    }
     function wrapPanelsFactory(origFactory) {
       if (typeof origFactory !== 'function' || origFactory.__ptmodPopoverSplitWrapped) return origFactory;
       const wrappedFactory = function ptmodWrappedAgyPanels(env) {
         if (!env || typeof env !== 'object') return origFactory.call(this, env);
         let inPopoverScope = false;
+        const isPopoverActionContext = () => {
+          if (inPopoverScope) return true;
+          try {
+            const curEvTarget = globalThis.event?.target;
+            if (curEvTarget && typeof curEvTarget.closest === 'function') {
+              return Boolean(curEvTarget.closest('[data-testid="agy-account-popover"]'));
+            }
+          } catch {}
+          if (Number(globalThis.__ptmodLastPopoverInteractMs) > 0 && Date.now() - globalThis.__ptmodLastPopoverInteractMs < 400) {
+            return true;
+          }
+          try {
+            const activeEl = typeof document === 'object' ? document?.activeElement : null;
+            if (activeEl && typeof activeEl.closest === 'function' && activeEl.closest('[data-testid="agy-account-popover"]')) {
+              return true;
+            }
+          } catch {}
+          return false;
+        };
         const listeners = new Set();
         const notifyListeners = () => {
           for (const fn of listeners) {
@@ -74,7 +107,7 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision) {
             };
           },
           change(patch) {
-            if (inPopoverScope && globalThis.__ptmodPopoverSplitActive && patch && typeof patch === 'object') {
+            if (isPopoverActionContext() && globalThis.__ptmodPopoverSplitActive && patch && typeof patch === 'object') {
               const rest = { ...patch };
               let localChanged = false;
               if ('hideClaudeQuota' in rest || 'accountQuotaWindow' in rest) {
@@ -1269,6 +1302,17 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision) {
       const activeWarn = Boolean(lowerEmail && tel.telemetryEnabled === true && !switchPending);
       cachedTelEnabled = activeWarn;
 
+      const maskTelemetryEmail = raw => {
+        const s = String(raw || '').trim();
+        const at = s.indexOf('@');
+        if (at <= 0) return s;
+        const local = s.slice(0, at);
+        const domain = s.slice(at);
+        const keep = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+        return `${keep}***${domain}`;
+      };
+      const shownEmail = getPtSettings().accountPrivacyMode ? maskTelemetryEmail(tel.email) : tel.email;
+
       const sig = `${lowerEmail}:${String(activeWarn)}`;
       if (sig !== lastSig) {
         lastSig = sig;
@@ -1279,8 +1323,8 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision) {
           globalThis.__ptmodPanelsEnv?.notify?.({
             title: uiText('隐私提醒：当前账号尚未关闭遥测', 'Privacy reminder: Telemetry is still enabled'),
             message: uiText(
-              `当前账号 (${tel.email}) 尚未关闭遥测收集，建议前往原生「设置 -> 账户 -> 启用遥测」手动关闭。`,
-              `Telemetry is still enabled for ${tel.email}. Turn off "Enable telemetry" under Settings -> Account.`
+              `当前账号 (${shownEmail}) 尚未关闭遥测收集，建议前往原生「设置 -> 账户 -> 启用遥测」手动关闭。`,
+              `Telemetry is still enabled for ${shownEmail}. Turn off "Enable telemetry" under Settings -> Account.`
             ),
             tag: 'agy-telemetry-enabled-warning'
           });
@@ -1342,9 +1386,6 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision) {
         box.setAttribute('data-testid', 'agy-accounts-telemetry-warning');
         box.style.cssText = 'align-items:center;justify-content:space-between;gap:10px;';
         const msg = document.createElement('span');
-        const shownEmail = getPtSettings().accountPrivacyMode
-          ? String(tel.email || '').replace(/^([^@]{1,2})[^@]*(@.+)$/, '$1***$2')
-          : tel.email;
         msg.textContent = uiText(
           `当前登录账号 (${shownEmail}) 尚未关闭遥测收集，建议前往原生「设置 -> 账户 -> 启用遥测」手动关闭。`,
           `Telemetry is still enabled for the active account (${shownEmail}). Turn off "Enable telemetry" in native Settings -> Account.`
@@ -1453,7 +1494,7 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision) {
   }
 
   globalThis.__ptmodCustomUi = {
-    version: '1.2.0',
+    version: pluginVersion,
     revision,
     active: true,
     config: modConfig,
@@ -1463,7 +1504,7 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision) {
 
 export function buildCustomUiPayload({ origin = '', config, extraJs = '', revision = 1 } = {}) {
   const cleanConfig = sanitizeModConfig(config);
-  const coreExpr = `(${ptmodCustomUiRunner.toString()})(${JSON.stringify(origin)},${JSON.stringify(cleanConfig)},${JSON.stringify(revision)});`;
+  const coreExpr = `(${ptmodCustomUiRunner.toString()})(${JSON.stringify(origin)},${JSON.stringify(cleanConfig)},${JSON.stringify(revision)},${JSON.stringify(PLUGIN_VERSION)});`;
   if (!cleanConfig.enabled || !extraJs || !extraJs.trim()) {
     return coreExpr;
   }

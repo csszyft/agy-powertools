@@ -66,8 +66,25 @@ function patchNativeBindings(text) {
 
 function patchNativeClient(text) {
   if (text.includes(marker)) return { status: 'already-present' };
+  if (text.includes('__agyNativeHookStore') && text.includes('cloudCodeService')) {
+    return superseded('Upstream native-client already supports __agyNativeHookStore and cloudCodeService');
+  }
   if (text.includes('__agyNativeHookStore')) {
-    return superseded('Upstream native-client already supports __agyNativeHookStore');
+    return applyAnchorEdits(text, {
+      marker,
+      edits: [
+        [
+          'client-239-cloud-code-service',
+          "  const storageService = () => providers(pageSource()).find(p=>p.value?.core?.storageService)?.value?.core?.storageService || null;",
+          `  ${marker}\n  const storageService = () => providers(pageSource()).find(p=>p.value?.core?.storageService)?.value?.core?.storageService || null;\n  const cloudCodeService = () => providers(pageSource()).find(p=>p.value?.core?.cloudCodeService)?.value?.core?.cloudCodeService || null;`
+        ],
+        [
+          'client-239-export-and-dispose',
+          `  globalThis.__agyNativeAdapter = { version,bundleHash,get active(){return !disposed;},get stageUpdates(){return runtimeEnabled&&stageUpdatesEnabled;},get pendingEdit(){return pendingEdit;},onEditChange,beginEdit,suspendEdit,resumeEdit,isMessageEditBusy,retryComposerRecoveries,editBusyMessage,getSuspendedEdit,clearSuspendedEdits,cancelEdit,ensureRequestHook,fiber, providers, isBrowserPaneAvailable, openUrlInBrowserPane, service, authService, projectService,`,
+          `  globalThis.__agyNativeAdapter = { version,bundleHash,get active(){return !disposed;},get stageUpdates(){return runtimeEnabled&&stageUpdatesEnabled;},get pendingEdit(){return pendingEdit;},onEditChange,beginEdit,suspendEdit,resumeEdit,isMessageEditBusy,retryComposerRecoveries,editBusyMessage,getSuspendedEdit,clearSuspendedEdits,cancelEdit,ensureRequestHook,fiber, providers, isBrowserPaneAvailable, openUrlInBrowserPane, service, authService, projectService, cloudCodeService,`
+        ]
+      ]
+    });
   }
   return applyAnchorEdits(text, {
     marker,
@@ -78,7 +95,8 @@ function patchNativeClient(text) {
         `  ${marker}
   const hookNames=globalThis.__agyNativeBindings?.names||{resolve:'sjc',segment:'Yyc',menu:'lHc'};
   const getHook=(name,key)=>{const e=name&&globalThis.__agyNativeHookStore?.[name];if(e)return e.current;if(name&&typeof globalThis[name]==='function')return globalThis[name];return key?globalThis.__agyNativeBindings?.[key]:undefined;};
-  const setHook=(name,fn)=>{const e=name&&globalThis.__agyNativeHookStore?.[name];if(e){e.current=fn;return;}if(name&&typeof globalThis[name]==='function')globalThis[name]=fn;};`
+  const getOrigHook=(name,key)=>{const e=name&&globalThis.__agyNativeHookStore?.[name];if(e&&typeof e.orig==='function')return e.orig;const cur=getHook(name,key);return typeof cur?.__agyOrigFn==='function'?cur.__agyOrigFn:cur;};
+  const setHook=(name,fn,key)=>{const e=name&&globalThis.__agyNativeHookStore?.[name];if(e){e.current=fn;return;}if(name&&typeof globalThis[name]==='function'){globalThis[name]=fn;return;}if(key&&globalThis.__agyNativeBindings&&typeof globalThis.__agyNativeBindings==='object')globalThis.__agyNativeBindings[key]=fn;};`
       ],
       [
         'client-239-cloud-code-service',
@@ -99,7 +117,7 @@ function patchNativeClient(text) {
       }:originalResolve;
     }`,
         `    if(typeof getHook(hookNames.resolve)==='function'){
-      originalResolve ||= getHook(hookNames.resolve);
+      originalResolve ||= getOrigHook(hookNames.resolve);
       setHook(hookNames.resolve,runtimeEnabled&&hasConfigOverride?function(...args){
         const config=originalResolve.apply(this,args);
         if(args.some(isAutoCommitRequest))return config;
@@ -115,7 +133,7 @@ function patchNativeClient(text) {
         `    if(name&&typeof globalThis[name]==='function'){
       originalSidebarItems ||= globalThis[name];`,
         `    if(name&&typeof getHook(name)==='function'){
-      originalSidebarItems ||= getHook(name);`
+      originalSidebarItems ||= getOrigHook(name);`
       ],
       [
         'client-239-sidebar-hook-set',
@@ -127,7 +145,7 @@ function patchNativeClient(text) {
         `    if(typeof globalThis[hookNames.segment]==='function'){
       originalSegmentRender ||= globalThis[hookNames.segment];`,
         `    if(typeof getHook(hookNames.segment)==='function'){
-      originalSegmentRender ||= getHook(hookNames.segment);`
+      originalSegmentRender ||= getOrigHook(hookNames.segment);`
       ],
       [
         'client-239-segment-hook-set',
@@ -281,12 +299,12 @@ function patchNativeHost(text) {
     const result = await client.send('Runtime.evaluate', { expression: source });`,
         `    const source = nativeSource(origin,client.declaredNames,{dataDir,settingsObj:curAttach,fxRate:attachFxRates.CNY,fxRates:attachFxRates,customCss:attachCss,customCssRevision,bundle:bootBundle});
     await client.send('Page.enable');
-    const installed = await client.send('Page.addScriptToEvaluateOnNewDocument', { source });
-    client.scriptId = installed.identifier;
     if (forceReload) {
       await client.send('Runtime.evaluate', { expression: 'try { globalThis.__agyPowertools?.dispose(); } catch {}' }).catch(() => {});
     }
     await ensureNativeScope(client);
+    const installed = await client.send('Page.addScriptToEvaluateOnNewDocument', { source });
+    client.scriptId = installed.identifier;
     const result = await client.send('Runtime.evaluate', { expression: source });`
       ],
       [
@@ -323,8 +341,39 @@ function patchNativeHost(text) {
 
 function patchNativeUi(text) {
   if (text.includes(marker)) return { status: 'already-present' };
+  if (text.includes('__agyNativeHookStore') && text.includes('cloudCodeService')) {
+    return superseded('Upstream native-ui already supports __agyNativeHookStore and cloudCodeService');
+  }
   if (text.includes('__agyNativeHookStore')) {
-    return superseded('Upstream native-ui already supports __agyNativeHookStore');
+    return applyAnchorEdits(text, {
+      marker,
+      edits: [
+        [
+          'ui-239-quota-guard',
+          "      if(disposed || switchingInProgress || (options.multiAccount && accountsState?.switchPending) || typeof adapter.service !== 'function')return Promise.resolve({ ok: false, skipped: true, synced: false, credentialMismatch: false });",
+          `      ${marker}\n      if(disposed || switchingInProgress || (options.multiAccount && accountsState?.switchPending) || (typeof adapter.service !== 'function' && typeof adapter.cloudCodeService !== 'function'))return Promise.resolve({ ok: false, skipped: true, synced: false, credentialMismatch: false });`
+        ],
+        [
+          'ui-239-quota-cloudcode-fallback',
+          "        .then(() => adapter.service().retrieveUserQuotaSummary(isForce ? { forceRefresh: true } : {}))",
+          `        .then(() => {
+          let svc = null;
+          let svcErr = null;
+          if (typeof adapter.service === 'function') {
+            try { svc = adapter.service(); } catch (err) { svcErr = err; }
+          }
+          if (typeof svc?.retrieveUserQuotaSummary === 'function') {
+            return svc.retrieveUserQuotaSummary(isForce ? { forceRefresh: true } : {});
+          }
+          const ccs = typeof adapter.cloudCodeService === 'function' ? adapter.cloudCodeService() : null;
+          if (typeof ccs?.retrieveUserQuotaSummary === 'function') {
+            return ccs.retrieveUserQuotaSummary(Boolean(isForce));
+          }
+          throw svcErr || new Error('Antigravity quota service is unavailable');
+        })`
+        ]
+      ]
+    });
   }
   return applyAnchorEdits(text, {
     marker,
@@ -358,14 +407,15 @@ function patchNativeUi(text) {
         `    const menuName=globalThis.__agyNativeBindings?.names?.menu||'lHc';
     const originalMenu = globalThis[menuName];`,
         `    const getHook=(name,key)=>{const e=name&&globalThis.__agyNativeHookStore?.[name];if(e)return e.current;if(name&&typeof globalThis[name]==='function')return globalThis[name];return key?globalThis.__agyNativeBindings?.[key]:undefined;};
-    const setHook=(name,fn)=>{const e=name&&globalThis.__agyNativeHookStore?.[name];if(e){e.current=fn;return;}if(name&&typeof globalThis[name]==='function')globalThis[name]=fn;};
+    const getOrigHook=(name,key)=>{const e=name&&globalThis.__agyNativeHookStore?.[name];if(e&&typeof e.orig==='function')return e.orig;const cur=getHook(name,key);return typeof cur?.__agyOrigFn==='function'?cur.__agyOrigFn:cur;};
+    const setHook=(name,fn,key)=>{const e=name&&globalThis.__agyNativeHookStore?.[name];if(e){e.current=fn;return;}if(name&&typeof globalThis[name]==='function'){globalThis[name]=fn;return;}if(key&&globalThis.__agyNativeBindings&&typeof globalThis.__agyNativeBindings==='object')globalThis.__agyNativeBindings[key]=fn;};
     const menuName=globalThis.__agyNativeBindings?.names?.menu||'lHc';
-    const originalMenu = getHook(menuName, 'menu');`
+    const originalMenu = getOrigHook(menuName, 'menu');`
       ],
       [
         'ui-239-menu-hook-set',
         "    if (typeof originalMenu === 'function') globalThis[menuName] = extendedMenu;",
-        "    if (typeof originalMenu === 'function') setHook(menuName, extendedMenu);"
+        "    if (typeof originalMenu === 'function') setHook(menuName, extendedMenu, 'menu');"
       ],
       [
         'ui-239-conv-menu-builder',
@@ -375,7 +425,7 @@ function patchNativeUi(text) {
       [
         'ui-239-dispose-menu',
         "        if (globalThis[menuName] === extendedMenu) globalThis[menuName] = originalMenu;",
-        "        if (getHook(menuName) === extendedMenu) setHook(menuName, originalMenu);"
+        "        if (getHook(menuName, 'menu') === extendedMenu) setHook(menuName, originalMenu, 'menu');"
       ]
     ]
   });
@@ -401,9 +451,19 @@ function patchPackageMjs(text) {
 export function apply(dir) {
   const hostPath = join(dir, 'lib', 'native-host.mjs');
   const scopePath = join(dir, 'lib', 'native-scope.mjs');
-  if (existsSync(scopePath) && existsSync(hostPath)) {
+  const clientPath = join(dir, 'lib', 'native-client.mjs');
+  const clientJsPath = existsSync(clientPath) ? clientPath : join(dir, 'lib', 'native-client.js');
+  const uiPath = join(dir, 'lib', 'native-ui.js');
+  if (existsSync(scopePath) && existsSync(hostPath) && existsSync(clientJsPath) && existsSync(uiPath)) {
     const hostText = readFileSync(hostPath, 'utf8');
-    if (hostText.includes('prepareNativeScope') && !hostText.includes(marker)) {
+    const clientText = readFileSync(clientJsPath, 'utf8');
+    const uiText = readFileSync(uiPath, 'utf8');
+    if (
+      hostText.includes('prepareNativeScope') &&
+      !hostText.includes(marker) &&
+      clientText.includes('cloudCodeService') &&
+      uiText.includes('cloudCodeService')
+    ) {
       return {
         status: 'superseded',
         reason: 'Upstream already merged PR #468 Antigravity 2.39.0 closure scope compatibility',
@@ -421,6 +481,7 @@ export function apply(dir) {
       };
     }
   }
+  const hasUpstreamScopeFile = existsSync(scopePath) && existsSync(hostPath) && !readFileSync(hostPath, 'utf8').includes(marker);
   return applyModule(
     dir,
     [
@@ -430,6 +491,6 @@ export function apply(dir) {
       ['lib/native-ui.js', patchNativeUi],
       ['lib/package.mjs', patchPackageMjs]
     ],
-    [['lib/native-scope.mjs', join(supportDir, 'native-scope.mjs')]]
+    hasUpstreamScopeFile ? [] : [['lib/native-scope.mjs', join(supportDir, 'native-scope.mjs')]]
   );
 }
