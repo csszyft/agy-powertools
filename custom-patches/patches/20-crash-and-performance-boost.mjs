@@ -472,19 +472,30 @@ export function summarizeModelVariants(requests = []) {
 // 4. 缓存原生组件顶层符号名（加入 bundleHash 命名空间与旧缓存自动淘汰）
 function patchNativeBindings(text) {
   if (text.includes(marker)) return { status: 'already-present' };
+  const edits = [];
+  const convActionsAnchor = "    findOptional('convActions',s=>s.includes('forceStopCascadeTree:')&&s.includes('deleteCascadeTrajectory:')&&s.includes('handleMarkAsRead:')&&s.includes('handleMarkAsUnread:')&&s.includes('handleUnpin:'));";
+  const namesLineOld = "    bindings.names={resolve:names.resolve,segment:names.segment,menu:names.menu,sidebarItems:names.sidebarItems};";
+  if (!text.includes("findOptional('nativeContextMenu'") && text.includes(convActionsAnchor) && text.includes(namesLineOld)) {
+    edits.push(
+      ['bindings-find-native-context-menu',
+        convActionsAnchor,
+        `${marker}\n${convActionsAnchor}\n    findOptional('nativeContextMenu',s=>s.includes('showContextMenu')&&s.includes('Failed to display native context menu')&&s.length<600);`],
+      ['bindings-expose-native-context-menu-name',
+        namesLineOld,
+        "    bindings.names={resolve:names.resolve,segment:names.segment,menu:names.menu,sidebarItems:names.sidebarItems,nativeContextMenu:names.nativeContextMenu};"]
+    );
+  }
   const targetHead = `  globalThis.__agyResolveNativeBindings = function (declaredNames=[]) {
     const entries=Object.entries(Object.getOwnPropertyDescriptors(globalThis)).filter(([,d])=>'value' in d).map(([name,d])=>({name,value:d.value}));
     const seen=new Set(entries.map(e=>e.name));
     for(const name of declaredNames)if(/^[A-Za-z_$][\\w$]*$/.test(name)&&!seen.has(name)){
       try{entries.push({name,value:(0,eval)(name)});seen.add(name);}catch{}
     }`;
-  if (!text.includes(targetHead)) {
-    return superseded('native-bindings entry header changed');
-  }
-  return edited(text, [
-    ['bindings-fast-cache-head',
-      targetHead,
-      `  ${marker}
+  if (text.includes(targetHead)) {
+    edits.push(
+      ['bindings-fast-cache-head',
+        targetHead,
+        `  ${marker}
   function __agyRunResolve(candidateNames, useOriginalMap, candidateOnly) {
     const origMap = useOriginalMap && globalThis.__agyOriginalFnMap instanceof Map ? globalThis.__agyOriginalFnMap : null;
     const entries = candidateOnly
@@ -498,10 +509,10 @@ function patchNativeBindings(text) {
         seen.add(name);
       }catch{}
     }`],
-    ['bindings-fast-cache-tail',
-      `    return {bindings,names};
+      ['bindings-fast-cache-tail',
+        `    return {bindings,names};
   };`,
-      `    const extraNames=[schemas[0]?.name,annSchemas[0]?.name,clone?.[1],...Object.values(names)].filter(Boolean);
+        `    const extraNames=[schemas[0]?.name,annSchemas[0]?.name,clone?.[1],...Object.values(names)].filter(Boolean);
     return {bindings,names,extraNames};
   }
   globalThis.__agyResolveNativeBindings = function (declaredNames=[]) {
@@ -560,7 +571,10 @@ function patchNativeBindings(text) {
     }
     return { bindings: full.bindings, names: full.names };
   };`]
-  ]);
+    );
+  }
+  if (!edits.length) return superseded('native-bindings already includes nativeContextMenu');
+  return edited(text, edits);
 }
 
 // 5. 优化 database.mjs：读取 SQLite 原生 -shm WalIndexHdr 全局累积校验和（96B readSync = 0.04ms，零连接开销、覆盖整库任意页原地改写，无 LIMIT 32 盲区）
@@ -835,11 +849,16 @@ function patchAnalytics(text) {
 function patchNativeHost(text) {
   if (text.includes(marker)) return { status: 'already-present' };
   const hasPeek = text.includes('function peekSessionSnapshot(');
-  if (hasPeek) {
-    return superseded('native-host already includes subagent cache optimizations');
-  }
   const edits = [];
-  if (text.includes('  const sessionFileSnapshots = new Map();\n  const sessionReads = new Map();') && text.includes('if (subagentStatsCache.size >= 128)')) {
+  const hookVarsOld = 'const hookVars=[resolved.names.resolve,resolved.names.segment,resolved.names.menu,resolved.names.sidebarItems].filter(Boolean);';
+  if (text.includes(hookVarsOld)) {
+    edits.push([
+      'host-hook-native-context-menu',
+      hookVarsOld,
+      `${marker}const hookVars=[resolved.names.resolve,resolved.names.segment,resolved.names.menu,resolved.names.sidebarItems,resolved.names.nativeContextMenu].filter(Boolean);`
+    ]);
+  }
+  if (!hasPeek && text.includes('  const sessionFileSnapshots = new Map();\n  const sessionReads = new Map();') && text.includes('if (subagentStatsCache.size >= 128)')) {
     edits.push(
       ['host-peek-session-snapshot',
         '  const sessionFileSnapshots = new Map();\n  const sessionReads = new Map();',
@@ -1220,6 +1239,67 @@ ${convMenuListHead}`
             }
           }, sub.icon, h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, localizeConvMenuLabel(sub.label)));
         })));`
+      ]
+    );
+  }
+
+  // 修复 Antigravity 2.39.0 原生系统右键菜单（window.electronNative.showContextMenu -> Menu.buildFromTemplate）未汉化问题
+  const menuHookAnchor = '    if (typeof originalMenu === \'function\') writeNativeHook(menuName, extendedMenu);';
+  const menuDisposeAnchor = '        if (readNativeHook(menuName) === extendedMenu) writeNativeHook(menuName, originalMenu);';
+  if (!text.includes('localizeNativeMenuItems') && text.includes(menuHookAnchor) && text.includes(menuDisposeAnchor)) {
+    edits.push(
+      [
+        'ui-native-os-context-menu-i18n',
+        menuHookAnchor,
+        `${menuHookAnchor}
+    ${marker}
+    const nativeContextMenuName = globalThis.__agyNativeBindings?.names?.nativeContextMenu || '';
+    const originalNativeContextMenu = readNativeHook(nativeContextMenuName);
+    const localizeNativeMenuItems = list => {
+      if (!Array.isArray(list) || !list.length) return list;
+      if (!options.enabled || options.localizeHostUi === false || options.language === 'en') return list;
+      const translate = globalThis.__agyI18n?.t;
+      if (typeof translate !== 'function') return list;
+      let changed = false;
+      const mapped = list.map(entry => {
+        if (!entry || typeof entry !== 'object') return entry;
+        let next = entry;
+        if (typeof entry.label === 'string' && entry.label) {
+          const tr = translate(entry.label, options.language);
+          if (typeof tr === 'string' && tr && tr !== entry.label) {
+            const safeLabel = (!entry.label.includes('&') && tr.includes('&')) ? tr.replaceAll('&', '&&') : tr;
+            next = { ...next, label: safeLabel };
+            changed = true;
+          }
+        }
+        if (Array.isArray(entry.items) && entry.items.length) {
+          const sub = localizeNativeMenuItems(entry.items);
+          if (sub !== entry.items) {
+            next = next === entry ? { ...entry, items: sub } : { ...next, items: sub };
+            changed = true;
+          }
+        }
+        if (Array.isArray(entry.submenu) && entry.submenu.length) {
+          const sub = localizeNativeMenuItems(entry.submenu);
+          if (sub !== entry.submenu) {
+            next = next === entry ? { ...entry, submenu: sub } : { ...next, submenu: sub };
+            changed = true;
+          }
+        }
+        return next;
+      });
+      return changed ? mapped : list;
+    };
+    const localizedNativeContextMenu = function (items, ...rest) {
+      return originalNativeContextMenu.call(this, localizeNativeMenuItems(items), ...rest);
+    };
+    if (typeof originalNativeContextMenu === 'function') writeNativeHook(nativeContextMenuName, localizedNativeContextMenu);`
+      ],
+      [
+        'ui-native-os-context-menu-dispose',
+        menuDisposeAnchor,
+        `${menuDisposeAnchor}
+        if (nativeContextMenuName && readNativeHook(nativeContextMenuName) === localizedNativeContextMenu) writeNativeHook(nativeContextMenuName, originalNativeContextMenu);`
       ]
     );
   }
