@@ -3,7 +3,7 @@ import { homedir, platform as osPlatform } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 export const PLUGIN_ID = 'agy-powertools-mods-rt-login';
-export const PLUGIN_VERSION = '1.2.1';
+export const PLUGIN_VERSION = '1.3.0';
 
 export function normalizeEmail(raw) {
   const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';

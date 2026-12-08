@@ -316,6 +316,10 @@ sh ./install.sh
 
 ## 更新日誌
 
+### v2.20.0-beta.21.3
+
+- **切号占用与外部冲突检测（`rt-login v1.3.0`）**：在左下角账号切换浮窗与「账号与额度」页面的隐私眼睛按钮旁新增实时冲突检测盾牌按钮与自动诊断卡片，基于 Windows Restart Manager（`rstrtmgr.dll`）与 `FILE_SHARE_DELETE` 非破坏性句柄探测，精准定位 `app_storage.json`、`credential-user-scope`、`state.vscdb`、`accounts.json`、`oauth_creds.json` 等文件是否被 VS Code / Cursor / Windsurf 插件（及其拉起的外部 `language_server`）、运行中的 `agy` / `gemini` CLI、管理员提权孤儿进程或第三方切号器占用，并支持对 `relaunch-ack.json` 上次切号失败原因进行取证解析。
+
 ### v2.20.0-beta.21.2
 
 - **2.39 安全加固與伴生外掛升級**：修復 `native-scope` 在開啟 DevTools 中斷點時的誤恢復與逾時競態，強化跨版本退場守衛；升級 `rt-login v1.2.1`（支援 `[...]` JSON 陣列與批次憑證自動識別填入、隱私打碼下徽章保持）、`custom-ui v1.2.1`（修復左下角彈窗獨立配額篩選）與 `greeting v1.0.3`。

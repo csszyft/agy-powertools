@@ -10,7 +10,8 @@ import {
   sanitizeRtState,
   statStamp
 } from '../../lib/config.mjs';
-import { importRtAccountToStore, syncActiveAccountFromRenderer } from '../../lib/rt-vault.mjs';
+import { importRtAccountToStore, inspectActiveVaultMeta, syncActiveAccountFromRenderer } from '../../lib/rt-vault.mjs';
+import { checkSwitchEnvironment } from '../../lib/switch-guard.mjs';
 import { buildRtLoginDisposePayload, buildRtLoginPayload } from '../../lib/ui-payload.mjs';
 
 const LOOPBACK_HTTPS_RE = /^https:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\//i;
@@ -235,6 +236,16 @@ export function startRtLoginInjector({ paths = resolveModPaths(), portFile = res
         }
         await replyToClient(client, id, { result: { ...synced, state: rtState } });
         writeHeartbeat();
+        return;
+      }
+      if (method === 'checkSwitchConflicts') {
+        const report = await checkSwitchEnvironment({
+          paths,
+          rendererEmail: typeof params.rendererEmail === 'string' ? params.rendererEmail : '',
+          force: params.force === true,
+          readActiveVault: () => inspectActiveVaultMeta(paths.platform)
+        });
+        await replyToClient(client, id, { result: report });
         return;
       }
       await replyToClient(client, id, { error: `Unknown method: ${method}` });

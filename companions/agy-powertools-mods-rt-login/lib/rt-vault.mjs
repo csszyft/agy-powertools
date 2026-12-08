@@ -722,6 +722,16 @@ export function writeVaultTarget(target, envelopeJsonText, platform = process.pl
   return { ok: true, hash, email: verified.email || meta.email, refreshHash: verified.refreshHash || meta.refreshHash };
 }
 
+export function inspectActiveVaultMeta(platform = process.platform) {
+  const res = readVaultTarget(ACTIVE_TARGET, platform);
+  return {
+    exists: Boolean(res?.exists),
+    email: res?.email || '',
+    hash: res?.hash || '',
+    refreshHash: res?.refreshHash || ''
+  };
+}
+
 function readPowertoolsAccounts(filePath) {
   if (!existsSync(filePath)) {
     return { activeId: '', accounts: [], lastAutoSwitchAtMs: 0, pendingSwitch: null, lastSwitch: null };

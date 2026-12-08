@@ -13,6 +13,7 @@
    - 琥珀色 `RT 无语音`：本地确认未包含 `aicode` 语音权限；
    - 蓝色 `RT`：已保存待首次切入后自动本地识别；
    - 中性 `OAuth`：标准浏览器授权账号。
+6. **切号 JSON 占用与外部 VS Code 插件 / CLI 冲突实时检测**：打开切号浮窗或账号页时自动通过 Windows Restart Manager (`rstrtmgr.dll`)、`FILE_SHARE_DELETE` 锁探测与进程树分析检测 `app_storage.json`、`credential-user-scope`、`accounts.json` 等文件是否被 VS Code 插件、`agy` CLI、提权进程或第三方切号器占用，并支持工具栏一键手动复检与上次切号失败日志溯源。
 
 ## 安装与卸载
 

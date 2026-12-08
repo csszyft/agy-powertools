@@ -1,6 +1,6 @@
 import { PLUGIN_VERSION, sanitizeRtState } from './config.mjs';
 
-function ptmodRtLoginRunner(expectedOrigin, initialState, revision, pluginVersion = '1.2.1') {
+function ptmodRtLoginRunner(expectedOrigin, initialState, revision, pluginVersion = '1.3.0') {
   if (typeof window !== 'object' || window !== window.top) return;
   if (expectedOrigin && location.origin !== expectedOrigin) return;
 
@@ -371,7 +371,18 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision, pluginVersio
       '.ptmod-rt-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:4px}',
       '.ptmod-rt-btn{height:32px;padding:0 12px;border-radius:7px;font:inherit;font-size:12.5px;font-weight:var(--agy-fw-medium,500);cursor:pointer;border:1px solid var(--border);background:var(--secondary);color:var(--foreground);display:inline-flex;align-items:center;justify-content:center;gap:6px}',
       '.ptmod-rt-btn[data-primary="true"]{background:var(--primary);color:var(--primary-foreground,#fff);border-color:transparent}',
-      '.ptmod-rt-btn:disabled{opacity:.55;cursor:not-allowed}'
+      '.ptmod-rt-btn:disabled{opacity:.55;cursor:not-allowed}',
+      '.ptmod-rt-guard-btn{position:relative}',
+      '.ptmod-rt-guard-btn[data-conflict="true"]{border-color:color-mix(in srgb,var(--warning,#f59e0b) 65%,var(--border)) !important;color:var(--warning,#d97706) !important;background:color-mix(in srgb,var(--warning,#f59e0b) 14%,transparent) !important}',
+      '.ptmod-rt-guard-btn[data-busy="true"] svg{animation:ptmod-rt-spin .9s linear infinite}',
+      '@keyframes ptmod-rt-spin{to{transform:rotate(360deg)}}',
+      '.ptmod-rt-guard-box{margin:4px 6px;padding:7px 9px;border-radius:8px;font-size:11.5px;line-height:1.45;display:flex;flex-direction:column;gap:5px;border:1px solid color-mix(in srgb,var(--warning,#f59e0b) 48%,var(--border));background:color-mix(in srgb,var(--warning,#f59e0b) 11%,transparent);color:var(--foreground)}',
+      '.ptmod-rt-guard-box[data-wide="true"]{margin:0;padding:9px 12px;font-size:12px}',
+      '.ptmod-rt-guard-box[data-healthy="true"]{border-color:color-mix(in srgb,var(--success,#10b981) 42%,var(--border));background:color-mix(in srgb,var(--success,#10b981) 10%,transparent)}',
+      '.ptmod-rt-guard-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:var(--agy-fw-medium,500)}',
+      '.ptmod-rt-guard-list{margin:0;padding-left:15px;display:flex;flex-direction:column;gap:3px}',
+      '.ptmod-rt-guard-mini-btn{height:22px;padding:0 7px;border-radius:5px;border:1px solid var(--border);background:var(--card);color:var(--foreground);font:inherit;font-size:11px;cursor:pointer;flex-shrink:0}',
+      '.ptmod-rt-guard-mini-btn:hover:not(:disabled){border-color:var(--primary)}'
     ].join('\n');
     onCleanup(() => {
       try { style?.remove?.(); } catch {}
@@ -1135,6 +1146,293 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision, pluginVersio
     }
   });
 
+  // 7b. 切号 JSON 文件占用与 VS Code 插件 / CLI 冲突实时检测面板
+  let lastGuardReport = null;
+  let guardScanning = false;
+  let manualGuardVisible = false;
+
+  function maskGuardEmail(raw) {
+    const clean = String(raw || '').trim();
+    if (!clean) return '';
+    const isPrivacy = Boolean(globalThis.__agyPowertools?.settings?.accountPrivacyMode || globalThis.__agyInitialSettings?.accountPrivacyMode);
+    if (!isPrivacy) return clean;
+    const at = clean.indexOf('@');
+    if (at <= 0) return '***';
+    const local = clean.slice(0, at);
+    const domain = clean.slice(at);
+    const keep = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+    return `${keep}***${domain}`;
+  }
+
+  function createShieldRadarSvg(size = 14) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    const p1 = document.createElementNS(ns, 'path');
+    p1.setAttribute('d', 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z');
+    const p2 = document.createElementNS(ns, 'path');
+    p2.setAttribute('d', 'M9 12l2 2 4-4');
+    svg.append(p1, p2);
+    return svg;
+  }
+
+  async function runSwitchGuardCheck({ force = false, manual = false } = {}) {
+    if (disposed) return null;
+    if (manual) manualGuardVisible = true;
+    if (guardScanning && !force) return lastGuardReport;
+    guardScanning = true;
+    renderSwitchGuardUi();
+    try {
+      const cap = globalThis.__agyNativeAdapter?.capabilities?.() || {};
+      const report = await callSidecar('checkSwitchConflicts', {
+        rendererEmail: normalizeEmail(cap.email || ''),
+        force: Boolean(force)
+      }, 12000);
+      if (report && typeof report === 'object') {
+        lastGuardReport = report;
+      }
+      return lastGuardReport;
+    } catch {
+      return lastGuardReport;
+    } finally {
+      guardScanning = false;
+      renderSwitchGuardUi();
+    }
+  }
+
+  function buildGuardBoxNode({ wide = false, hasNativeMismatch = false } = {}) {
+    const report = lastGuardReport;
+    if (!report) return null;
+    const conflicts = Array.isArray(report.conflicts) ? report.conflicts : [];
+    const drift = report.authDrift || null;
+    const lastFail = report.lastFailure || null;
+    const hasProblem = conflicts.length > 0 || Boolean(drift);
+    const showForensics = hasNativeMismatch && Boolean(lastFail);
+
+    if (!hasProblem && !showForensics && !hasNativeMismatch && !manualGuardVisible) {
+      return null;
+    }
+
+    const box = document.createElement('div');
+    box.className = 'ptmod-rt-guard-box';
+    box.setAttribute('data-ptmod-switch-guard-box', '1');
+    box.setAttribute('data-testid', wide ? 'agy-accounts-switch-guard-box' : 'agy-popover-switch-guard-box');
+    if (wide) box.setAttribute('data-wide', 'true');
+    if (!hasProblem) box.setAttribute('data-healthy', 'true');
+
+    const head = document.createElement('div');
+    head.className = 'ptmod-rt-guard-head';
+    const titleSpan = document.createElement('span');
+    if (hasProblem) {
+      titleSpan.textContent = uiText(
+        `⚠️ 检测到 ${conflicts.length + (drift ? 1 : 0)} 项切号 JSON / 进程占用冲突`,
+        `⚠️ Detected ${conflicts.length + (drift ? 1 : 0)} account-switch lock / process conflict(s)`
+      );
+    } else if (hasNativeMismatch) {
+      titleSpan.textContent = uiText(
+        '✓ 占用排查：当前 JSON 与凭据库无 VS Code 插件或 CLI 外部锁定',
+        '✓ Lock check: No external VS Code extension or CLI lock on switch JSONs'
+      );
+    } else {
+      titleSpan.textContent = uiText(
+        '✓ 切号环境正常：JSON 与系统凭据无 VS Code 插件或 CLI 外部占用',
+        '✓ Switch environment clean: JSONs and vault are free of external locks'
+      );
+    }
+
+    const btnGroup = document.createElement('div');
+    btnGroup.style.cssText = 'display:inline-flex;align-items:center;gap:4px;flex-shrink:0;';
+
+    const recheckBtn = document.createElement('button');
+    recheckBtn.type = 'button';
+    recheckBtn.className = 'ptmod-rt-guard-mini-btn';
+    recheckBtn.disabled = guardScanning;
+    recheckBtn.textContent = guardScanning
+      ? uiText('检测中...', 'Checking...')
+      : uiText('重新检测', 'Re-check');
+    recheckBtn.addEventListener('click', ev => {
+      ev.stopPropagation();
+      void runSwitchGuardCheck({ force: true, manual: true });
+    });
+    btnGroup.appendChild(recheckBtn);
+
+    if (!hasProblem && manualGuardVisible && !hasNativeMismatch) {
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'ptmod-rt-guard-mini-btn';
+      closeBtn.textContent = '×';
+      closeBtn.title = uiText('收起', 'Dismiss');
+      closeBtn.addEventListener('click', ev => {
+        ev.stopPropagation();
+        manualGuardVisible = false;
+        renderSwitchGuardUi();
+      });
+      btnGroup.appendChild(closeBtn);
+    }
+
+    head.append(titleSpan, btnGroup);
+    box.appendChild(head);
+
+    const items = [];
+    for (const c of conflicts) {
+      items.push(uiText(c.summaryZh || '', c.summaryEn || ''));
+    }
+    if (drift) {
+      const vMail = maskGuardEmail(drift.vaultEmail);
+      const rMail = maskGuardEmail(drift.rendererEmail);
+      const sMail = maskGuardEmail(drift.storageEmail);
+      const detail = drift.type === 'vault-vs-renderer'
+        ? ` (Vault: ${vMail} ≠ Window: ${rMail})`
+        : ` (Vault: ${vMail} ≠ app_storage.json: ${sMail})`;
+      items.push(uiText(drift.summaryZh, drift.summaryEn) + detail);
+    }
+    if (showForensics && lastFail) {
+      items.push(uiText(`上次切号日志诊断：${lastFail.summaryZh}`, `Last switch log: ${lastFail.summaryEn}`));
+    } else if (hasNativeMismatch && !hasProblem) {
+      items.push(uiText(
+        'app_storage.json、credential-user-scope 与系统凭据现已空闲，可直接点击目标账号重试切换；若重试仍回退，说明目标 Refresh Token 已过期需重新导入。',
+        'app_storage.json and credential-user-scope are unlocked; click the target account to retry switching.'
+      ));
+    }
+
+    if (items.length > 0) {
+      const ul = document.createElement('ul');
+      ul.className = 'ptmod-rt-guard-list';
+      for (const textLine of items) {
+        if (!textLine) continue;
+        const li = document.createElement('li');
+        li.textContent = textLine;
+        ul.appendChild(li);
+      }
+      box.appendChild(ul);
+    }
+
+    return box;
+  }
+
+  function renderSwitchGuardUi() {
+    if (disposed || globalThis.__agyPowertools?.accounts?.isRemoteSsh) return;
+    const hasConflict = Boolean(
+      lastGuardReport &&
+      ((Array.isArray(lastGuardReport.conflicts) && lastGuardReport.conflicts.length > 0) || lastGuardReport.authDrift)
+    );
+    const btnTip = hasConflict
+      ? uiText('检测到切号 JSON 或凭据存在外部 VS Code 插件 / CLI 冲突（点击重新检测）', 'External VS Code extension / CLI switch conflict detected (click to re-check)')
+      : uiText('检测切号 JSON (app_storage.json 等) 是否被 VS Code 插件或 CLI 占用', 'Check if switch JSON files are locked by VS Code extensions or CLI');
+
+    // 1) 左下角账号切换浮窗
+    const popover = document.querySelector('[data-testid="agy-account-popover"]');
+    if (popover) {
+      const popPrivacyBtn = popover.querySelector('[data-testid="agy-popover-privacy-toggle"]');
+      if (popPrivacyBtn?.parentElement) {
+        let btn = popover.querySelector('[data-testid="agy-popover-switch-guard-btn"]');
+        if (!btn) {
+          btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'pt-acct-privacy-btn ptmod-rt-guard-btn';
+          btn.setAttribute('data-compact', 'true');
+          btn.setAttribute('data-ptmod-switch-guard-btn', '1');
+          btn.setAttribute('data-testid', 'agy-popover-switch-guard-btn');
+          btn.appendChild(createShieldRadarSvg(14));
+          btn.addEventListener('click', ev => {
+            ev.stopPropagation();
+            void runSwitchGuardCheck({ force: true, manual: true });
+          });
+          popPrivacyBtn.insertAdjacentElement('afterend', btn);
+        }
+        btn.setAttribute('data-conflict', String(hasConflict));
+        btn.setAttribute('data-busy', String(guardScanning));
+        btn.setAttribute('aria-label', btnTip);
+        btn.setAttribute('data-pt-tip', btnTip);
+        btn.title = btnTip;
+      }
+
+      if (!popover.hasAttribute('data-ptmod-guard-probed')) {
+        popover.setAttribute('data-ptmod-guard-probed', '1');
+        void runSwitchGuardCheck({ force: false, manual: false });
+      }
+
+      const prevBox = popover.querySelector('[data-testid="agy-popover-switch-guard-box"]');
+      if (prevBox) prevBox.remove();
+      const popMismatch = popover.querySelector('[data-testid="agy-popover-credential-mismatch"]');
+      const nextBox = buildGuardBoxNode({ wide: false, hasNativeMismatch: Boolean(popMismatch) });
+      if (nextBox) {
+        const innerWrap = popover.querySelector('.pt-acct-popover') || popover;
+        const popList = innerWrap.querySelector('.pt-acct-pop-list');
+        if (popMismatch?.parentElement === innerWrap) {
+          popMismatch.insertAdjacentElement('afterend', nextBox);
+        } else if (popList?.parentElement === innerWrap) {
+          innerWrap.insertBefore(nextBox, popList);
+        } else {
+          innerWrap.appendChild(nextBox);
+        }
+      }
+    }
+
+    // 2) 「账号与额度」主页面
+    const overview = document.querySelector('[data-testid="agy-accounts-overview"]');
+    if (overview) {
+      const pagePrivacyBtn = overview.querySelector('[data-testid="agy-account-privacy-toggle"]');
+      if (pagePrivacyBtn?.parentElement) {
+        let btn = overview.querySelector('[data-testid="agy-accounts-switch-guard-btn"]');
+        if (!btn) {
+          btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'pt-acct-privacy-btn ptmod-rt-guard-btn';
+          btn.setAttribute('data-ptmod-switch-guard-btn', '1');
+          btn.setAttribute('data-testid', 'agy-accounts-switch-guard-btn');
+          btn.appendChild(createShieldRadarSvg(15));
+          btn.addEventListener('click', ev => {
+            ev.stopPropagation();
+            void runSwitchGuardCheck({ force: true, manual: true });
+          });
+          pagePrivacyBtn.insertAdjacentElement('afterend', btn);
+        }
+        btn.setAttribute('data-conflict', String(hasConflict));
+        btn.setAttribute('data-busy', String(guardScanning));
+        btn.setAttribute('aria-label', btnTip);
+        btn.setAttribute('data-pt-tip', btnTip);
+        btn.title = btnTip;
+      }
+
+      if (!overview.hasAttribute('data-ptmod-guard-probed')) {
+        overview.setAttribute('data-ptmod-guard-probed', '1');
+        void runSwitchGuardCheck({ force: false, manual: false });
+      }
+
+      const prevBox = overview.querySelector('[data-testid="agy-accounts-switch-guard-box"]');
+      if (prevBox) prevBox.remove();
+      const pageMismatch = overview.querySelector('[data-testid="agy-credential-mismatch"]');
+      const nextBox = buildGuardBoxNode({ wide: true, hasNativeMismatch: Boolean(pageMismatch) });
+      if (nextBox) {
+        const toolbar = overview.querySelector('.pt-acct-toolbar');
+        if (pageMismatch?.parentElement === overview) {
+          pageMismatch.insertAdjacentElement('afterend', nextBox);
+        } else if (toolbar?.parentElement === overview) {
+          overview.insertBefore(nextBox, toolbar);
+        } else {
+          overview.appendChild(nextBox);
+        }
+      }
+    }
+  }
+
+  onCleanup(() => {
+    for (const el of document.querySelectorAll('[data-ptmod-switch-guard-btn="1"], [data-ptmod-switch-guard-box="1"]')) {
+      try { el.remove(); } catch {}
+    }
+    for (const el of document.querySelectorAll('[data-ptmod-guard-probed="1"]')) {
+      try { el.removeAttribute('data-ptmod-guard-probed'); } catch {}
+    }
+  });
+
   // 8. 合并节流观察器与心跳轮询
   let syncRaf = 0;
   function scheduleDomSync() {
@@ -1146,6 +1444,7 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision, pluginVersio
       if (globalThis.__agyNativeAdapter) wrapNativeAdapter(globalThis.__agyNativeAdapter);
       syncAccountMethodBadges();
       mountAddAccountRtTabs();
+      renderSwitchGuardUi();
     });
   }
   onCleanup(() => {
@@ -1168,8 +1467,11 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision, pluginVersio
           if (
             tid === 'agy-add-account-dialog' ||
             tid === 'agy-account-popover' ||
+            tid === 'agy-accounts-overview' ||
+            tid === 'agy-popover-privacy-toggle' ||
+            tid === 'agy-account-privacy-toggle' ||
             n.classList?.contains('pt-acct-plan-mini') ||
-            n.querySelector?.('.pt-acct-plan-mini, [data-testid="agy-add-account-dialog"]')
+            n.querySelector?.('.pt-acct-plan-mini, [data-testid="agy-account-popover"], [data-testid="agy-popover-privacy-toggle"], [data-testid="agy-account-privacy-toggle"], [data-testid="agy-add-account-dialog"], [data-testid="agy-accounts-overview"]')
           ) {
             relevant = true;
             break;
@@ -1266,6 +1568,8 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision, pluginVersio
     revision,
     active: true,
     extractHints: raw => extractLocalRtHints(raw),
+    checkSwitchConflicts: (force = false) => runSwitchGuardCheck({ force: Boolean(force), manual: false }),
+    get lastGuardReport() { return lastGuardReport; },
     get state() { return modState; },
     syncNow: () => syncActiveIdentityToSidecar(true),
     dispose() {
