@@ -947,20 +947,30 @@ import { createExternalSwarmService } from './external-swarm.mjs';`],
       hit => `${hostBridgeHelpers}${hit}`],
     ['host-integration-param', 'pluginDir = defaultPluginDir, forceReload = false }) {',
       'pluginDir = defaultPluginDir, forceReload = false, externalSwarm: externalSwarmOverride }) {'],
+    ...(text.includes('const updateSwarmNewDocumentScript =') ? [[
+      'host-update-swarm-newdoc-bridge',
+      `  const updateSwarmNewDocumentScript = async (swarmClient, curSettings, css) => {
+    if (!swarmClient || swarmClient.supportsNewDocScript === false) return;
+    const prevId = swarmClient.scriptId;
+    const source = swarmI18nSource(curSettings, { dataDir, customCss: css, customCssRevision });`,
+      `  const updateSwarmNewDocumentScript = async (swarmClient, curSettings, css) => {
+    if (!swarmClient || swarmClient.supportsNewDocScript === false) return;
+    const prevId = swarmClient.scriptId;
+    const i18nOnly = swarmI18nSource(curSettings, { dataDir, customCss: css, customCssRevision });
+    const source = isExternalSwarmBridgeActive(curSettings) ? combineSwarmScripts(i18nOnly) : i18nOnly;`
+    ]] : []),
     ['host-sync-settings-swarm',
       `    for (const swarmClient of swarmClients.values()) {
       void swarmClient.send('Runtime.evaluate', {
         expression: \`globalThis.__agyLocalePack=\${JSON.stringify(getLocalePack(lang))};globalThis.__agyCustomI18n=\${JSON.stringify(loadCustomI18n(dataDir,lang))};globalThis.__agyLocalization?.apply(\${JSON.stringify(lang)},false);\${cssChanged ? cssExpr : ''}\`
-      }).catch(() => {});
-    }`,
+      }).catch(() => {});`,
       `    const bridgeActive = isExternalSwarmBridgeActive(cur);
     const bridgeTurnedOff = isExternalSwarmBridgeActive(prevSettings) && !bridgeActive;
     syncExternalSwarmTimer(cur);
     for (const swarmClient of swarmClients.values()) {
       void swarmClient.send('Runtime.evaluate', {
         expression: \`globalThis.__agyLocalePack=\${JSON.stringify(getLocalePack(lang))};globalThis.__agyCustomI18n=\${JSON.stringify(loadCustomI18n(dataDir,lang))};globalThis.__agyLocalization?.apply(\${JSON.stringify(lang)},false);\${cssChanged ? cssExpr : ''}\${bridgeTurnedOff ? 'globalThis.__agySwarmBridgeDispose?.();' : ''}\`
-      }).catch(() => {});
-    }`],
+      }).catch(() => {});`],
     ['host-swarm-daemon', '  triggerFxRefresh();\n  const attachSwarm = async target => {',
       `  triggerFxRefresh();\n${hostSwarmDaemonBlock}  const attachSwarm = async target => {`],
     ['host-attach-swarm-binding',

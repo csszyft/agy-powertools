@@ -1027,6 +1027,7 @@ function patchNativeUi(text) {
         convMenuListHead,
         `    const localizeConvMenuLabel = label => {
       if (typeof label !== 'string' || !label) return label;
+      if (!options.enabled || options.localizeHostUi === false) return label;
       if (typeof globalThis.__agyI18n?.t === 'function') {
         const tr = globalThis.__agyI18n.t(label, options.language);
         if (typeof tr === 'string' && tr) return tr;
@@ -1237,11 +1238,11 @@ function patchExternalCompaction(text) {
       `  ${marker}\n  onStart = () => {},\n  onCommit = () => {},\n  now = () => Date.now(),`
     ]);
   }
-  if (text.includes('      candidate.summary = notes[0];') && !text.includes('CONTEXT_COMPACTION_FAILED')) {
+  if (/^[ \t]*candidate\.summary = notes\[0\];/m.test(text) && !text.includes('CONTEXT_COMPACTION_FAILED')) {
     edits.push([
       'compaction-reject-blank-summary',
-      '      candidate.summary = notes[0];',
-      `      if (typeof notes[0] !== 'string' || !notes[0].trim()) {\n        throw Object.assign(new Error('No compaction summary'), { code: 'CONTEXT_COMPACTION_FAILED' });\n      }\n      candidate.summary = notes[0].trim();`
+      /^([ \t]*)candidate\.summary = notes\[0\];/m,
+      (_m, indent) => `${indent}if (typeof notes[0] !== 'string' || !notes[0].trim()) {\n${indent}  throw Object.assign(new Error('No compaction summary'), { code: 'CONTEXT_COMPACTION_FAILED' });\n${indent}}\n${indent}candidate.summary = notes[0].trim();`
     ]);
   }
   if (!edits.length) return superseded('external-compaction already hardened');
@@ -1271,6 +1272,50 @@ function patchSidecarUi(text) {
     return superseded('sidecar-ui poll loop already throttled');
   }
   return edited(text, [
+    ...(text.includes('          if (fromUpdatePoll && !statusPollInFlight) void poll();') ? [[
+      'sidecar-ui-from-update-poll-force',
+      '          if (fromUpdatePoll && !statusPollInFlight) void poll();',
+      '          if (fromUpdatePoll && !statusPollInFlight) void poll(true);'
+    ]] : []),
+    ...(text.includes(`          clearInterval(updatePollTimer);
+          updatePollTimer = setInterval(async () => {
+            const requestId = ++nextUpdateRequest;
+            try {
+              const sr = await fetch(authUrl('/api/update/status'), { headers: authHeaders(false) });
+              if (sr.ok) applyUpdateProgress(await sr.json(), requestId, { fromUpdatePoll: true });
+            } catch {}
+          }, 900);`) ? [[
+      'sidecar-ui-update-poll-deadport-backoff',
+      `          clearInterval(updatePollTimer);
+          updatePollTimer = setInterval(async () => {
+            const requestId = ++nextUpdateRequest;
+            try {
+              const sr = await fetch(authUrl('/api/update/status'), { headers: authHeaders(false) });
+              if (sr.ok) applyUpdateProgress(await sr.json(), requestId, { fromUpdatePoll: true });
+            } catch {}
+          }, 900);`,
+      `          clearInterval(updatePollTimer);
+          let updatePollErrors = 0;
+          updatePollTimer = setInterval(async () => {
+            if (typeof document !== 'undefined' && document.hidden === true) return;
+            const requestId = ++nextUpdateRequest;
+            try {
+              const sr = await fetch(authUrl('/api/update/status'), { headers: authHeaders(false) });
+              if (sr.ok) {
+                updatePollErrors = 0;
+                applyUpdateProgress(await sr.json(), requestId, { fromUpdatePoll: true });
+              } else if (++updatePollErrors >= 3 && updatePollTimer) {
+                clearInterval(updatePollTimer);
+                updatePollTimer = null;
+              }
+            } catch {
+              if (++updatePollErrors >= 3 && updatePollTimer) {
+                clearInterval(updatePollTimer);
+                updatePollTimer = null;
+              }
+            }
+          }, 900);`
+    ]] : []),
     [
       'sidecar-ui-poll-visibility-and-deadport-backoff',
       pollOld,
@@ -1296,6 +1341,11 @@ function patchSidecarUi(text) {
         }
       }`
     ],
+    ...(text.includes('          lastAppliedStatusRequest = nextUpdateRequest + 1;\n          await poll();') ? [[
+      'sidecar-ui-reenable-force-poll',
+      '          lastAppliedStatusRequest = nextUpdateRequest + 1;\n          await poll();',
+      '          lastAppliedStatusRequest = nextUpdateRequest + 1;\n          consecutivePollErrors = 0;\n          await poll(true);'
+    ]] : []),
     [
       'sidecar-ui-visibility-listener',
       timerOld,
@@ -1309,7 +1359,7 @@ function patchSidecarUi(text) {
         });
       }
       void poll(true);
-      setInterval(() => { void poll(false); }, 5000);`
+      setInterval(() => poll(false), 3000);`
     ]
   ]);
 }
