@@ -8893,8 +8893,8 @@ test('accountPrivacyMode & Ultra 5x/20x tier persistence: eye toggles mask email
     const accounts = [
       {
         id: 'acct-u20',
-        email: 'baipiaoshisange13@gmail.com',
-        name: '九方辰',
+        email: 'alpha.demo20@example.com',
+        name: 'Demo User',
         alias: '主力大号',
         note: '项目专用勿动',
         // Legacy saved Ultra entry without upgradeSubscriptionText — fused live via capabilities.tier!
@@ -8904,7 +8904,7 @@ test('accountPrivacyMode & Ultra 5x/20x tier persistence: eye toggles mask email
       },
       {
         id: 'acct-u5',
-        email: 'tstarlitf@gmail.com',
+        email: 'bravo.demo5@example.com',
         name: 'tstarlitf',
         alias: '五倍小号',
         note: '备用额度池',
@@ -8930,8 +8930,8 @@ test('accountPrivacyMode & Ultra 5x/20x tier persistence: eye toggles mask email
       {
         account: { groups: accounts[0].groups },
         capabilities: {
-          email: 'baipiaoshisange13@gmail.com',
-          name: '九方辰',
+          email: 'alpha.demo20@example.com',
+          name: 'Demo User',
           planId: 'g1-ultra-tier',
           plan: 'Google AI Ultra',
           tier: liveTier
@@ -8962,27 +8962,27 @@ test('accountPrivacyMode & Ultra 5x/20x tier persistence: eye toggles mask email
     swTree = ui.renderSwitcher();
     assert.equal(ui.find(swTree, 'agy-popover-privacy-toggle').props['aria-pressed'], true);
     const swFullText = ui.collectText(swTree);
-    assert.equal(swFullText.includes('baipiaoshisange13@gmail.com'), false);
-    assert.equal(swFullText.includes('tstarlitf@gmail.com'), false);
+    assert.equal(swFullText.includes('alpha.demo20@example.com'), false);
+    assert.equal(swFullText.includes('bravo.demo5@example.com'), false);
     assert.equal(swFullText.includes('主力大号'), false);
     assert.equal(swFullText.includes('五倍小号'), false);
-    assert.ok(swFullText.includes('ba***@gmail.com'));
-    assert.ok(swFullText.includes('ts***@gmail.com'));
-    assert.ok(swFullText.includes('九方辰'), 'Distinct profile display name remains readable');
-    assert.ok(swFullText.includes('ts***'), 'Email-derived fallback display name is masked');
+    assert.ok(swFullText.includes('al***@example.com'));
+    assert.ok(swFullText.includes('br***@example.com'));
+    assert.ok(swFullText.includes('Demo User'), 'Distinct profile display name remains readable');
+    assert.ok(swFullText.includes('br***'), 'Email-derived fallback display name is masked');
 
     quotasTree = ui.renderQuotas();
     const rightEye = ui.find(quotasTree, 'agy-account-privacy-toggle');
     assert.ok(rightEye);
     assert.equal(rightEye.props['aria-pressed'], true);
     const quotasText = ui.collectText(quotasTree);
-    assert.equal(quotasText.includes('baipiaoshisange13@gmail.com'), false);
-    assert.equal(quotasText.includes('tstarlitf@gmail.com'), false);
+    assert.equal(quotasText.includes('alpha.demo20@example.com'), false);
+    assert.equal(quotasText.includes('bravo.demo5@example.com'), false);
     assert.equal(quotasText.includes('主力大号'), false);
     assert.equal(quotasText.includes('项目专用勿动'), false);
     assert.equal(quotasText.includes('备用额度池'), false);
-    assert.ok(quotasText.includes('ba***@gmail.com'));
-    assert.ok(quotasText.includes('ts***@gmail.com'));
+    assert.ok(quotasText.includes('al***@example.com'));
+    assert.ok(quotasText.includes('br***@example.com'));
     assert.equal(/[\u00b7\u2022\u2027\u30fb]/u.test(quotasText), false);
     // Ensure tooltips do not leak raw alias/note/email when masked
     const notePill = ui.find(quotasTree, 'agy-account-note-pill-acct-u20');
@@ -8996,7 +8996,7 @@ test('accountPrivacyMode & Ultra 5x/20x tier persistence: eye toggles mask email
     quotasTree = ui.renderQuotas();
     assert.equal(ui.find(quotasTree, 'agy-account-privacy-toggle').props['aria-pressed'], false);
     const restoredText = ui.collectText(quotasTree);
-    assert.ok(restoredText.includes('baipiaoshisange13@gmail.com'));
+    assert.ok(restoredText.includes('alpha.demo20@example.com'));
     assert.ok(restoredText.includes('主力大号'));
     assert.ok(restoredText.includes('项目专用勿动'));
 

@@ -1,0 +1,17 @@
+{
+  "command": "node",
+  "args": [
+    "main.mjs"
+  ],
+  "env": {
+    "AGY_PTMOD_CUSTOM_UI_VERSION": "1.2.0",
+    "NODE_USE_ENV_PROXY": "0"
+  },
+  "restart_policy": "always",
+  "display_name": "Powertools Custom UI",
+  "description": "Standalone custom UI enhancements for Agy Powertools over local DevTools CDP.",
+  "has_web_ui": false,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  }
+}
