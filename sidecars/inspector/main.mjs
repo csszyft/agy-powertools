@@ -78,6 +78,7 @@ if (isDirectRun) {
     if (shortcutsHealed) return;
     shortcutsHealed = true;
     const run = () => {
+      if (settings.get().enabled === false) return;
       if (relaunchCoordinator.isScheduled()) return;
       if (relaunchCoordinator.isProxyProbeInFlight()) {
         const waitTimer = setTimeout(run, 250);
@@ -106,6 +107,7 @@ if (isDirectRun) {
     dataDir: paths.data,
     fxStore,
     home: paths.home,
+    onStatus: message => console.log(`[${new Date().toISOString()}] ${message}`),
     onDebugPortReady() {
       const wasConnected = everConnectedDebugPort;
       everConnectedDebugPort = true;
@@ -133,9 +135,10 @@ if (isDirectRun) {
     },
     onMissingDebugPort() {
       if (remoteSsh || everConnectedDebugPort) return;
+      const current = settings.get();
+      if (current.enabled === false) return;
       missingPortPolls++;
       scheduleHealLaunchers();
-      const current = settings.get();
       if (current.enabled !== false && missingPortPolls >= 2) {
         if (process.platform === 'darwin' && current.macAutoRelaunch !== false) {
           const autoRes = relaunchCoordinator.attemptMac({

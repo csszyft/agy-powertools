@@ -59,6 +59,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-agent-commander",
+      "name": "agy-powertools-mods-agent-commander",
+      "author": "buguoshixc",
+      "repoUrl": "https://github.com/buguoshixc/agent-commander",
+      "releasesUrl": "https://github.com/buguoshixc/agent-commander/releases",
+      "category": "subagents",
+      "summary": {
+        "zh-CN": "通过标准 ACP/CLI 协议将本机 DSH、Qoder Desktop/CLI、OpenCode 等编码 Agent 接入 Powertools 子智能体与官方 MCP。",
+        "en": "Bridge local ACP/CLI coding agents (DSH, Qoder Desktop/CLI, OpenCode, Gemini CLI) into Powertools Subagents and official MCP."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。仅以 shell:false 启动用户本机已安装的外部 ACP/CLI 进程；只读 agent-commander 配置并读写本插件私有数据目录，不修改 app.asar、Powertools 文件或系统钥匙串，无隐式远程下载。",
+        "en": "Independently maintained by the community. Spawns locally installed external ACP/CLI agents with shell:false, reads agent-commander settings read-only, writes only its own plugin_data folder, and never touches app.asar, Powertools files, or OS keyrings."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }

@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { CDP_REPLY_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, pricedSession, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
 
-import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
+import { DEFAULT_SETTINGS, exportSettingsPayload } from '../lib/settings.mjs';
 
 const origin = 'https://127.0.0.1:54999';
 const fileMethods = ['open', 'openWithList', 'openWith', 'reveal', 'copy', 'path', 'attach'];
@@ -1178,4 +1178,136 @@ test('Issue #427: file.revealUri verifies local file existence and safety checks
     evaluateProbe: () => ({ result: { value: { isHub: true } } })
   });
   assert.match((await disabledRpc('file.revealUri')).error, /文件右键菜单已关闭/);
+});
+
+test('Issue #470: settings.set/reset/import broadcasts syncSettings to all Hub windows and updates Swarm new-document script', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-host-470-'));
+  const portFile = join(dataDir, 'DevToolsActivePort');
+  writeFileSync(portFile, '54999');
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, language: 'zh-CN', localizeHostUi: true }));
+  const hub1Target = { id: 'hub-1', type: 'page', url: `${origin}/powertools`, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54999/devtools/page/hub-1' };
+  const hub2Target = { id: 'hub-2', type: 'page', url: `${origin}/`, title: 'Antigravity', webSocketDebuggerUrl: 'ws://127.0.0.1:54999/devtools/page/hub-2' };
+  const swarmTarget = { id: 'swarm-1', type: 'iframe', url: 'plugin://swarm--swarm_board-1/index.html', title: 'Swarm', webSocketDebuggerUrl: 'ws://127.0.0.1:54999/devtools/page/swarm-1' };
+  t.mock.method(globalThis, 'fetch', async () => ({ json: async () => [hub1Target, hub2Target, swarmTarget] }));
+
+  const receivers = new Map();
+  const replies = new Map();
+  const hub2Evals = [];
+  const swarmEvals = [];
+  const swarmAddedScripts = [];
+  const swarmRemovedScripts = [];
+  let scriptSeq = 0;
+  let reqSeq = 0;
+
+  const host = startNativeIntegration({
+    dataDir,
+    portFile,
+    wsl: false,
+    parseSessionData: () => ({}),
+    onStatus() {},
+    discover: async () => [],
+    titleRenamer: { sync() {}, stop() {}, async pollOnce() { return { ok: true, renamed: 0 }; } },
+    connect: async wsUrl => {
+      const targetId = wsUrl.split('/').pop();
+      let receive;
+      return {
+        socket: { addEventListener() {}, close() {} },
+        onEvent(fn) { receive = fn; receivers.set(targetId, fn); },
+        async send(method, params = {}) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: `frame-${targetId}` } } };
+          if (method === 'Runtime.enable' && targetId.startsWith('hub')) {
+            await receive({
+              method: 'Runtime.executionContextCreated',
+              params: { context: { id: 1, origin, auxData: { isDefault: true, frameId: `frame-${targetId}` } } }
+            });
+          }
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+            const identifier = `${targetId}-script-${++scriptSeq}`;
+            if (targetId === 'swarm-1') swarmAddedScripts.push({ identifier, source: params.source });
+            return { identifier };
+          }
+          if (method === 'Page.removeScriptToEvaluateOnNewDocument') {
+            if (targetId === 'swarm-1') swarmRemovedScripts.push(params.identifier);
+            return {};
+          }
+          if (method === 'Runtime.evaluate' && params.expression.includes('const isHub=')) {
+            return { result: { value: { isHub: true, sshKind: '' } } };
+          }
+          if (method === 'Runtime.evaluate' && targetId === 'hub-1' && params.expression.startsWith('globalThis.__agyPowertoolsReceive?.(')) {
+            runInNewContext(params.expression, {
+              __agyPowertoolsReceive: (id, value) => replies.set(id, JSON.parse(JSON.stringify(value)))
+            });
+          }
+          if (method === 'Runtime.evaluate' && targetId === 'hub-2') hub2Evals.push(params.expression);
+          if (method === 'Runtime.evaluate' && targetId === 'swarm-1') swarmEvals.push(params.expression);
+          return { result: { value: false } };
+        }
+      };
+    }
+  });
+  t.after(async () => {
+    await host();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  await host.ready;
+
+  const rpcHub1 = async (method, payload = {}) => {
+    const id = ++reqSeq;
+    await receivers.get('hub-1')({
+      method: 'Runtime.bindingCalled',
+      params: { name: '__agyPowertoolsHost', executionContextId: 1, payload: JSON.stringify({ ...payload, id, method }) }
+    });
+    return replies.get(id);
+  };
+
+  assert.equal(swarmAddedScripts.length, 1);
+  const initialSwarmScriptId = swarmAddedScripts[0].identifier;
+  assert.match(swarmAddedScripts[0].source, /globalThis\.__agyLocalization\?\.apply\("zh-CN",false\)/);
+
+  // 1. settings.set updates hub-2 (on "/") via syncSettings AND replaces Swarm's Page.addScriptToEvaluateOnNewDocument
+  hub2Evals.length = 0;
+  swarmEvals.length = 0;
+  await rpcHub1('settings.set', { settings: { language: 'zh-CN', localizeHostUi: false } });
+  await new Promise(r => setTimeout(r, 20));
+
+  assert.ok(
+    hub2Evals.some(expr => expr.includes('globalThis.__agyPowertools?.syncSettings?.({"enabled":true,"language":"zh-CN","localizeHostUi":false})')),
+    'Second Hub window on "/" must receive syncSettings broadcast'
+  );
+  assert.ok(
+    swarmEvals.some(expr => expr.includes('globalThis.__agyLocalization?.apply("en",false)')),
+    'Live Swarm target must apply English immediately'
+  );
+  assert.equal(swarmAddedScripts.length, 2, 'Swarm must register updated new-document script for reloads');
+  assert.match(swarmAddedScripts[1].source, /"localizeHostUi":false/);
+  assert.match(swarmAddedScripts[1].source, /globalThis\.__agyLocalization\?\.apply\("en",false\)/);
+  assert.ok(swarmRemovedScripts.includes(initialSwarmScriptId), 'Stale Swarm new-document script must be removed');
+
+  // 2. settings.reset restores localizeHostUi=true across hub-2 and Swarm's reload script
+  hub2Evals.length = 0;
+  const prevSwarmId = swarmAddedScripts[1].identifier;
+  await rpcHub1('settings.reset');
+  await new Promise(r => setTimeout(r, 20));
+  const defaultLang = DEFAULT_SETTINGS.language;
+  assert.ok(
+    hub2Evals.some(expr => expr.includes(`globalThis.__agyPowertools?.syncSettings?.(${JSON.stringify({ enabled: true, language: defaultLang, localizeHostUi: true })})`)),
+    'settings.reset must broadcast restored localizeHostUi=true to second Hub window'
+  );
+  assert.equal(swarmAddedScripts.length, 3);
+  assert.match(swarmAddedScripts[2].source, new RegExp(`globalThis\\.__agyLocalization\\?\\.apply\\(${JSON.stringify(defaultLang)},false\\)`));
+  assert.ok(swarmRemovedScripts.includes(prevSwarmId));
+
+  // 3. settings.import with localizeHostUi=false broadcasts to hub-2 and updates Swarm's reload script
+  hub2Evals.length = 0;
+  const beforeImportSwarmId = swarmAddedScripts[2].identifier;
+  await rpcHub1('settings.import', { payload: exportSettingsPayload({ language: 'ja', localizeHostUi: false }) });
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(
+    hub2Evals.some(expr => expr.includes('globalThis.__agyPowertools?.syncSettings?.({"enabled":true,"language":"ja","localizeHostUi":false})')),
+    'settings.import must broadcast imported language + localizeHostUi to second Hub window'
+  );
+  assert.equal(swarmAddedScripts.length, 4);
+  assert.match(swarmAddedScripts[3].source, /"localizeHostUi":false/);
+  assert.match(swarmAddedScripts[3].source, /globalThis\.__agyLocalization\?\.apply\("en",false\)/);
+  assert.ok(swarmRemovedScripts.includes(beforeImportSwarmId));
 });

@@ -143,6 +143,89 @@ test('non-timeout health errors do not trigger renderer verification', async t =
   assert.equal(verifyRenderer.mock.callCount(), 0);
 });
 
+test('a removed sidecar record invalidates cached health before the grace period and timeout returns', async t => {
+  for (const nextCheck of ['poll', 'timeout']) {
+    await t.test(nextCheck, async t => {
+      const { directory, file } = runtimeFixture(t);
+      const realNow = Date.now;
+      let offset = 0;
+      t.mock.method(Date, 'now', () => realNow() + offset);
+      const fetch = t.mock.method(globalThis, 'fetch', async () => {
+        const remove = setTimeout(() => {
+          rmSync(file);
+          offset = nextCheck === 'poll' ? 3500 : 4500;
+        }, 0);
+        t.after(() => clearTimeout(remove));
+        return Response.json({ ...healthy, healthy: false });
+      });
+
+      await assert.rejects(waitForRuntime(directory, version, { timeout: 4000 }), /新版本未能正常启动/);
+      assert.equal(fetch.mock.callCount(), 1);
+    });
+  }
+});
+
+test('a sidecar that exits invalidates cached health even when its record remains', async t => {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { windowsHide: true });
+  const exit = once(child, 'exit');
+  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await exit; });
+  await once(child, 'spawn');
+  const { directory, file } = runtimeFixture(t, child.pid);
+  const now = Date.now();
+  let time = now;
+  t.mock.method(Date, 'now', () => time);
+  let healthChecks = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++healthChecks === 1) return Response.json({ ...healthy, healthy: false });
+    assert.equal(child.kill(), true);
+    await exit;
+    time = now + 400;
+    throw Error('Connection refused');
+  });
+
+  await assert.rejects(waitForRuntime(directory, version, { timeout: 400 }), /新版本未能正常启动/);
+  assert.equal(healthChecks, 2);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).token, token);
+});
+
+test('a changed runtime token invalidates cached health even when the PID is alive', async t => {
+  const { directory, file, record } = runtimeFixture(t);
+  const now = Date.now();
+  let time = now;
+  t.mock.method(Date, 'now', () => time);
+  let healthChecks = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++healthChecks === 1) return Response.json({ ...healthy, healthy: false });
+    writeFileSync(file, JSON.stringify({ ...record, token: 'b'.repeat(48) }));
+    time = now + 400;
+    throw Error('Connection refused');
+  });
+
+  await assert.rejects(waitForRuntime(directory, version, { timeout: 400 }), /新版本未能正常启动/);
+  assert.equal(healthChecks, 2);
+});
+
+test('runtime timeout reports the most recent compatibility error after the sidecar disappears', async t => {
+  const { directory, file } = runtimeFixture(t);
+  const compatibilityError = 'Antigravity compatibility: setInput (missing)';
+  const now = Date.now();
+  let time = now;
+  t.mock.method(Date, 'now', () => time);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    if (fetch.mock.callCount() === 0) {
+      return Response.json({ ...healthy, healthy: false, compatibilityError: 'Earlier compatibility error' });
+    }
+    rmSync(file);
+    time = now + 800;
+    return Response.json({ ...healthy, healthy: false, compatibilityError });
+  });
+
+  await assert.rejects(waitForRuntime(directory, version, { timeout: 800 }), {
+    message: `新版本未能正常启动: ${compatibilityError}`
+  });
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
 test('a verified renderer cannot rescue a sidecar that exits during verification', async t => {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { windowsHide: true });
   const exit = once(child, 'exit');

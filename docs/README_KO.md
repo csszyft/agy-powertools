@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.38%2B-0f172a" height="20" alt="Antigravity 2.33-2.38+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.39%2B-0f172a" height="20" alt="Antigravity 2.33-2.39+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -128,7 +128,7 @@ Powertools는 동일한 로컬 설정과 사용량 데이터를 공유하는 **�
 
 | 항목 | 안정 버전 (Stable) | 베타 버전 (Beta) |
 | --- | --- | --- |
-| 버전 계열 | `v2.19.x` | `v2.20.0-beta.x` |
+| 버전 계열 | `v2.20.x` | `v2.21.0-beta.x` |
 | 기본 채널 | 신규 설치 시 기본 적용 | 설정에서 선택적 전환 |
 | 릴리스 주기 | 비교적 안정적이며 검증된 수정과 클라이언트 호환성 중심 | 더 자주 배포되며 새 기능을 다듬는 동안 우선 제공 |
 | 권장 대상 | 예측 가능한 동작이 중요한 일상 작업 | 출시 예정 기능 테스트 및 피드백 공유 |
@@ -139,9 +139,9 @@ Powertools는 동일한 로컬 설정과 사용량 데이터를 공유하는 **�
 2. **업데이트 채널**을 **베타 버전 (Beta)** 또는 **안정 버전 (Stable)**으로 변경한 뒤 **업데이트 확인**을 클릭해 설치합니다.
 3. 베타 버전에서 안정 버전으로 돌아가도 **강제 다운그레이드되지 않습니다**. 더 높은 버전의 안정 버전이 출시될 때까지 현재 빌드를 유지합니다. 채널을 전환해도 설정, 저장된 계정 및 로컬 사용량 기록은 보존됩니다.
 
-### 현재 v2.20 Beta 전용 기능
+### v2.20.0 안정 버전 주요 기능
 
-다음 기능은 현재 `v2.20.0-beta.x`에서 사용할 수 있으며 검증을 거쳐 안정 버전으로 순차 반영됩니다.
+다음 `v2.20.0-beta.x` 기능이 `v2.20.0` 안정 버전에 반영되었습니다(후속 실험 기능은 `v2.21.0-beta.x`에서 먼저 제공됩니다).
 
 - **작업 공간 및 오프라인 미리보기**: 입력창 Git 상태 및 브랜치 전환 바(작업 공간 폴더 열기, 로컬 브랜치 검색 및 전환, Worktree 체크아웃 확인, 기본 꺼짐), `.xlsx`, `.csv`, `.tsv`, `.docx` 오프라인 Office 미리보기(기본 꺼짐), 내장 브라우저 로컬 HTML 미리보기(기본 꺼짐).
 - **AI 도우미 및 외부 서브에이전트**: 외부 서브에이전트용 로컬 **Claude Code CLI** 백엔드, 통합 다중 열 공급자/모델/추론 강도 선택기, 입력창 프롬프트 개선(기본 `Alt+Shift+E`, 사용자 지정 단축키 녹화 및 원클릭 복원 지원, 기본 꺼짐), 별도 번역 대상 언어 및 사용자 지정 사이드바 제목 번역 프롬프트.
@@ -309,6 +309,8 @@ sh ./install.sh
 
 - **[agy-supplier-models](https://github.com/holoiallo/agy-supplier-models)** (작성자 [`@holoiallo`](https://github.com/holoiallo), [Releases](https://github.com/holoiallo/agy-supplier-models/releases)): Powertools 사용자 지정 공급자 설정을 재사용해 기본 대화 및 도구 호출용 네이티브 모델 선택기에 서드파티 모델을 노출합니다.
 - **[agy-colab-panel](https://github.com/cyscjl/agy-colab-panel)** (작성자 [`@cyscjl`](https://github.com/cyscjl), [Releases](https://github.com/cyscjl/agy-colab-panel/releases)): Antigravity 내부에 Google Colab CU 잔액과 RAM/GPU 사용량을 표시하며 연결 유지 및 자동 대기열을 지원합니다.
+- **[agy-powertools-mods-windows-tray](https://github.com/Arcueid77/agy-powertools-mods-windows-tray)** (작성자 [`@Arcueid77`](https://github.com/Arcueid77), [Releases](https://github.com/Arcueid77/agy-powertools-mods-windows-tray/releases)): 최소화된 Antigravity 창을 시스템 트레이로 숨기고 필요할 때 복원하는 선택형 Windows x64 트레이 도우미입니다.
+- **[agy-powertools-mods-agent-commander](https://github.com/buguoshixc/agent-commander)** (작성자 [`@buguoshixc`](https://github.com/buguoshixc), [Releases](https://github.com/buguoshixc/agent-commander/releases)): 표준 ACP/CLI 프로토콜로 로컬 DSH, Qoder Desktop/CLI, OpenCode, Gemini CLI 등 코딩 에이전트를 Powertools 서브에이전트 및 공식 MCP에 연결합니다.
 
 **동반 확장 기능 만들기**: 자세한 내용은 [동반 플러그인 제작 가이드](COMPANION_PLUGINS.md)를 참고하세요. 새 확장 기능은 `agy-powertools-mods-<slug>` 디렉터리 및 ID 명명 규칙을 따르고, Powertools 파일을 수정하지 않고 `~/.gemini/config/plugins/` 아래에 나란히 설치하며, 주입한 DOM 루트에 `data-agy-ext-root` 마커를 표시하고 공유 테마 CSS 변수와 공급자 메타데이터를 읽기 전용 모드로 참조해야 합니다. 설정 디렉터리에 등록하려면 `plugins/registry.json`에 항목을 추가하는 Pull Request를 열어 주세요.
 
@@ -316,97 +318,29 @@ sh ./install.sh
 
 ## 변경 이력
 
-### v2.20.0-beta.23
+### v2.20.0
 
-**버그 수정 및 개선**
-- **quota** Antigravity 2.39.0에서 `retrieveUserQuotaSummary`가 `core.cloudCodeService`(불리언 인자)와 Redux `modelQuotaApi`로 이동된 변경에 대응하여 개요 할당량, 입력창 할당량 표시기 및 다중 계정 동기화를 복구
-
-### v2.20.0-beta.22
-
-**새 기능**
-- **i18n** Antigravity v2.38+ 시작 화면 인사말과 5가지 페르소나 카드를 13개 언어 전체에 현지화 (#443)
-- **ui** 설정 -> 인터페이스에 **입력창 음성 모드 버튼 숨기기** 선택 스위치 추가 (기본 꺼짐) (#447)
-
-**버그 수정 및 개선**
-- **compat** Antigravity 2.39.0의 Closure IIFE 번들에 완전 대응하여 Node 24 안전한 단발성 CDP 스코프 브리지와 trampoline 훅으로 36개 네이티브 바인딩을 모두 복구했으며 Antigravity 2.38.0 이하 버전과도 완벽 호환
-- **title-translator** 새로 생성된 고정 대화의 제목도 자동 번역되도록 수정 (#420, #449)
-
-### v2.20.0-beta.21
-
-**새 기능**
-- **subagents** 백그라운드 외부 하위 에이전트 완료 시 Antigravity 공식 메시지 채널로 상위 대화를 자동 깨우는 무폴링 네이티브 자동 깨우기를 기본 내장했습니다. `PreToolUse` 소유자 검증, `external_wait_workers` 배치 집계, 중복 방지 및 종료 억제, 미지원 환경 자동 폴백을 지원합니다 (#437)
-- **usage** 외부 Antigravity ACP 소스를 단일 스위치로 통합하여 로컬 클라이언트(T3 Code, Orca, Zed, OpenCode 등, 프로세스 탐지 및 접이식 사용자 지정 디렉터리 포함)를 자동 탐지하고, 소스별 체크박스와 오프라인 로그인 이메일 읽기를 통해 각 Google 계정 할당량 및 다중 기기 동기화에 반영합니다
-
-**버그 수정 및 개선**
-- **ui** 추가 사용량 소스 그룹을 3개의 상호 배타 스위치로 간소화하고 기존 T3 Code / Orca 설정을 자동 마이그레이션했으며, Antigravity 2.38.0 기본 SQLite FTS5 전문 검색과 중복되는 `sessionSearch` 기능을 제거했습니다
-
-### v2.20.0-beta.20
-
-**새 기능**
-- **accounts** 사이드바, 계정 전환 팝오버, 자동 전환 배너/토스트 및 개요 화면의 이메일과 이름을 가리는 개인정보 마스킹 토글(**설정 -> 계정 및 할당량**)을 추가하고 Google AI Ultra 5x / 20x 등급 감지를 정교화했습니다 (PR #433)
-- **subagents** 설정된 외부 서브에이전트 모델과 추론 강도를 기본 잠금으로 보호하고 **설정 -> 고급 -> 서브에이전트**에 덮어쓰기 허용 토글을 추가했으며, 모델 선택기의 `Codex CLI` / `Claude Code` 라벨을 간결하게 정리했습니다 (#422)
-- **updates** Beta 업데이트 확인 시 GitHub API `403 / 429` 제한에 걸리면 토큰 없이 공개 `releases.atom`으로 자동 폴백하도록 개선했습니다 (#430)
-
-**버그 수정 및 개선**
-- **perf** `/state` 페이로드를 경량화하고 턴별 도구 상세를 지연 로드하며 (PR #425), capabilities 단일 순회와 활성 DB 캐시 보호 및 Boundary 자가 복구 (PR #429), 포털 i18n 스캔 생략과 compact decode V8 빠른 속성 유지 및 닫힌 QuickPopover 언마운트를 적용했습니다 (PR #423)
-- **sidebar** `/btw` 하위 행이 읽음 유지 설정, 개별 삭제, 읽은 항목 지우기와 연동되도록 수정해 부모 대화 클릭 시 `/btw` 항목이 사라지지 않게 했습니다 (#442)
-- **explorer** Windows, macOS, Linux 파일 위치 열기를 Electron 네이티브 `revealInFilePicker`로 전환해 PowerShell P/Invoke 오탐 위험을 제거했습니다 (#427)
-- **macos** macOS 15.2 arm64 다중 계정 전환 및 재실행 실패를 호환 BSD `ps -axww`와 이중 포크 재실행으로 해결했습니다 (#432)
-- **ui** `GeminiSparkleIcon` 조기 반환 뒤 `useId` 호출로 발생하는 React Error #310 (#436), `/onboarding` 드래그 영역의 플로팅 배너 클릭 차단 (#441), `antigravity-pulse` 등 확장과의 사이드바 공존 앵커 (#434), 프롬프트 개선 버튼의 기본 버튼 셸 분리 (PR #424)를 수정했습니다
-- **conversations** `updateConversationAnnotations` 및 대화 삭제 RPC 위치 인자 불일치를 수정하고 (#440), 임시 요약 건너뛰기 확정 지연과 요약-제목 경합 처리로 유휴 재번역 루프를 방지했습니다 (#438 / PR #439)
-- **subagents** Codex 로컬 도구 시간을 제외해 스트리밍 디코드 속도를 정확히 측정하고 (PR #428), Windows Direct API `edit_file`의 CRLF / LF 줄바꿈 유지를 수정했습니다 (#435)
-
-### v2.20.0-beta.19
-
-**새 기능**
-- **context** **대화별 컨텍스트 상한 전환** 옵션을 추가했습니다(**설정 -> 시스템 및 업데이트 -> 컨텍스트(실험적)**, 기본 꺼짐). 활성화하면 입력창 컨텍스트 링 팝오버에서 `전역 / 256K / 500K / 1M`을 `cascadeId` 단위로 개별 지정할 수 있으며 백그라운드 Swarm에는 영향을 주지 않습니다(#417)
-- **subagents** 동반 하위 에이전트 어댑터 프로토콜 v1(`subagent-adapter.json` 및 NDJSON stdio)을 추가해 커뮤니티 플러그인으로 Cursor CLI, Aider, OpenCode 등 로컬 에이전트를 하위 에이전트와 공식 MCP에 연결할 수 있습니다. **Powertools용 플러그인**에서 명시적으로 신뢰하기 전에는 탐색이나 실행을 수행하지 않습니다(`docs/COMPANION_PLUGINS.md` 참고, #406)
-- **usage** 읽기 전용 Orca ACP 사용량 소스(**설정 -> 개요 및 사용량**, 기본 꺼짐)와 Protobuf field-7 워크스페이스 디코딩을 추가하고 고아 외부 아카이브 출처 귀속을 수정했습니다(PR #413)
-
-**버그 수정 및 개선**
-- **windows** Windows 앱 내 업데이터를 강화하여 검은 `cmd.exe` 창을 즉시 닫고 이중 분기 감독으로 Antigravity 2.38+ `taskkill /T` 강제 종료를 방지하며 Node >= 22.13 검사 및 후보 폴백을 보강했습니다(PR #418)
-- **settings** 설정 섹션 초기화 버튼에 고정 크기 슬롯을 확보하여 토글 조작 시 레이아웃이 흔들리는 문제를 해결했습니다
-
-### v2.20.0-beta.18
+**신규 기능**
+- **stable** `v2.20.0-beta.1`부터 `beta.23`까지의 모든 기능을 안정 버전에 통합: Antigravity 2.39.0 호환 및 쿼터 동기화, 로컬 Claude Code CLI 서브에이전트와 네이티브 자동 깨우기(#437), 외부 Antigravity ACP 자동 감지 및 계정별 쿼터 합산, 입력창 Git 브랜치 바, 오프라인 Office 및 로컬 HTML 미리보기, 멀티 테마 CSS 관리자, WebDAV 동기화, 프롬프트 개선, 주간 7일 페이스 라인, 라우팅 변형 비교, 개인정보 마스킹(PR #433), 동반 플러그인 디렉터리(Agent Commander ACP Bridge 추가, PR #466)
+- **i18n** Antigravity 네이티브 UI 현지화를 독립적으로 켜고 끌 수 있는 토글 추가(#470, PR #471)
+- **ui** 작업 중 입력창 테두리 빔 두께 설정 추가(PR #445)
+- **subagents** 외부 서브에이전트 결과에 실시간 컨텍스트 사용량 정보 포함(PR #426)
 
 **버그 수정**
-- **overview** `v2.20.0-beta.17` 콜드 스타트 시 개요 및 프로젝트 사용량에서 발생하는 React Hooks 순서 충돌(`#310` 빈 화면) 수정 (#412, PR #410, PR #419)
-- **subagents** 400개 이상의 서브에이전트가 있는 긴 Swarm 대화에서 시그니처 캐시 자기 축출 루프 및 Sidecar 캐시 스래싱 수정 (PR #411)
-- **accounts** 지연 계정 전환 후 다른 계정으로 로그인된 자격 증명 슬롯을 자동 격리하고, 외부 이메일과 JWT 충돌을 차단하며 재적용 문구를 **현재 계정 사용**으로 명확화 (#405)
-- **progress** 재시작 후 이전 대화가 계속 진행 중으로 남는 문제 수정 및 완료된 블로킹 `notify_user` 턴을 디스크에서 완료 상태로 기록 (#389)
-- **i18n** 중국어 환경에서도 `custom-i18n.json`이 기본 사전을 덮어쓸 수 있도록 수정하고 `Local Checkout` / `Worktree` / `Diff` 등 Git 용어 다듬기 (#409)
-
-**UI 및 사용성 개선**
-- **sidebar** 사이드바 읽지 않음 / 진행 중 그룹의 글꼴, 색상, 좌우 패딩, 우측 화살표 방향 및 테두리 없는 간격을 네이티브 사이드바와 일치 (#416)
-- **progress** 체크리스트가 없는 경우에도 작업 진행 카드의 도구 호출 기록을 기본 접힘으로 통일하고 클릭 시 펼치기 지원 (PR #415)
-- **composer** 입력창 상단 Git 바의 고정 잘림 너비를 제거하고 네이티브 `flex-wrap` 줄바꿈 레이아웃 적용 (PR #414)
-- **events** 개요 및 요청 이벤트 출처 라벨을 `App` / `CLI` / `T3 Code` 그대로 유지해 오역 방지
-
-### v2.20.0-beta.17
-
-**새 기능**
-- **overview** 모델 통계 표에 접을 수 있는 라우팅 변형 비교 하위 행을 추가하고 정확한 변형 필터로 요청 이벤트로 바로 이동할 수 있습니다 (#392, PR #402)
-- **composer** 입력 의도 예측에 인라인 새로 고침 버튼을 추가해 제안이 보일 때는 Tab 옆에, 빈 대기 상태에서는 우측 상단에 은은하게 표시하며 입력을 시작하면 즉시 숨깁니다 (PR #404)
-- **plugins** 동반 확장 디렉터리에 Antigravity Windows Tray를 추가했습니다 (PR #400)
-
-**버그 수정 및 개선**
-- **proxy** Windows에서 Antigravity v2.38로 업데이트한 후 TUN 없는 독립 프록시가 동작하지 않던 문제를 수정했습니다 (#399)
-- **ssh** SSH 원격 대형 대화 스트리밍 중 트래픽이 과도하게 발생하던 문제와 원격 할당량 조회 기간이 누락되던 문제를 수정했습니다 (#398, PR #407)
-- **dashboard** 대용량 기록에서 사용량 대시보드 전송 크기를 줄이고 요청 이벤트 필터링 속도를 개선했습니다 (#387, PR #401)
-- **composer** 의도 예측 문맥을 자르기 전에 자격 증명을 가리고 엔드포인트와 API 키별로 캐시를 격리했습니다 (PR #404)
-
-### v2.20.0-beta.16
-
-**현지화 및 메뉴 구분**
-- Antigravity v2.38 기본 분기 하위 메뉴 항목(`Fork in Current Folder`, `Fork in New Git Worktree` 및 툴팁)을 13개 전체 인터페이스 언어로 현지화했습니다.
-- 기본 분기 항목과 구분되도록 사이드바 컨텍스트 메뉴와 응답 하단의 Powertools 자체 분기 작업을 **대화 분기 (Powertools)**와 **새 채팅으로 분기 (Powertools)**로 표기하고, 서브에이전트 세션 호환성과 자동 번호 매김 분기 제목 안내를 설정 설명에 반영했습니다.
-
-**문서 및 앱 내 릴리스 노트**
-- **설정 -> 정보**에 태국어(`docs/README_TH.md`) 현지화 릴리스 노트 지원을 추가하고, 13개 전체 언어 가이드의 실제 클라이언트 스크린샷을 새로 고쳤으며, 안정 버전과 베타 버전 안내 및 동반 플러그인 제작 가이드 링크를 추가했습니다.
+- **perf** 스트리밍 응답 중 번역 부하를 줄이고 호스트 UI가 영어이거나 꺼져 있을 때 백그라운드 감시 일시 중지(#452)
+- **update** Windows 비-ASCII 사용자 경로 업데이트 실패(#454, PR #456) 및 백업 교체 중 일시적 파일 잠금 오류 재시도 수정(#461)
+- **subagents** 추론 모델 컨텍스트 압축 시 출력 길이 제한으로 실패하는 문제 복구(#472, PR #473)
+- **sidebar** 실행 중 그룹 순서를 유지하고 읽음 유지 시 항목 누락 수정(PR #450)
+- **ui** 예측 `[Tab]` 배지와 새로고침 아이콘 정렬(PR #451), 실제 모델 행 글꼴 크기 통일, Markdown 응답 문맥 매칭 개선(#458)
+- **sidecar** 상태 로그에 타임스탬프 추가(#453), 비활성화 시 런처 복구 생략 및 자동 계정 전환에 공식 FAQ 주의 안내 추가(#444)
+- **ssh** SSH 인증 실패 시 재시도 간격을 5분으로 늘리고 키 설정 안내를 명확히 표시(#463)
 
 <details>
-<summary>이전 베타 릴리스 (v2.20.0-beta.1 - v2.20.0-beta.15)</summary>
+<summary>v2.20.0 베타 기록 (v2.20.0-beta.1 - v2.20.0-beta.23)</summary>
 
+- **v2.20.0-beta.22 - beta.23**: Antigravity 2.39.0 호환 및 쿼터 복구, 시작 화면 13개 언어 번역(#443), 음성 모드 버튼 숨기기(#447), 새 고정 대화 제목 번역 수정(#420, #449).
+- **v2.20.0-beta.20 - beta.21**: 네이티브 자동 깨우기(#437) 및 모델 잠금(#422), 외부 ACP 자동 감지 통합, 계정 개인정보 마스킹(PR #433), 업데이트 피드 폴백(#430), 성능 및 macOS 계정 전환 개선(#427, #432, #442).
+- **v2.20.0-beta.16 - beta.19**: 대화별 컨텍스트 한도(#417), 동반 어댑터 프로토콜(#406), Orca ACP 통계(PR #413), 라우팅 변형 비교(#392, PR #402), 예측 인라인 새로고침(PR #404), Windows 업데이터/프록시/사이드바/SSH 개선(#398, #399, #416, PR #418).
 - **v2.20.0-beta.15**: Windows 앱 내 업데이트의 정적 배치 실행기로 백신 오탐 완화(#382, #396), 폴더 잠금 제거 및 Electron 연결 프로그램 수정(#394), 제목 번역 유휴 CPU 절감(#388), 대용량 통계 분할 전송(#387), 좁은 창 개요 툴팁 복구(#390), 빠른 전환 카운트다운 및 Claude / GPT 할당량 숨기기(#393), 13개 언어 라우팅 변형 추적(PR #391) 추가.
 - **v2.20.0-beta.14**: 신규 설치 시 단계 보고, 병렬 검색, 컨텍스트 상한을 기본 비활성화했습니다. 로컬 Claude Code CLI(PR #372), Git 브랜치 바(PR #380), T3 Code ACP(PR #335), 오프라인 할당량 스냅샷(#375), 동반 확장 디렉터리, Markdown 내보내기 및 v2.37/v2.38 13개 언어 번역을 추가했습니다(#336, PR #343, #367, #373).
 - **v2.20.0-beta.13**: 비민감 설정, 테마, 사전 및 계정 메모용 1단계 WebDAV 동기화(PR #331), 통합 다중 열 모델 및 추론 선택기, 선택적 안전 사전 검사 추적(#332), 사용자 지정 제목 번역 프롬프트(PR #329), 13개 언어 홈 인사말(PR #333) 추가. Antigravity v2.38.0 사이드바 레이아웃에 대응하고 Sidecar 복구 버튼 추가 (#338, #341, #351, #360).

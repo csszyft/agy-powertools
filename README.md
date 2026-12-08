@@ -8,7 +8,7 @@
     <a href="https://github.com/csszyft/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/csszyft/agy-powertools?include_prereleases&label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/csszyft/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/csszyft/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.38%2B-0f172a" height="20" alt="Antigravity 2.33-2.38+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.39%2B-0f172a" height="20" alt="Antigravity 2.33-2.39+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -128,7 +128,7 @@ Powertools 提供 **稳定版（Stable）** 与 **测试版（Beta）** 两条�
 
 | 对比项 | 稳定版（Stable） | 测试版（Beta） |
 | --- | --- | --- |
-| 当前版本线 | `v2.19.x` | `v2.20.0-beta.x` |
+| 当前版本线 | `v2.20.x` | `v2.21.0-beta.x` |
 | 默认状态 | 新安装默认使用 | 需在设置中手动切换 |
 | 更新节奏 | 较稳健，合入已验证的修复与客户端适配 | 较频繁，优先发布正在打磨的新特性 |
 | 适用场景 | 日常主力使用，看重界面与行为稳定 | 想提前体验新功能并反馈问题 |
@@ -139,9 +139,9 @@ Powertools 提供 **稳定版（Stable）** 与 **测试版（Beta）** 两条�
 2. 将 **更新渠道** 切换为 **测试版 (Beta)** 或 **稳定版 (Stable)**，然后点击 **检查更新** 即可安装对应版本。
 3. 从测试版切回稳定版时**不会强制降级**，客户端会保留当前版本，待更高版本号的稳定版发布后自动汇合。切换渠道不影响个人设置、已保存账号与本地用量记录。
 
-### 当前 v2.20 Beta 独有功能
+### v2.20.0 稳定版主要新增功能
 
-以下功能目前仅在 `v2.20.0-beta.x` 测试版提供，稳定版将在验证成熟后逐步合并：
+以下原 `v2.20.0-beta.x` 测试版功能现已合入 `v2.20.0` 稳定版（后续新特性将在 `v2.21.0-beta.x` 渠道优先体验）：
 
 - **工作区与离线预览**：输入框顶部 Git 状态与分支切换栏（查看当前目录、搜索并切换本地分支、识别其他 Worktree 占用，默认关闭）；离线 Office 文档预览（`.xlsx` / `.csv` / `.tsv` / `.docx`，默认关闭）；内置浏览器本地 HTML 文件预览（默认关闭）。
 - **AI 辅助与外部子智能体**：外部子智能体新增本机 **Claude Code CLI** 后端；统一的多列供应商、模型与思考级别选择器；输入框提示词增强（默认 `Alt+Shift+E`，支持自定义快捷键原位改写与还原，默认关闭）；翻译支持独立目标语言和自定义侧栏标题翻译提示词。
@@ -309,6 +309,8 @@ sh ./install.sh
 
 - **[agy-supplier-models](https://github.com/holoiallo/agy-supplier-models)**（作者 [`@holoiallo`](https://github.com/holoiallo)，[Releases](https://github.com/holoiallo/agy-supplier-models/releases)）：复用 Powertools 自定义供应商配置，将第三方模型接入原生模型选择器，用于主对话直连、工具调用及与原生模型混用。
 - **[agy-colab-panel](https://github.com/cyscjl/agy-colab-panel)**（作者 [`@cyscjl`](https://github.com/cyscjl)，[Releases](https://github.com/cyscjl/agy-colab-panel/releases)）：在原生插件窗口或右侧概览查看 Google Colab 剩余 CU 余额、监控实例 RAM / GPU 占用，支持后台保活与自动排队。
+- **[agy-powertools-mods-windows-tray](https://github.com/Arcueid77/agy-powertools-mods-windows-tray)**（作者 [`@Arcueid77`](https://github.com/Arcueid77)，[Releases](https://github.com/Arcueid77/agy-powertools-mods-windows-tray/releases)）：Windows x64 托盘助手，按需将最小化的 Antigravity 窗口隐藏到系统托盘并一键恢复原窗口。
+- **[agy-powertools-mods-agent-commander](https://github.com/buguoshixc/agent-commander)**（作者 [`@buguoshixc`](https://github.com/buguoshixc)，[Releases](https://github.com/buguoshixc/agent-commander/releases)）：通过标准 ACP/CLI 协议将本机 DSH、Qoder Desktop/CLI、OpenCode、Gemini CLI 等编码 Agent 接入 Powertools 子智能体与官方 MCP。
 
 **开发自己的伴生扩展**：详见 [社区伴生插件开发指南](docs/COMPANION_PLUGINS.md)。新插件需遵循 `agy-powertools-mods-<slug>` 目录与 ID 命名规范，与 `agy-powertools` 平级并排安装在 `~/.gemini/config/plugins/` 下（不修改本体文件），为自定义注入根节点添加 `data-agy-ext-root` 标记并只读复用主题 CSS 变量与供应商元数据；完成后可通过 Pull Request 在 `plugins/registry.json` 提交收录申请。
 
@@ -316,97 +318,29 @@ sh ./install.sh
 
 ## 更新日志
 
-### v2.20.0-beta.23
-
-**问题修复与优化**
-- **quota** 适配 Antigravity 2.39.0 将额度接口 `retrieveUserQuotaSummary` 迁移至 `core.cloudCodeService`（布尔参数）与 Redux `modelQuotaApi` 缓存的变更，恢复右侧概览面板、输入框额度指示器与多账号额度同步
-
-### v2.20.0-beta.22
+### v2.20.0
 
 **新功能**
-- **i18n** 完整汉化与多语言适配 Antigravity v2.38+ 起始页欢迎语与全部 5 个角色模板（覆盖全部 13 种语言）（#443）
-- **ui** 在「设置 -> 界面」中新增「隐藏输入框语音模式按钮」可选开关，默认关闭（#447）
-
-**问题修复与优化**
-- **compat** 紧急适配 Antigravity 2.39.0 的 Closure 闭包 IIFE 打包变更，通过 Node 24 安全的单次 CDP 作用域桥接与安全 trampoline 挂载恢复全部 36 项原生组件绑定与 Hook，完全向下兼容 Antigravity 2.38.0 及更早版本
-- **title-translator** 修复新建置顶会话被误跳过的问题，允许自动翻译新建置顶会话标题（#420，#449）
-
-### v2.20.0-beta.21
-
-**新功能**
-- **subagents** 接入 Antigravity 官方消息通道原生自动唤醒（默认内置，零轮询），新增 `PreToolUse` 宿主归属验证、`external_wait_workers` 多 worker 批次汇总等待、防重复推送与关停抑制，不支持的环境自动平滑回退（#437）
-- **usage** 外部 Antigravity ACP 接入升级为统一总开关，自动发现本机 T3 Code、Orca、Zed、OpenCode 等客户端（含进程探测与折叠式自定义目录），支持按来源单独勾选，并只读解析本地登录邮箱自动计入对应 Google 账号额度与跨设备用量同步
-
-**问题修复与优化**
-- **ui** 精简「合并统计其他来源用量」为 3 个互斥开关并自动迁移旧版 T3 Code / Orca 配置；彻底移除已由 Antigravity 2.38.0 原生 SQLite FTS5 全文搜索覆盖的重复搜索功能
-
-### v2.20.0-beta.20
-
-**新功能**
-- **accounts** 新增账号隐私脱敏开关（**设置 -> 账号与额度**），对侧边栏、切换浮窗、自动切号横幅/提示和概览视图中的邮箱与姓名脱敏；细化 Google AI Ultra 5x / 20x 档位识别（PR #433）
-- **subagents** 默认锁定已配置的外部子智能体模型与挡位防止主会话覆写，并在**设置 -> 高级功能 -> 子智能体**新增「允许主会话覆写模型与挡位」开关；统一精简模型选择器中的 `Codex CLI` 与 `Claude Code` 标签（#422）
-- **updates** Beta 通道检查更新遭遇 GitHub API `403 / 429` 限流时自动回退至公开的 `releases.atom`（免 GitHub Token），校验资产后再提示更新（#430）
-
-**问题修复与优化**
-- **perf** 精简 `/state` 负载并按需懒加载每轮工具详情（PR #425）；优化 capabilities 单次遍历、活动数据库缓存保护与 Boundary 自愈（PR #429）；跳过弹窗 i18n 扫描、保持 compact 解码 V8 快速属性并卸载已关闭的快捷浮窗（PR #423）
-- **sidebar** `/btw` 侧边子行接入「已读保留」设置，支持单条清除与「清除已读」统一清理，点击父会话时不再丢失 `/btw` 记录（#442）
-- **explorer** Windows、macOS、Linux 文件目录定位改用 Electron 原生 `revealInFilePicker` 通道，避免 PowerShell P/Invoke 误报风险（#427）
-- **macos** 修复 macOS 15.2 arm64 多账号切号失败与客户端未自动拉起的问题，改用便携 BSD `ps -axww` 与双层派生重启（#432）
-- **ui** 修复 `GeminiSparkleIcon` 在条件返回后调用 `useId` 的 React Error #310（#436）、新手指引页浮动横幅被拖拽区拦截（#441）、侧边栏注入锚点与 `antigravity-pulse` 等插件的共存（#434），以及将提示词优化按钮移出原生主按钮外壳（PR #424）
-- **conversations** 修复 `updateConversationAnnotations` 与删除会话等 RPC 传参格式不匹配（#440），延迟锁定临时摘要跳过状态并处理摘要转标题竞态（#438 / PR #439）
-- **subagents** 修复外部子智能体实时解码测速（排除 Codex 本地工具耗时，PR #428），并修复直连 API `edit_file` 在 Windows 上保持 CRLF / LF 行尾一致（#435）
-
-### v2.20.0-beta.19
-
-**新功能**
-- **context** 新增「单会话上下文切换」开关（**设置 -> 系统与更新 -> 上下文（实验性）**，默认关闭），开启后可在输入框上下文圆环浮窗内按当前会话独立切换 `全局 / 256K / 500K / 1M`，按 `cascadeId` 严格隔离不影响后台 Swarm，下次发消息生效（#417）
-- **subagents** 新增伴生子智能体适配器协议 v1（`subagent-adapter.json` 与 NDJSON stdio），支持社区伴生插件将 Cursor CLI、Aider、OpenCode 等本地 Agent 接入子智能体面板与官方 MCP；默认零探测零执行，需在「插件的插件」中显式开启信任后生效，完整开发规范见 `docs/COMPANION_PLUGINS.md`（#406）
-- **usage** 新增 Orca ACP 用量来源支持（**设置 -> 概览与用量**，默认关闭只读读取）与 Protobuf field-7 工作区解析，并修复孤立外部归档的来源归因（PR #413）
-
-**问题修复与优化**
-- **windows** 加固 Windows 应用内更新器：隐藏后台监控进程即时关闭黑色 `cmd.exe` 窗口，通过双层派生避免被 Antigravity 2.38+ `taskkill /T` 误杀，提前校验 Node >= 22.13 并在候选失败时自动回退（PR #418）
-- **settings** 为设置分组的恢复默认按钮常驻同尺寸占位，消除切换开关时恢复按钮显隐引起的整体布局跳动
-
-### v2.20.0-beta.18
+- **稳定版合并** 合并 `v2.20.0-beta.1` 至 `beta.23` 全部特性：Antigravity 2.39.0 兼容与额度同步、本机 Claude Code CLI 子智能体与原生自动唤醒（#437）、外部 Antigravity ACP 客户端自动发现与账号额度归属、输入框 Git 分支栏、离线 Office 与本地 HTML 预览、多主题自定义样式管理、WebDAV 非敏感配置同步、输入框提示词增强、周限额 7 天节奏刻度、模型路由变体对照、账号隐私打码（PR #433）与社区伴生插件目录（新增 Agent Commander ACP Bridge，PR #466）
+- **i18n** 新增「翻译 Antigravity 原生界面」独立开关，关闭后保持原生界面为英文，仅将所选语言应用于 Powertools 自身界面（#470，PR #471）
+- **ui** 新增工作时输入框流光边框粗细设置（PR #445）
+- **subagents** 外部子智能体结果透传实时上下文占用信息（PR #426）
 
 **问题修复**
-- **overview** 修复 `v2.20.0-beta.17` 概览页与项目用量冷启动时的 React Hooks 顺序崩溃（`#310` 白屏，#412、PR #410、PR #419）
-- **subagents** 修复超长 Swarm 对话（>400 子智能体）签名缓存反复驱逐导致的死循环拉取与 Sidecar 缓存抖动（PR #411）
-- **accounts** 延迟切号后若目标凭据仍登录到其他账号则自动隔离串号槽位，校验外层邮箱与 JWT 冲突，并将「重新应用」按钮与弹窗明确为「恢复当前账号」（#405）
-- **progress** 修复客户端重启后历史对话残留「进行中」状态的问题，阻塞式 `notify_user` 完成后落盘标记为已完成（#389）
-- **i18n** 修复中文下 `custom-i18n.json` 无法覆盖内置词条的问题，并优化 `Local Checkout` / `Worktree` / `Diff` 等 Git 术语译文（#409）
-
-**界面与体验优化**
-- **sidebar** 对齐侧边栏「未读 / 进行中」分组与 Antigravity 原生侧栏的字体、字色、水平缩进、右侧箭头方向与去边框留白（#416）
-- **progress** 任务进度卡片在无任务清单时也默认折叠底部工具调用轨迹，点击可随时展开（PR #415）
-- **composer** 移除输入框顶部 Git 分支栏的固定截断宽度，改为与原生一致的 `flex-wrap` 自动换行布局（PR #414）
-- **events** 统一请求事件与概览的来源标签为 `App` / `CLI` / `T3 Code` / `权限审核`，避免 `App` 在中文下被误译为「应用」
-
-### v2.20.0-beta.17
-
-**新功能**
-- **overview** 模型统计表支持展开路由变体对照子行，点击可按精确变体下钻到请求事件（#392、PR #402）
-- **composer** 输入框意图预测新增行内刷新按钮，有建议时紧贴 Tab 右侧点击换一条，空框待机时在右上角低调常驻，输入即隐藏（PR #404）
-- **plugins** 伴生扩展目录收录 Antigravity Windows Tray（PR #400）
-
-**问题修复与优化**
-- **proxy** 修复 Windows 升级至 Antigravity v2.38 后免 TUN 独立代理失效的问题（#399）
-- **ssh** 修复 SSH 远端模式大对话流式期间流量持续偏高及远端配额统计窗口不完整的问题（#398、PR #407）
-- **dashboard** 优化大数据量下用量面板的传输体积与请求表筛选速度（#387、PR #401）
-- **composer** 意图预测发送上下文前先对密钥脱敏，并按端点与密钥隔离缓存（PR #404）
-
-### v2.20.0-beta.16
-
-**本地化与菜单区分**
-- 补齐 Antigravity v2.38 原生分支子菜单（`Fork in Current Folder`、`Fork in New Git Worktree` 及提示文案）的 13 种界面语言翻译。
-- 将侧栏右键菜单与回复底栏中的 Powertools 分支入口分别标注为「分支会话 (Powertools)」与「分支到新聊天 (Powertools)」，避免与原生分支入口重名；在设置项说明中补充两者差异（兼容含子智能体会话与自动编号标题）。
-
-**文档与更新说明**
-- 在应用内更新日志中补齐泰语文档支持（`docs/README_TH.md`），刷新全部 13 种语言 README 与实机截图，并新增稳定版与测试版说明及社区伴生扩展开发指南入口。
+- **perf** 降低长对话流式输出时的界面翻译开销；原生界面设为英文或关闭翻译时暂停后台监听（#452）
+- **update** 修复 Windows 中文等非 ASCII 用户名路径更新失败（#454，PR #456）及就地备份重命名偶发占用报错的问题（#461）
+- **subagents** 修复直连 API 推理模型压缩上下文时触发长度截断失败的问题（#472，PR #473）
+- **sidebar** 固定侧栏「进行中」分组顺序，修复「保留已读」偶发漏项问题（PR #450）
+- **ui** 对齐意图预测 `[Tab]` 标签与刷新图标基线（PR #451），统一会话统计浮窗「实际模型」行字号，并改进含 Markdown 回复时的上下文匹配（#458）
+- **sidecar** 状态日志补齐时间戳（#453）；停用插件时不再自动改写启动器，并为自动切号补充官方 FAQ 风险说明（#444）
+- **ssh** 远端免密认证失败时延长重试间隔至 5 分钟并给出更明确的密钥配置提示（#463）
 
 <details>
-<summary>查看更早测试版（v2.20.0-beta.1 - v2.20.0-beta.15）</summary>
+<summary>查看 v2.20.0 测试版记录（v2.20.0-beta.1 - v2.20.0-beta.23）</summary>
 
+- **v2.20.0-beta.22 - beta.23**：适配 Antigravity 2.39.0 兼容与额度同步；补齐 v2.38+ 起始页 13 语翻译（#443）；新增隐藏输入框语音模式按钮开关（#447）；修复新建置顶会话标题未自动翻译（#420、#449）。
+- **v2.20.0-beta.20 - beta.21**：子智能体接入官方原生自动唤醒（#437）与默认锁定模型/挡位（#422）；外部 Antigravity ACP 自动发现合并统计与账号额度归属；新增账号隐私打码（PR #433）与更新限流回退（#430）；优化界面性能、文件定位与 macOS 切号重启（#427、#432、#442）。
+- **v2.20.0-beta.16 - beta.19**：新增单会话上下文切换（#417）、伴生子智能体适配器协议（#406）、Orca ACP 来源（PR #413）、模型统计路由变体对照（#392、PR #402）与意图预测行内刷新按钮（PR #404）；加固 Windows 更新器与免 TUN 代理（#399、PR #418），优化侧栏样式、SSH 流量与原生分支菜单 13 语区分（#398、#416）。
 - **v2.20.0-beta.15**：Windows 在线更新改为静态批处理配合回退机制以减少杀软误报（#382、#396）；修复 Windows 目录占用卸载与「打开方式」调用 Electron 编辑器失效（#394）；优化侧栏标题翻译空闲 CPU（#388）、大体积统计分块传输（#387）与窄屏大纲悬停提示（#390）；新增快捷切号倒计时、隐藏 Claude / GPT 额度条（#393）及 13 语路由变体观测（PR #391）。
 - **v2.20.0-beta.14**：默认关闭阶段汇报、并行检索与上下文目标上限（不影响老用户配置）；新增本机 Claude Code CLI 子智能体（PR #372）、输入框 Git 分支栏（PR #380）、T3 Code ACP 用量统计（PR #335）、离线额度快照与消耗曲线（#375）、伴生扩展目录、复制路径与导出 Markdown；补齐 Antigravity v2.37/v2.38 13 语翻译并修复软链接升级回滚与大文件粘贴（#336、PR #343、#367、#373）。
 - **v2.20.0-beta.13**：新增 WebDAV 第一阶段非敏感配置同步（基于 PR #331）、统一多列模型与思考级别选择器、可选安全预检用量统计（#332）、自定义标题翻译提示词（PR #329）与首页问候语 13 语本地化（PR #333）；适配 Antigravity v2.38.0 侧栏结构并新增 Sidecar 恢复按钮（#338、#341、#351、#360）。

@@ -237,6 +237,9 @@ test('Issue #138: installPlugin patches sidecar.json to pure-ASCII node.exe for 
     const receipt = JSON.parse(readFileSync(join(s.paths.installed, '.agy-install.json'), 'utf8'));
     const entry = receipt.files.find(f => f.path === 'sidecars/inspector/sidecar.json');
     assert.equal(entry?.sha256, sha256(sidecarBytes), 'Receipt sha256 must match patched sidecar.json');
+    const hooks = JSON.parse(readFileSync(join(s.paths.installed, 'hooks.json'), 'utf8'));
+    const hookScript = join(s.paths.installed, 'scripts', 'external-worker-hook.mjs');
+    assert.equal(hooks['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command, `"${asciiNode}" "${hookScript}"`);
 
     // Repo sidecar.json must remain untouched
     const repoSidecar = JSON.parse(readFileSync(join(repoRoot, 'sidecars', 'inspector', 'sidecar.json'), 'utf8'));

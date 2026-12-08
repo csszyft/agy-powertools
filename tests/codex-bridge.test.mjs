@@ -977,6 +977,32 @@ test('Codex child proxy env prefers explicit values, then Powertools settings, t
   }
 });
 
+test('runCodexExec uses the system proxy after opting out of standalone proxy inheritance', async t => {
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  const dir = join(tmp.dir, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+  mkdirSync(dir, { recursive: true });
+  const proxyUrl = 'http://managed.example:8080';
+  const proxySettings = { proxyEnabled: true, proxyUrl, proxyExternalSubagents: false };
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify(proxySettings));
+  const observed = [];
+  const stop = new Error('spawn captured');
+  const run = inherit => runCodexExec({
+    binPath: process.execPath,
+    prompt: 'test',
+    home: tmp.dir,
+    env: { http_proxy: proxyUrl },
+    proxySettings: { ...proxySettings, proxyExternalSubagents: inherit },
+    readSystemProxies: async () => [{ url: 'socks5h://system.example:1080' }],
+    spawnFn: (_command, _args, { env }) => { observed.push(env); throw stop; }
+  });
+  await assert.rejects(run(true), /spawn captured/);
+  await assert.rejects(run(false), /spawn captured/);
+  assert.equal(observed[0].http_proxy, proxyUrl);
+  assert.equal(observed[1].http_proxy, undefined);
+  assert.equal(observed[1].ALL_PROXY, 'socks5h://system.example:1080');
+});
+
 test('runCodexExec streams JSONL events for new and resume runs, preserves exact case & sandbox_mode, computes telemetry, and handles stdin errors explicitly', async () => {
   const tmp = makeTempDir('agy-codex-exec-');
   try {
@@ -1333,6 +1359,8 @@ test('inferContextWindowLimit resolves prefixed and case-varied model slugs cons
   assert.equal(inferContextWindowLimit('cpa/o4-mini'), 258_400);
   assert.equal(inferContextWindowLimit('cpa/GPT-4.1'), 1_000_000);
   assert.equal(inferContextWindowLimit('google/Gemini-2.5-Pro'), 1_000_000);
+  assert.equal(inferContextWindowLimit('codex::deepseek/DeepSeek-V4-Chat'), 1_000_000);
+  assert.equal(inferContextWindowLimit('deepseek/deepseek-v40'), 128_000);
   assert.equal(inferContextWindowLimit('anthropic/Claude-Sonnet-4'), 200_000);
 });
 

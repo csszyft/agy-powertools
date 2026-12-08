@@ -26,9 +26,68 @@ import {
   normalizeProxyUrl,
   probeProxyConnectivity,
   proxySpecFromSettings,
+  resolveChildProxyEnv,
   resolveEffectiveProxyConfig,
-  shouldBypassProxy
+  shouldBypassProxy,
+  stripManagedProxyEnv
 } from '../lib/proxy.mjs';
+
+test('external subagent proxy opt-out removes only launcher values and uses system or default routing', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-subagent-proxy-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+  mkdirSync(dir, { recursive: true });
+  const proxyUrl = 'http://managed.example:8080';
+  const proxyBypass = `${DEFAULT_PROXY_BYPASS},.managed.example`;
+  const settings = { proxyEnabled: true, proxyUrl, proxyBypass, proxyExternalSubagents: false };
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify(settings));
+
+  const inherited = {
+    HTTP_PROXY: proxyUrl, http_proxy: proxyUrl,
+    HTTPS_PROXY: proxyUrl, https_proxy: proxyUrl,
+    ALL_PROXY: proxyUrl, all_proxy: proxyUrl,
+    NO_PROXY: proxyBypass, no_proxy: proxyBypass,
+    AGY_POWERTOOLS_PROXY_SPEC: proxySpecFromSettings(settings).specKey,
+    GODEBUG: 'http2client=0'
+  };
+  const unrelated = { GODEBUG: 'http2client=0' };
+  const systemUrl = 'socks5h://system.example:1080';
+  let systemReads = 0;
+  const readSystemProxies = async () => {
+    systemReads++;
+    return [{ url: systemUrl }];
+  };
+  const options = { home, proxySettings: settings, readSystemProxies };
+
+  assert.deepEqual(await resolveChildProxyEnv(inherited, {
+    ...options, proxySettings: { ...settings, proxyExternalSubagents: true }
+  }), inherited);
+  const unmarked = { ...inherited };
+  delete unmarked.AGY_POWERTOOLS_PROXY_SPEC;
+  assert.deepEqual(stripManagedProxyEnv(unmarked, settings), unrelated);
+  assert.deepEqual(await resolveChildProxyEnv(inherited, options), {
+    ...unrelated, ALL_PROXY: systemUrl, NO_PROXY: DEFAULT_PROXY_BYPASS
+  });
+
+  const custom = { https_proxy: 'http://custom.example:8080', no_proxy: '.custom.example' };
+  const pending = { ...settings, proxyUrl: custom.https_proxy, proxyBypass: custom.no_proxy };
+  assert.deepEqual(await resolveChildProxyEnv({ ...inherited, ...custom }, {
+    ...options, proxySettings: pending
+  }), { ...unrelated, ...custom });
+  assert.deepEqual(await resolveChildProxyEnv({ ...inherited, no_proxy: custom.no_proxy }, options), {
+    ...unrelated, ALL_PROXY: systemUrl, no_proxy: custom.no_proxy
+  });
+  assert.deepEqual(await resolveChildProxyEnv({ ...inherited, NO_PROXY: '' }, options), {
+    ...unrelated, ALL_PROXY: systemUrl, NO_PROXY: ''
+  });
+  assert.equal(systemReads, 1);
+  assert.deepEqual(await resolveChildProxyEnv(inherited, {
+    ...options, readSystemProxies: async () => []
+  }), unrelated);
+  assert.deepEqual(stripManagedProxyEnv(inherited, { proxyEnabled: false }), unrelated);
+  assert.equal(inherited.HTTPS_PROXY, proxyUrl);
+  assert.equal(resolveEffectiveProxyConfig({ home, env: {} }).proxyUrl, proxyUrl);
+});
 
 test('proxy settings cache detects same-size rewrites with restored mtime and honors environment fallback', async t => {
   const home = mkdtempSync(join(tmpdir(), 'agy-proxy-settings-'));

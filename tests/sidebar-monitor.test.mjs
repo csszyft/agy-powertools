@@ -1429,7 +1429,7 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
     return expand(panels.Settings());
   };
 
-  const onTree = renderWith({ enabled: true, language: 'zh-CN', composerWorkingBeam: true, composerWorkingBeamPalette: 'quota', composerWorkingBeamSpeed: 125, sidebarRunningBeam: true, sidebarRunningBeamPalette: 'sync', sidebarRunningBeamStyle: 'pulse-outside', sidebarRunningBeamSpeed: 150, sidebarHideNativeSpinner: true, sidebarRunningGroup: true, sidebarProjectLimit: 0 });
+  const onTree = renderWith({ enabled: true, language: 'zh-CN', composerWorkingBeam: true, composerWorkingBeamPalette: 'quota', composerWorkingBeamSpeed: 125, composerWorkingBeamThickness: 60, sidebarRunningBeam: true, sidebarRunningBeamPalette: 'sync', sidebarRunningBeamStyle: 'pulse-outside', sidebarRunningBeamSpeed: 150, sidebarHideNativeSpinner: true, sidebarRunningGroup: true, sidebarProjectLimit: 0 });
   const panelStyleEl = document.head.children.find(el => el.dataset?.agyPanelStyle !== undefined);
   assert.ok(panelStyleEl);
   assert.match(panelStyleEl.textContent, /\.pt-bubble-panel\{padding:12px 12px 14px;/);
@@ -1464,6 +1464,10 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
   const composerSpeedSlider = onNodes.find(n => n.props?.['data-testid'] === 'agy-beam-speed-slider');
   assert.equal(composerSpeedSlider?.props?.value, 125);
   assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-beam-speed-value')), '1.25x');
+  assert.ok(onNodes.find(n => n.props?.['data-testid'] === 'agy-setting-row-composerWorkingBeamThickness'));
+  const composerThicknessSlider = onNodes.find(n => n.props?.['data-testid'] === 'agy-beam-thickness-slider');
+  assert.equal(composerThicknessSlider?.props?.value, 60);
+  assert.equal(collectText(onNodes.find(n => n.props?.['data-testid'] === 'agy-beam-thickness-value')), '60%');
   assert.ok(onNodes.find(n => n.props?.['data-testid'] === 'agy-setting-row-sidebarRunningBeamSpeed'));
   const sbSpeedSlider = onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-speed-slider');
   assert.equal(sbSpeedSlider?.props?.value, 150);
@@ -1494,12 +1498,14 @@ test('Settings panel renders sidebar running beam palette, hide-spinner toggle, 
   assert.equal(onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-palette-sync')?.props?.['aria-pressed'], true);
   onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-palette-neon').props.onClick();
   composerSpeedSlider.props.onChange({ target: { value: '175' } });
+  composerThicknessSlider.props.onChange({ target: { value: '50' } });
   sbSpeedSlider.props.onChange({ target: { value: '75' } });
   assert.deepEqual(JSON.parse(JSON.stringify(changes)), [
     { sidebarRunningBeamStyle: 'pulse-inner' },
     { sidebarRunningBeamStyle: 'sweep' },
     { sidebarRunningBeamPalette: 'neon' },
     { composerWorkingBeamSpeed: 175 },
+    { composerWorkingBeamThickness: 50 },
     { sidebarRunningBeamSpeed: 75 }
   ]);
   const prevBtn = onNodes.find(n => n.props?.['data-testid'] === 'agy-sidebar-beam-preview-toggle');
@@ -3462,5 +3468,287 @@ test('Issue #442: keep-read retains viewed /btw sub-rows, preserves /btw on pare
   assert.deepEqual(rowIds(), ['sq-4']);
   state.options.sidebarRunningGroupKeepRead = false;
   assert.equal(monitor.RunningGroup(), null, 'Disabling keepRead must release retained /btw sub-rows');
+  monitor.dispose();
+});
+
+test('RunningGroup locks active item FIFO order across updatedAtMs churn, preserves cross-tier order, and avoids directory rebuilds', () => {
+  const { document } = createMiniDom();
+  let collapsed = false, dirCalls = 0;
+  const context = vm.createContext({
+    document, setTimeout, clearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      useState: () => [collapsed, value => { collapsed = value; }]
+    }
+  });
+  vm.runInContext(monitorSrc, context);
+
+  const state = {
+    options: { enabled: true, language: 'en', sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: false, sidebarRunningGroupKeepRead: false, sidebarRunningBeam: true },
+    active: 'c1',
+    running: [],
+    unread: []
+  };
+  const monitor = context.__agySidebarMonitor({
+    document,
+    adapter: {
+      runningConversations: () => state.running,
+      unreadConversations: () => state.unread,
+      conversationDirectory: () => { dirCalls++; return { byId: {} }; }
+    },
+    options: () => state.options,
+    currentId: () => state.active,
+    isWindowFocused: () => true
+  });
+  const rowIds = () => collectNodes(monitor.RunningGroup())
+    .filter(n => n.props?.['data-testid'] === 'agy-sidebar-running-item')
+    .map(n => n.props['data-conversation-id']);
+
+  state.running = [
+    { id: 'c1', title: 'C1', status: 'running', updatedAtMs: 100 },
+    { id: 'c2', title: 'C2', status: 'running', updatedAtMs: 300 },
+    { id: 'c3', title: 'C3', status: 'running', updatedAtMs: 200 }
+  ];
+  assert.deepEqual(rowIds(), ['c2', 'c3', 'c1']);
+
+  state.running = [
+    { id: 'c1', title: 'C1', status: 'running', updatedAtMs: 900 },
+    { id: 'c2', title: 'C2', status: 'running', updatedAtMs: 300 },
+    { id: 'c3', title: 'C3', status: 'running', updatedAtMs: 500 }
+  ];
+  monitor.sync(true);
+  assert.deepEqual(rowIds(), ['c2', 'c3', 'c1']);
+  assert.deepEqual([...monitor.getGroupItems()].map(i => i.id), ['c2', 'c3', 'c1']);
+  assert.equal(dirCalls, 0);
+
+  state.options.sidebarRunningGroupKeepUnread = true;
+  state.unread = [{ id: 'u1', title: 'U1', status: 'unread', updatedAtMs: 50 }];
+  state.running = [
+    { id: 'c1', title: 'C1', status: 'stopping', updatedAtMs: 950 },
+    { id: 'c2', title: 'C2', status: 'running', updatedAtMs: 300 },
+    { id: 'c3', title: 'C3', status: 'waiting', updatedAtMs: 500 },
+    { id: 'c4', title: 'C4', status: 'running', updatedAtMs: 9999 }
+  ];
+  assert.deepEqual(rowIds(), ['c3', 'u1', 'c1', 'c2', 'c4']);
+  state.unread = [];
+  state.running = [
+    { id: 'c1', title: 'C1', status: 'running', updatedAtMs: 950 },
+    { id: 'c2', title: 'C2', status: 'running', updatedAtMs: 300 },
+    { id: 'c3', title: 'C3', status: 'running', updatedAtMs: 500 },
+    { id: 'c4', title: 'C4', status: 'running', updatedAtMs: 9999 }
+  ];
+  assert.deepEqual(rowIds(), ['c2', 'c3', 'c1', 'c4']);
+
+  state.running = state.running.filter(i => i.id !== 'c2');
+  assert.deepEqual(rowIds(), ['c3', 'c1', 'c4']);
+  state.running = [...state.running, { id: 'c2', title: 'C2', status: 'running', updatedAtMs: 99999 }];
+  assert.deepEqual(rowIds(), ['c3', 'c1', 'c4', 'c2']);
+
+  state.unread = [{ id: 'u-ptr', title: 'Ptr', status: 'unread', updatedAtMs: 100 }];
+  state.running = [];
+  monitor.RunningGroup().props.onPointerEnter();
+  state.options.sidebarRunningGroup = false;
+  monitor.sync(true);
+  state.options.sidebarRunningGroup = true;
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.RunningGroup(), null);
+  monitor.dispose();
+});
+
+test('keep-read retains stale-route clicks, foreground finishes, pending summaries, lagging unread flashes, and excludes killed/archived', async () => {
+  const { document } = createMiniDom();
+  let collapsed = false;
+  const context = vm.createContext({
+    document, setTimeout, clearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      useState: () => [collapsed, value => { collapsed = value; }]
+    }
+  });
+  vm.runInContext(monitorSrc, context);
+
+  const state = {
+    options: { enabled: true, language: 'en', sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true, sidebarRunningGroupKeepRead: true, sidebarRunningBeam: true },
+    active: 'elsewhere',
+    focused: true,
+    running: [],
+    unread: [],
+    dirById: {},
+    summaries: {}
+  };
+  const monitor = context.__agySidebarMonitor({
+    document,
+    adapter: {
+      runningConversations: () => state.running,
+      unreadConversations: () => state.unread,
+      conversationDirectory: () => ({ byId: state.dirById }),
+      store: () => (state.summaries ? { getState: () => ({ trajectorySummaries: { summaries: state.summaries } }) } : null),
+      focusSideQuestion: () => true
+    },
+    options: () => state.options,
+    currentId: () => state.active,
+    isWindowFocused: () => state.focused,
+    navigateToConversation: () => {}
+  });
+  const nodes = id => collectNodes(monitor.RunningGroup()).filter(n => n.props?.['data-testid'] === id);
+
+  state.unread = [{ id: 'c-click', title: 'Click', status: 'unread', updatedAtMs: 200 }];
+  monitor.sync(true);
+  nodes('agy-sidebar-running-item')[0].props.onClick(monitorClick);
+  monitor.sync(true);
+  monitor.sync(true);
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-click')?.status, 'read');
+
+  state.unread = [{ id: 'c-click', title: 'Click', status: 'unread', updatedAtMs: 200 }];
+  monitor.sync(true);
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-click')?.status, 'read');
+  state.options.sidebarRunningGroupKeepUnread = false;
+  state.unread = [{ id: 'c-click', title: 'Click', status: 'unread', updatedAtMs: 200 }];
+  monitor.sync(true);
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-click')?.status, 'read');
+  state.options.sidebarRunningGroupKeepUnread = true;
+  monitor.clearRetained('c-click');
+
+  state.active = 'c-fg';
+  state.summaries['c-fg'] = { status: 2 };
+  state.running = [{ id: 'c-fg', title: 'FG', status: 'running', updatedAtMs: 300 }];
+  monitor.sync(true);
+  state.running = [];
+  state.summaries['c-fg'] = { status: 1 };
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-fg')?.status, 'read');
+
+  state.active = 'c-pf';
+  state.summaries['c-pf'] = { status: 2 };
+  state.running = [{ id: 'c-pf', title: 'PF', status: 'running', updatedAtMs: 310 }];
+  monitor.sync(true);
+  state.running = [];
+  delete state.summaries['c-pf'];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-pf'), false);
+  state.summaries['c-pf'] = { status: 0, summary: 'PF' };
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-pf'), false);
+  state.summaries['c-pf'] = { status: 1, notFullyIdle: true, latestExecutorTerminationReason: 2 };
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-pf')?.status, 'read');
+
+  state.active = 'c-r4';
+  state.summaries['c-r4'] = { status: 2 };
+  state.running = [{ id: 'c-r4', title: 'R4', status: 'running', updatedAtMs: 315 }];
+  monitor.sync(true);
+  state.running = [];
+  state.summaries['c-r4'] = { status: 1, notFullyIdle: true, latestExecutorTerminationReason: 4 };
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-r4'), false);
+
+  state.active = 'c-lag';
+  state.summaries['c-lag'] = { status: 2 };
+  state.running = [{ id: 'c-lag', title: 'Lag', status: 'running', updatedAtMs: 320 }];
+  monitor.sync(true);
+  assert.equal(monitor.noteViewedFinished('c-lag'), true);
+  state.active = 'elsewhere';
+  state.running = [];
+  state.unread = [{ id: 'c-lag', title: 'Lag', status: 'unread', updatedAtMs: 321 }];
+  monitor.sync(true);
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-lag')?.status, 'read');
+
+  state.active = 'c-killed';
+  state.running = [{ id: 'c-killed', title: 'Killed', status: 'running', updatedAtMs: 330, sideQuestions: [{ id: 'kq-1', title: 'KQ', status: 'running' }] }];
+  monitor.sync(true);
+  state.running = [];
+  state.summaries['c-killed'] = { status: 1, killed: true };
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-killed'), false);
+
+  state.active = 'c-bg';
+  state.focused = false;
+  state.summaries['c-bg'] = { status: 2 };
+  state.running = [{ id: 'c-bg', title: 'BG', status: 'running', updatedAtMs: 340 }];
+  monitor.sync(true);
+  state.running = [];
+  state.summaries['c-bg'] = { status: 1 };
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-bg'), false);
+  monitor.dispose();
+});
+
+test('dismiss, clear-read, and clearRetained block stale resurrection while allowing explicit click or newer activity', async () => {
+  const { state, monitor, nodes } = createRetentionTestMonitor({ sidebarRunningGroupKeepRead: true });
+
+  state.active = 'elsewhere';
+  state.unread = [{ id: 'c-dis', title: 'Dis', status: 'unread', updatedAtMs: 400 }];
+  monitor.sync(true);
+  state.active = 'c-dis';
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-dis')?.status, 'read');
+  nodes('agy-sidebar-running-dismiss-read')[0].props.onClick(monitorClick);
+  assert.equal(monitor.noteViewedFinished('c-dis'), false);
+  state.active = 'elsewhere';
+  state.unread = [{ id: 'c-dis', title: 'Dis', status: 'unread', updatedAtMs: 400 }];
+  monitor.sync(true);
+  state.active = 'c-dis';
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-dis'), false);
+
+  state.active = 'elsewhere';
+  state.unread = [{ id: 'c-dis', title: 'Dis', status: 'unread', updatedAtMs: 400 }];
+  monitor.sync(true);
+  nodes('agy-sidebar-running-item')[0].props.onClick(monitorClick);
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-dis')?.status, 'read');
+
+  state.active = 'elsewhere';
+  state.running = [
+    { id: 'r1', title: 'R1', status: 'running', updatedAtMs: 10 },
+    { id: 'r2', title: 'R2', status: 'running', updatedAtMs: 20 }
+  ];
+  state.unread = [{ id: 'c-pend', title: 'Pend', status: 'unread', updatedAtMs: 500 }];
+  monitor.sync(true);
+  nodes('agy-sidebar-running-item').find(n => n.props['data-conversation-id'] === 'c-pend').props.onClick(monitorClick);
+  state.active = 'c-pend';
+  nodes('agy-sidebar-running-clear-read')[0].props.onClick(monitorClick);
+  state.unread = [];
+  state.running = [
+    { id: 'r1', title: 'R1', status: 'running', updatedAtMs: 9999 },
+    { id: 'r2', title: 'R2', status: 'running', updatedAtMs: 20 }
+  ];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-pend'), false);
+  assert.deepEqual([...monitor.getGroupItems()].filter(i => i.status === 'running').map(i => i.id), ['r2', 'r1']);
+
+  state.active = 'elsewhere';
+  const hardRunning = [{ id: 'c-hard', title: 'Hard', status: 'running', stepCount: 5, updatedAtMs: 600, sideQuestions: [{ id: 'hq-1', title: 'HQ', status: 'running' }] }];
+  state.running = hardRunning;
+  monitor.sync(true);
+  monitor.clearRetained('c-hard');
+  monitor.sync(true); // stale same-ref running array must also invalidate sideQuestionSnapshot and not resurrect /btw
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-hard')?.sideQuestions?.some(q => q.status === 'unread'), false);
+  state.running = [];
+  state.unread = [{ id: 'c-hard', title: 'Hard', status: 'unread', stepCount: 5, updatedAtMs: 650 }];
+  monitor.sync(true);
+  assert.equal(monitor.noteViewedFinished('c-hard'), false);
+  state.unread = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().some(i => i.id === 'c-hard'), false);
+
+  state.running = [{ id: 'c-hard', title: 'Hard', status: 'running', stepCount: 6, updatedAtMs: 650 }];
+  monitor.sync(true);
+  assert.equal(monitor.noteViewedFinished('c-hard'), true);
+  state.running = [];
+  monitor.sync(true);
+  assert.equal(monitor.getGroupItems().find(i => i.id === 'c-hard')?.status, 'read');
   monitor.dispose();
 });

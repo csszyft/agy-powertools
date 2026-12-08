@@ -24,7 +24,8 @@ import {
   buildCompanionAdapterEnv,
   clampCompanionPermission,
   clearCompanionAdapterCaches,
-  probeCompanionAdapter
+  probeCompanionAdapter,
+  runCompanionAdapterExec
 } from '../lib/companion-adapter-bridge.mjs';
 import {
   createExternalAgentService,
@@ -351,6 +352,31 @@ test('bridge env scrubbing and permission clamping prevent privilege escalation'
   );
 });
 
+test('companion adapter subprocess sees the managed, system, or default network environment', async () => {
+  const url = 'http://managed.example:8080';
+  const bypass = 'localhost,127.0.0.1,::1';
+  const env = { HTTP_PROXY: url, no_proxy: bypass, AGY_POWERTOOLS_PROXY_SPEC: `${url}|${bypass}|auto` };
+  const observed = [];
+  const stop = new Error('spawn captured');
+  const run = (inherit, system = []) => runCompanionAdapterExec({
+    adapter: { id: 'cursor-cli', entryPath: 'adapter.mjs' },
+    prompt: 'test',
+    env,
+    proxySettings: { proxyExternalSubagents: inherit },
+    readSystemProxies: async () => system,
+    spawnFn: (_command, _args, { env: childEnv }) => { observed.push(childEnv); throw stop; }
+  });
+  await assert.rejects(run(true), /spawn captured/);
+  await assert.rejects(run(false, [{ url: 'http://system.example:8080' }]), /spawn captured/);
+  await assert.rejects(run(false), /spawn captured/);
+  const defaults = { ELECTRON_RUN_AS_NODE: '1', NO_COLOR: '1' };
+  assert.deepEqual(observed, [
+    { ...defaults, HTTP_PROXY: url, no_proxy: bypass },
+    { ...defaults, HTTP_PROXY: 'http://system.example:8080', HTTPS_PROXY: 'http://system.example:8080', NO_PROXY: bypass },
+    defaults
+  ]);
+});
+
 test('real companion adapter end-to-end: zero auto-exec until trusted, probe, ask, worker, resume, abort, MCP', async () => {
   clearCompanionAdapterCaches();
   const tmp = makeTempDir('agy-adapter-e2e-');
@@ -485,20 +511,27 @@ test('real companion adapter end-to-end: zero auto-exec until trusted, probe, as
     assert.equal(runEcho.permission, 'workspace-write');
     assert.equal(runEcho.resumedFrom, '');
 
-    // 5. Continue worker resumes with saved adapterSessionId
+    // 5. Continue worker uses the saved adapterSessionId and records the adapter's effective permission.
+    settingsStore.set({ externalPermission: 'full-access' });
     const resumeRes = await service.continueWorker({
       sessionId: runRes.sessionId,
       prompt: 'follow up',
-      cwd: workspaceDir
+      cwd: workspaceDir,
+      permission: 'full-access'
     });
     assert.equal(resumeRes.ok, true);
+    assert.equal(resumeRes.permissionClamped, true);
+    assert.equal(resumeRes.effectivePermission, 'workspace-exec');
     const resumeEcho = JSON.parse(resumeRes.text);
     assert.equal(resumeEcho.resumedFrom, 'cur_sess_001');
+    assert.equal(resumeEcho.permission, 'workspace-exec');
 
     const detail = service.getSessionDetail({ sessionId: runRes.sessionId });
     assert.equal(detail.ok, true);
     assert.equal(detail.session.backend, 'companion');
+    assert.equal(detail.session.permission, 'workspace-exec');
     assert.equal(detail.session.turns.length, 2);
+    settingsStore.set({ externalPermission: 'workspace-write' });
 
     // 6. Abort running companion worker cleanly
     const ac = new AbortController();

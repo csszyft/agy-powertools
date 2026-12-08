@@ -8,12 +8,12 @@ import childProcess, {spawn,spawnSync} from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {gzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import {collectPackage,writePackage,encodePackage,decodePackage,validatePackage,sha256,releaseName} from '../lib/package.mjs';
-import {installationPaths,maintenancePaths,installPlugin,uninstallPlugin,atomicJson,assertOwnedPath,recoverInterruptedInstall} from '../lib/lifecycle.mjs';
-import {runUpdateJob,updateStatus,updateState,startUpdate} from '../lib/update-manager.mjs';
+import {installationPaths,maintenancePaths,installPlugin,uninstallPlugin,atomicJson,assertOwnedPath,recoverInterruptedInstall,removeTreeEntries} from '../lib/lifecycle.mjs';
+import {runUpdateJob,runUpdateWorkerCli,updateStatus,updateState,startUpdate} from '../lib/update-manager.mjs';
 import {serveRuntime,stopRuntimes,waitForRuntime,runtimeRecords} from '../lib/runtime-control.mjs';
 import { createSettingsStore } from '../lib/settings.mjs';
 import {createPricingStore} from '../lib/pricing.mjs';
@@ -36,7 +36,99 @@ function variant(version){const copy=structuredClone(original);copy.version=vers
   const bytes=Buffer.from(text);file.data=bytes.toString('base64');file.sha256=sha256(bytes);
 }return validatePackage(copy);}
 const older=variant('2.11.0'),newer=variant('2.14.0');
-function sandbox(){const root=mkdtempSync(join(tmpdir(),'agy-lifecycle-')),home=join(root,'home'),paths=installationPaths(home);mkdirSync(join(paths.root,'config'),{recursive:true});atomicJson(paths.config,{plugins:{other:{enabled:true}},userSettings:{language:'zh-CN'},sidecars:{'other/tool':{keep:true}}});return{root,home,paths,clean:()=>rmSync(root,{recursive:true,force:true})};}
+function sandbox(prefix = 'agy-lifecycle-'){const root=mkdtempSync(join(tmpdir(),prefix)),home=join(root,'home'),paths=installationPaths(home);mkdirSync(join(paths.root,'config'),{recursive:true});atomicJson(paths.config,{plugins:{other:{enabled:true}},userSettings:{language:'zh-CN'},sidecars:{'other/tool':{keep:true}}});return{root,home,paths,clean:()=>removeTreeEntries(root)};}
+
+test('update verification preserves the compatibility error in state and worker stderr', async t => {
+  const s = sandbox();
+  t.after(s.clean);
+  await installPlugin({ bundle: older, home: s.home, stop });
+  const bytes = encodePackage(newer);
+  const job = join(s.paths.data, 'jobs', 'compatibility');
+  const planPath = join(job, 'plan.json');
+  atomicJson(planPath, {
+    format: 1, home: s.home, job, version: newer.version,
+    asset: {
+      name: releaseName(newer.version), sha256: sha256(bytes),
+      url: `https://github.com/test/project/releases/download/v${newer.version}/package.bundle.gz`
+    }
+  });
+  const compatibilityError = 'Antigravity compatibility: setInput (missing)';
+  const error = t.mock.method(console, 'error', () => {});
+  const runJob = plan => runUpdateJob(plan, {
+    fetcher: async () => new Response(bytes),
+    verify: async ({ paths, version }) => {
+      const runtime = join(paths.data, 'runtime');
+      const file = join(runtime, `${process.pid}-aced.json`);
+      atomicJson(file, { id: 'agy-powertools', version, port: 45679, token: 'a'.repeat(48) });
+      t.mock.method(globalThis, 'fetch', async () => {
+        unlinkSync(file);
+        return Response.json({ id: 'agy-powertools', version, healthy: false, compatibilityError });
+      });
+      return waitForRuntime(runtime, version, { timeout: 500 });
+    }
+  });
+  assert.equal(await runUpdateWorkerCli(fileURLToPath(new URL('../scripts/update-worker.mjs', import.meta.url)), {
+    planPath, env: {}, awaitGrant: async () => {}, runJob
+  }), 1);
+  const state = JSON.parse(readFileSync(join(s.paths.data, 'update-state.json'), 'utf8'));
+  assert.equal(state.status, 'rolled-back');
+  assert.equal(state.error, `新版本未能正常启动: ${compatibilityError}`);
+  assert.equal(error.mock.callCount(), 1);
+  assert.ok(error.mock.calls[0].arguments[0].includes(state.error));
+  assert.equal(JSON.parse(readFileSync(join(s.paths.installed, 'plugin.json'), 'utf8')).version, older.version);
+  assert.equal(existsSync(join(s.paths.data, 'install-recovery.json')), false);
+});
+
+test('Issue #479: lifecycle installs the wakeup hook with absolute paths and a verified receipt', async t => {
+  const s = sandbox('agy hook 路径-');
+  t.after(s.clean);
+  await installPlugin({ bundle: original, home: s.home, stop });
+
+  const hooksBytes = readFileSync(join(s.paths.installed, 'hooks.json'));
+  const config = JSON.parse(hooksBytes);
+  const sourceConfig = JSON.parse(readFileSync(resolve('hooks.json'), 'utf8'));
+  assert.deepEqual(config['agy-powertools-telemetry'], sourceConfig['agy-powertools-telemetry']);
+  const hook = config['agy-powertools/external-wakeup'].PreToolUse[0];
+  const { command } = hook.hooks[0];
+  const scriptPath = join(s.paths.installed, 'scripts', 'external-worker-hook.mjs');
+  assert.ok(command.includes(scriptPath));
+  assert.ok(!command.includes('staging'));
+  const receipt = JSON.parse(readFileSync(join(s.paths.installed, '.agy-install.json'), 'utf8'));
+  assert.equal(receipt.files.find(file => file.path === 'hooks.json').sha256, sha256(hooksBytes));
+  assert.match('call_mcp_tool', new RegExp(hook.matcher));
+
+  const opts = {
+    cwd: s.root,
+    env: { ...process.env, PATH: '', PLUGIN_DATA: s.paths.data },
+    input: JSON.stringify({
+      conversationId: 'conv-lifecycle',
+      toolCall: { name: 'call_mcp_tool', args: { ToolName: 'external_worker_run', Arguments: { prompt: 'Run hook' } } }
+    }),
+    encoding: 'utf8',
+    timeout: 5000,
+    windowsHide: true
+  };
+  // Match the Antigravity hook runner's outer quoting on Windows.
+  const result = process.platform === 'win32'
+    ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/s', '/c', `"${command}"`], { ...opts, windowsVerbatimArguments: true })
+    : spawnSync('/bin/sh', ['-c', command], opts);
+  assert.equal(result.status, 0, result.error?.message || result.stderr);
+  assert.equal(result.stdout, '{"decision":"allow"}\n');
+  const claims = JSON.parse(readFileSync(join(s.paths.data, 'external-wakeup', 'owner-claims.json'), 'utf8'));
+  assert.equal(claims.claims[0].conversationId, 'conv-lifecycle');
+});
+
+test('Issue #479: staged hook uses the installer Node path and POSIX shell quoting for macOS', async t => {
+  const s = sandbox("agy hook's path-");
+  t.after(s.clean);
+  const execPath = join(s.root, "Node's folder", 'bin', 'node');
+  await installPlugin({ bundle: original, home: s.home, stop, platform: 'darwin', execPath });
+  const config = JSON.parse(readFileSync(join(s.paths.installed, 'hooks.json'), 'utf8'));
+  const { command } = config['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0];
+  assert.ok(command.startsWith(`'${execPath.replaceAll("'", "'\\''")}' `));
+  assert.ok(command.includes("Node'\\''s folder"));
+  assert.ok(command.includes("agy hook'\\''s path-"));
+});
 
 test('install replaces obsolete files, preserves settings and other plugins, and records a usable backup',async()=>{
   const s=sandbox();try{
@@ -680,6 +772,58 @@ test('recovery and uninstall recheck ownership and physical identity after stopp
   }
 });
 
+test('installation recovery handles fresh installs, in-place backups and completed verification', async t => {
+  for (const scenario of ['fresh', 'in-place', 'missing-backup', 'verified']) {
+    await t.test(scenario, async t => {
+      const s = sandbox();
+      t.after(s.clean);
+      const paths = maintenancePaths(s.home);
+      const id = '11111111-2222-3333-4444-555555555555';
+      const marker = join(paths.data, 'install-recovery.json');
+      const backup = join(paths.data, 'backups', id, 'plugin');
+      const candidate = { name: 'agy-powertools', version: newer.version };
+      const previous = scenario === 'fresh' ? undefined : { enabled: true, keep: 'previous' };
+      const registration = { other: { enabled: true }, 'agy-powertools': { enabled: true, keep: 'candidate' } };
+      atomicJson(paths.config, { plugins: registration });
+      atomicJson(join(paths.installed, 'plugin.json'), candidate);
+      writeFileSync(join(paths.installed, 'candidate.txt'), 'candidate');
+      if (scenario === 'in-place') {
+        atomicJson(join(backup, 'plugin.json'), { ...candidate, version: older.version });
+        writeFileSync(join(backup, 'previous.txt'), 'previous');
+      }
+      atomicJson(marker, {
+        id, previous, replacement: scenario === 'in-place' ? 'in-place' : 'directory',
+        hadInstallation: scenario !== 'fresh', phase: scenario === 'verified' ? 'verified' : 'verifying'
+      });
+      const stop = t.mock.fn(async () => {
+        assert.equal(JSON.parse(readFileSync(paths.config, 'utf8')).plugins['agy-powertools'].enabled, false);
+      });
+
+      if (scenario === 'missing-backup') {
+        await assert.rejects(recoverInterruptedInstall(paths, { stop }), /安装备份缺失/);
+        assert.equal(existsSync(marker), true);
+        return;
+      }
+      assert.equal(await recoverInterruptedInstall(paths, { stop }), scenario !== 'verified');
+      assert.equal(existsSync(marker), false);
+      const { plugins } = JSON.parse(readFileSync(paths.config, 'utf8'));
+      if (scenario === 'verified') {
+        assert.equal(stop.mock.callCount(), 0);
+        assert.deepEqual(plugins, registration);
+        assert.deepEqual(JSON.parse(readFileSync(join(paths.installed, 'plugin.json'), 'utf8')), candidate);
+      } else if (scenario === 'in-place') {
+        assert.deepEqual(plugins, { ...registration, 'agy-powertools': previous });
+        assert.equal(JSON.parse(readFileSync(join(paths.installed, 'plugin.json'), 'utf8')).version, older.version);
+        assert.equal(readFileSync(join(paths.installed, 'previous.txt'), 'utf8'), 'previous');
+        assert.equal(existsSync(join(paths.installed, 'candidate.txt')), false);
+      } else {
+        assert.deepEqual(plugins, { other: { enabled: true } });
+        assert.equal(existsSync(paths.installed), false);
+      }
+    });
+  }
+});
+
 test('Issue #93 & PR #105: sidecar.json and update-manager explicitly disable NODE_USE_ENV_PROXY=0 so SOCKS5h proxies never crash bootstrap, and pricing store supports proxy-aware injectable fetcher', async () => {
   const sidecarCfg = JSON.parse(readFileSync(resolve('sidecars/inspector/sidecar.json'), 'utf8'));
   assert.equal(sidecarCfg.env?.NODE_USE_ENV_PROXY, '0');
@@ -1158,6 +1302,81 @@ test('Windows uninstall deregisters plugin and hooks even when install dir is lo
     const hooks = JSON.parse(readFileSync(hooksPath, 'utf8'));
     assert.equal(hooks['agy-powertools-telemetry'], undefined);
     assert.deepEqual(hooks.other, { keep: true });
+  } finally {
+    if (child?.pid) {
+      const exited = new Promise(resolveExit => child.once('exit', resolveExit));
+      child.kill();
+      await exited;
+    }
+    s.clean();
+  }
+});
+
+test('Issue #454 & #461: non-ASCII home supports occupied in-place update, beta bootstrap modules, rollback, job cleanup, and uninstall', async () => {
+  const s = sandbox('agy-中文用户-');
+  let child;
+  try {
+    await installPlugin({ bundle: older, home: s.home, stop });
+    if (process.platform === 'win32') {
+      child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
+        cwd: join(s.paths.installed, 'sidecars', 'inspector'),
+        windowsHide: true,
+        stdio: 'ignore'
+      });
+      await new Promise((resolveSpawn, rejectSpawn) => {
+        child.once('spawn', resolveSpawn);
+        child.once('error', rejectSpawn);
+      });
+    }
+
+    const bytes = encodePackage(newer);
+    const name = releaseName(newer.version);
+    let captured;
+    const fetcher = async url => {
+      if (String(url).includes('/releases/')) {
+        return new Response(JSON.stringify({ tag_name: 'v' + newer.version, assets: [{ name, state: 'uploaded', digest: 'sha256:' + sha256(bytes) }] }));
+      }
+      return new Response(bytes);
+    };
+    await startUpdate({
+      home: s.home,
+      currentVersion: older.version,
+      expectedVersion: newer.version,
+      project: { githubUrl: 'https://github.com/test/project' },
+      fetcher,
+      launch: async (script, path) => {
+        captured = { script, path };
+        acknowledgeUpdate(path);
+        return process.pid;
+      }
+    });
+    assert.equal(existsSync(join(dirname(captured.path), 'bootstrap', 'lib', 'locales', 'zh-tw.mjs')), false);
+    assert.equal(existsSync(join(dirname(captured.path), 'bootstrap', 'lib', 'locales', 'ja.mjs')), true);
+    assert.equal(existsSync(join(dirname(captured.path), 'bootstrap', 'lib', 'locales', 'wave4.mjs')), true);
+    assert.equal(existsSync(join(dirname(captured.path), 'bootstrap', 'lib', 'companion-mods.mjs')), true);
+    const plan = JSON.parse(readFileSync(captured.path, 'utf8'));
+    const jobRes = await runUpdateJob(plan, { fetcher: async () => new Response(bytes), verify: async () => {} });
+    assert.equal(jobRes.version, newer.version);
+    if (process.platform === 'win32') assert.equal(jobRes.replacement, 'in-place');
+    assert.equal(JSON.parse(readFileSync(join(s.paths.installed, 'plugin.json'), 'utf8')).version, newer.version);
+    assert.equal(readdirSync(join(s.paths.data, 'jobs')).length, 0);
+
+    await assert.rejects(
+      () => installPlugin({ bundle: original, home: s.home, stop, verify: async () => { throw Error('bad startup'); } }),
+      error => error.rolledBack === true
+    );
+    assert.equal(JSON.parse(readFileSync(join(s.paths.installed, 'plugin.json'), 'utf8')).version, newer.version);
+
+    if (child?.pid) {
+      const exited = new Promise(resolveExit => child.once('exit', resolveExit));
+      child.kill();
+      await exited;
+      child = null;
+    }
+    const uninstalled = await uninstallPlugin({ home: s.home, stop });
+    assert.equal(uninstalled.removed, true);
+    assert.equal(existsSync(s.paths.installed), false);
+    assert.equal(existsSync(s.paths.data), false);
   } finally {
     if (child?.pid) {
       const exited = new Promise(resolveExit => child.once('exit', resolveExit));

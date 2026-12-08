@@ -583,6 +583,32 @@ test('runClaudeExec isolates stream-json state by (parent_tool_use_id, message.i
   });
 });
 
+test('runClaudeExec retains explicit proxy values and preserves its default environment', async () => {
+  const managed = 'http://managed.example:8080';
+  const custom = 'http://custom.example:8080';
+  const bypass = 'localhost,127.0.0.1,::1';
+  const env = {
+    AGY_POWERTOOLS_PROXY_SPEC: `${managed}|${bypass}|auto`,
+    HTTPS_PROXY: managed, NO_PROXY: bypass, https_proxy: custom, no_proxy: '.custom.example'
+  };
+  const observed = [];
+  const stop = new Error('spawn captured');
+  const run = inherit => runClaudeExec({
+    binPath: process.execPath,
+    prompt: 'test',
+    env,
+    proxySettings: { proxyExternalSubagents: inherit },
+    readSystemProxies: async () => { throw new Error('explicit proxy should skip system lookup'); },
+    spawnFn: (_command, _args, { env: childEnv }) => { observed.push(childEnv); throw stop; }
+  });
+  await assert.rejects(run(true), /spawn captured/);
+  await assert.rejects(run(false), /spawn captured/);
+  assert.deepEqual(observed, [
+    { ...env, NO_COLOR: '1' },
+    { https_proxy: custom, no_proxy: '.custom.example', NO_COLOR: '1' }
+  ]);
+});
+
 test('runClaudeExec enforces stdin-only prompt delivery, env hygiene, stdout line cap, abort/timeout cleanup, and Windows .cmd resolution', async () => {
   const childEnv = buildClaudeChildEnv({
     PATH: '/usr/bin',

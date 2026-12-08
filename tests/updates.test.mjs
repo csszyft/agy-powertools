@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { atomicJson, installPlugin, maintenancePaths } from '../lib/lifecycle.mjs';
 import { collectPackage, encodePackage, releaseName, sha256 } from '../lib/package.mjs';
 import { waitForRuntime } from '../lib/runtime-control.mjs';
-import { awaitUpdateWorkerGrant, isSupportedUpdateNodeVersion, launchWindowsUpdateWorker, runUpdateJob, runUpdateWorkerCli, startUpdate, updateStatus } from '../lib/update-manager.mjs';
+import { awaitUpdateWorkerGrant, isSupportedUpdateNodeVersion, launchWindowsUpdateWorker, recoverUpdateJob, runUpdateJob, runUpdateWorkerCli, startUpdate, updateStatus } from '../lib/update-manager.mjs';
 import { checkForUpdates, compareVersions, createUpdateCheckStore, extractChangelogSection, extractReleaseNotesForLanguage, fetchLocalizedReleaseNotes, githubRepository, isSameMajorVersion } from '../lib/updates.mjs';
 
 test('release comparison uses version numbers and stable/prerelease ordering',()=>{
@@ -1485,11 +1485,59 @@ test('status restores the prior registration and installation after the installe
   assert.equal(interrupted.status, 71, interrupted.stderr);
   assert.equal(JSON.parse(readFileSync(paths.config, 'utf8')).plugins['agy-powertools'].enabled, false);
   const markerPath = join(paths.data, 'install-recovery.json');
-  const { id } = JSON.parse(readFileSync(markerPath, 'utf8'));
-  assert.match(id, /^[0-9a-f-]{36}$/);
+  const marker = JSON.parse(readFileSync(markerPath, 'utf8'));
+  assert.match(marker.id, /^[0-9a-f-]{36}$/);
+  assert.equal(marker.phase, 'replacing');
   assert.equal((await updateStatus(home)).status, 'rolled-back');
   assert.deepEqual(JSON.parse(readFileSync(paths.config, 'utf8')), registration);
   assert.equal(JSON.parse(readFileSync(join(paths.installed, 'plugin.json'), 'utf8')).version, '2.16.3');
   assert.equal(existsSync(markerPath), false);
   assert.equal(existsSync(join(paths.data, 'maintenance.lock')), false);
+});
+
+test('an installer that exits during verification leaves its enabled candidate recoverable', async t => {
+  for (const legacy of [false, true]) {
+    await t.test(legacy ? 'supervisor with a legacy marker' : 'status with a verifying marker', async t => {
+      const { home, paths, plan, planPath, job } = workerFixture(t);
+      const registration = { plugins: { 'agy-powertools': { enabled: false, extra: 'kept' }, other: { enabled: true } } };
+      atomicJson(paths.config, registration);
+      atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: '1.0.0' });
+      writeFileSync(join(paths.installed, 'old-only.txt'), 'previous installation');
+      const source = fileURLToPath(new URL('../', import.meta.url));
+      const { version } = JSON.parse(readFileSync(join(source, 'plugin.json'), 'utf8'));
+      const lifecycleUrl = new URL('../lib/lifecycle.mjs', import.meta.url).href;
+      atomicJson(join(paths.data, 'update-state.json'), { status: 'installing', version, at: Date.now() });
+      const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import { installPlugin } from ${JSON.stringify(lifecycleUrl)};
+        await installPlugin({ home: ${JSON.stringify(home)}, source: ${JSON.stringify(source)},
+          recoverOnInterrupt: true, stop: async () => {}, verify: () => process.exit(71) });
+      `], { encoding: 'utf8', windowsHide: true });
+      assert.equal(interrupted.status, 71, interrupted.stderr);
+      assert.deepEqual(JSON.parse(readFileSync(paths.config, 'utf8')).plugins['agy-powertools'], { enabled: true, extra: 'kept' });
+      assert.equal(JSON.parse(readFileSync(join(paths.installed, 'plugin.json'), 'utf8')).version, version);
+      assert.equal(existsSync(join(paths.installed, 'old-only.txt')), false);
+      const markerPath = join(paths.data, 'install-recovery.json');
+      const marker = JSON.parse(readFileSync(markerPath, 'utf8'));
+
+      if (legacy) {
+        delete marker.phase;
+        atomicJson(markerPath, marker);
+        atomicJson(join(paths.data, 'update.lock'), { pid: interrupted.pid, nonce: plan.lockNonce });
+        await recoverUpdateJob({ ...plan, version }, planPath);
+        assert.equal(existsSync(job), false);
+        assert.equal(existsSync(join(paths.data, 'update.lock')), false);
+      }
+
+      const state = await updateStatus(home);
+      assert.equal(state.status, 'rolled-back');
+      assert.equal(state.version, version);
+      assert.deepEqual(JSON.parse(readFileSync(paths.config, 'utf8')), registration);
+      assert.equal(JSON.parse(readFileSync(join(paths.installed, 'plugin.json'), 'utf8')).version, '1.0.0');
+      assert.equal(readFileSync(join(paths.installed, 'old-only.txt'), 'utf8'), 'previous installation');
+      assert.equal(existsSync(join(paths.installed, 'lib', 'native-host.mjs')), false);
+      assert.equal(existsSync(markerPath), false);
+      assert.equal(existsSync(join(paths.data, 'maintenance.lock')), false);
+      if (!legacy) assert.equal(marker.phase, 'verifying');
+    });
+  }
 });

@@ -815,6 +815,7 @@ test('nativeSource and startNativeIntegration fingerprint bundles with bundleHas
   writeFileSync(portFile, '12455\n/devtools/browser/test\n');
   const originalFetch = globalThis.fetch;
   let reportedHash = '0000000000000000';
+  let scopeHookFailure;
   let restoreEvals = 0;
   let stop;
   try {
@@ -858,12 +859,14 @@ test('nativeSource and startNativeIntegration fingerprint bundles with bundleHas
               return { result: { value: { ua: 'Mozilla/5.0 Antigravity/2.34.0', isHub: true, sshKind: '', sshHost: '', title: 'Antigravity' } } };
             }
             if (expr.includes('compatibilityError')) {
+              assert.ok(expr.includes('status?.scopeHookFailure'));
               return {
                 result: {
                   value: {
                     version: pkgVersion,
                     bundleHash: reportedHash,
-                    healthy: true,
+                    healthy: !scopeHookFailure,
+                    scopeHookFailure,
                     mounted: 1,
                     conversationId: 'c-1',
                     compatibilityError: '',
@@ -874,6 +877,7 @@ test('nativeSource and startNativeIntegration fingerprint bundles with bundleHas
             }
             if (expr.includes('__agyPowertoolsPending')) {
               assert.ok(expr.includes(JSON.stringify(expectedHash)), 'poll restore check must compare against expectedBundleHash');
+              assert.ok(expr.includes('status?.renderHealthy??'));
               return { result: { value: { restore: reportedHash !== expectedHash, cssReady: true, cssRev: 0, cssActive: false } } };
             }
           }
@@ -898,6 +902,14 @@ test('nativeSource and startNativeIntegration fingerprint bundles with bundleHas
     assert.equal(freshHealth.bundleHash, expectedHash);
     assert.equal(freshHealth.windows[0].healthy, true);
     assert.equal(freshHealth.windows[0].bundleHash, expectedHash);
+
+    scopeHookFailure = { failed: ['menu'], reason: 'partial_install' };
+    const degradedHealth = await stop.health();
+    assert.equal(degradedHealth.healthy, false);
+    assert.equal(degradedHealth.windows[0].healthy, false);
+    assert.deepEqual(degradedHealth.windows[0].scopeHookFailure, scopeHookFailure);
+    await stop.check();
+    assert.equal(restoreEvals, 2, 'scope hook failures preserve the mounted renderer during host polls');
   } finally {
     await stop?.();
     globalThis.fetch = originalFetch;

@@ -71,10 +71,10 @@ test('parse context overrides as inherit, reset, or a strict token count', () =>
 
 test('estimate context by bounded model family, not route provider name or substring', () => {
   for (const [tokens, models] of [
-    [1_000_000, ['gpt-6', 'ar/gpt-6.2-sol', 'chatflowsai/gpt-6.2-astra', 'codex::cpa/GPT-6.2-Astra', 'gpt-5.4-mini', 'openai/gpt-4.1-nano', 'google/Gemini-2.5-Pro']],
+    [1_000_000, ['gpt-6', 'ar/gpt-6.2-sol', 'chatflowsai/gpt-6.2-astra', 'codex::cpa/GPT-6.2-Astra', 'gpt-5.4-mini', 'openai/gpt-4.1-nano', 'google/Gemini-2.5-Pro', 'deepseek-v4', 'deepseek/deepseek-v4-chat', 'vendor::deepseek-v4:latest']],
     [400_000, ['gpt-5', 'gpt-5-codex', 'gpt-5.3-codex', 'gpt-5.40', 'vendor/gpt-5-mini']],
-    [200_000, ['o3', 'o4-mini', 'anthropic/claude-sonnet-4', 'glm-5', 'qwen3.5-35b', 'kimi-k2', 'unknown', '', 'gpt-60', 'gpt-5codex', 'gpt-4.10', 'gpt-4omni', 'my-gemini-2.5', 'gemini/unknown']],
-    [128_000, ['gpt-4o-mini', 'deepseek/deepseek-r1', 'glm-4.5', 'qwen2.5-72b', 'qwen-2.5', 'minimax-m2']]
+    [200_000, ['o3', 'o4-mini', 'anthropic/claude-sonnet-4', 'glm-5', 'qwen3.5-35b', 'kimi-k2', 'unknown', '', 'gpt-60', 'gpt-5codex', 'gpt-4.10', 'gpt-4omni', 'my-gemini-2.5', 'gemini/unknown', 'deepseekv4']],
+    [128_000, ['gpt-4o-mini', 'deepseek/deepseek-r1', 'deepseek-v3', 'deepseek-v40', 'glm-4.5', 'qwen2.5-72b', 'qwen-2.5', 'minimax-m2']]
   ]) {
     for (const model of models) assert.equal(estimateModelContextWindow(model), tokens, model);
   }

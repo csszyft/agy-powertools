@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, promises as fsp, readdirSync, readF
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
+import { createServer } from 'node:http';
 import vm from 'node:vm';
 
 import {
@@ -837,6 +838,49 @@ test('completeText passes strictProxy: true to createProxyFetcher and fails clos
     await new Promise(resolve => deadProxy.close(resolve));
     rmSync(emptyHome, { recursive: true, force: true });
   }
+});
+
+test('Direct API completions opt out of the managed proxy while honoring custom and system routes', async t => {
+  const completion = route => ({ choices: [{ message: { content: route }, finish_reason: 'stop' }] });
+  const routes = [];
+  const listenProxy = async route => {
+    const server = createServer((req, res) => {
+      routes.push([route, req.url]);
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(completion(route)));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    return `http://127.0.0.1:${server.address().port}`;
+  };
+  const [managed, custom, system] = await Promise.all(['managed', 'custom', 'system'].map(listenProxy));
+  const home = mkdtempSync(join(tmpdir(), 'agy-api-proxy-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+  mkdirSync(dir, { recursive: true });
+  const proxySettings = { proxyEnabled: true, proxyUrl: managed, proxyExternalSubagents: false };
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify(proxySettings));
+  const inherited = { HTTP_PROXY: managed, AGY_POWERTOOLS_PROXY_SPEC: `${managed}|localhost,127.0.0.1,::1|auto` };
+  const baseUrl = 'http://api.example.invalid/v1';
+  const base = { protocol: 'openai', model: 'gpt-4o-mini', apiKey: 'test-key', home, baseUrl, env: inherited };
+  const direct = t.mock.method(globalThis, 'fetch', async () => makeJsonResponse(completion('default')));
+  const answer = opts => completeText({ ...base, prompt: 'test', ...opts });
+  const turn = async opts => {
+    const result = await completeAgentTurn({
+      ...base, stream: false, messages: [{ role: 'user', content: 'test' }], ...opts
+    });
+    assert.equal(result.ok, true, result.error);
+    return result.text;
+  };
+  assert.equal(await answer({}), 'managed');
+  assert.equal(await turn({ proxySettings: { ...proxySettings, proxyExternalSubagents: true } }), 'managed');
+  assert.equal(await answer({ proxySettings, env: { ...inherited, http_proxy: custom } }), 'custom');
+  assert.equal(await turn({ proxySettings, readSystemProxies: async () => [{ url: system }] }), 'system');
+  assert.equal(await turn({ proxySettings, readSystemProxies: async () => [] }), 'default');
+  assert.deepEqual(routes.map(([route]) => route), ['managed', 'managed', 'custom', 'system']);
+  assert.ok(routes.every(([, url]) => url === `${baseUrl}/chat/completions`));
+  assert.equal(direct.mock.callCount(), 1);
 });
 
 test('streamText streams OpenAI, OpenAI Responses, Anthropic, Gemini SSE (filtering thinking/reasoning), UTF-8 splits, and AbortSignal', async () => {

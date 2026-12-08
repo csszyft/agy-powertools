@@ -237,6 +237,10 @@ export const TOOLS = [
           type: 'boolean',
           description: 'When true, use waitMs: 0 unless a positive waitMs is explicitly supplied.'
         },
+        contextWindow: {
+          anyOf: [{ type: 'integer', minimum: 0 }, { type: 'string' }],
+          description: 'Optional context window in tokens (for example 512000 or 512k). Omit to inherit; pass 0 to restore the model default.'
+        },
         waitOnly: {
           type: 'boolean',
           description: 'When true with sessionId, attach to an already-running background worker (or retrieve its completed result) without starting a new turn or requiring prompt.'
@@ -1530,6 +1534,7 @@ export function createExternalAgentMcpServer({
       cwd,
       permission: args.permission,
       reasoningEffort: args.reasoningEffort,
+      contextWindow: args.contextWindow,
       serviceTier: args.serviceTier,
       images: args.images,
       ephemeral: args.ephemeral,

@@ -52,6 +52,70 @@ function makeTempDir(prefix = 'agy-ext-test-') {
   };
 }
 
+test('external API ask, worker, and resume use the proxy setting saved for each launch', async t => {
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  const dataDir = join(tmp.dir, 'data');
+  mkdirSync(dataDir);
+  const reply = route => ({
+    choices: [{ message: { content: route }, finish_reason: 'stop' }]
+  });
+  let proxyRequests = 0;
+  const proxy = createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'content-type': 'application/json' });
+    proxyRequests++;
+    if (proxyRequests === 1) {
+      save(false);
+      res.end(JSON.stringify({ choices: [{
+        message: {
+          tool_calls: [{ id: 'list-1', type: 'function', function: { name: 'list_dir', arguments: '{"path":"."}' } }]
+        },
+        finish_reason: 'tool_calls'
+      }] }));
+    } else {
+      res.end(JSON.stringify(reply('standalone proxy')));
+    }
+  });
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => proxy.close(resolve)));
+  const proxyUrl = `http://user:test-password@127.0.0.1:${proxy.address().port}`;
+  const save = proxyExternalSubagents => writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    externalSubagents: true, proxyExternalSubagents, proxyEnabled: true, proxyUrl
+  }));
+  t.mock.method(globalThis, 'fetch', async () => Response.json(reply('default network')));
+  const service = createExternalAgentService({
+    dataDir,
+    home: tmp.dir,
+    env: { HTTP_PROXY: proxyUrl },
+    listCodexModelsFn: async () => ({ available: false }),
+    providerStore: {
+      resolveModel: () => ({
+        ok: true, provider: { name: 'Test' },
+        protocol: 'openai', baseUrl: 'http://api.example.invalid/v1', apiKey: 'test-key', model: 'gpt-4o-mini'
+      })
+    }
+  });
+  const target = 'prov_test::gpt-4o-mini';
+  save(false);
+  const ask = await service.ask({ target, prompt: 'test' });
+  assert.equal(ask.ok, true, ask.error);
+  assert.equal(ask.text, 'default network');
+
+  save(true);
+  const worker = await service.runWorker({ target, prompt: 'test', cwd: tmp.dir });
+  assert.equal(worker.ok, true, worker.error);
+  assert.equal(worker.text, 'standalone proxy');
+  assert.equal(proxyRequests, 2);
+
+  const catalog = await service.listWorkers();
+  assert.equal(catalog.settings.proxyExternalSubagents, false);
+  assert.equal(Object.hasOwn(catalog.settings, 'proxyUrl'), false);
+  const resumed = await service.continueWorker({ sessionId: worker.sessionId, prompt: 'test' });
+  assert.equal(resumed.ok, true, resumed.error);
+  assert.equal(resumed.text, 'default network');
+});
+
 test('run_command timeout terminates a grandchild holding inherited stdio', { timeout: 8000 }, async t => {
   const tmp = makeTempDir();
   t.after(tmp.clean);
@@ -382,6 +446,7 @@ test('Direct-API worker gates disabled setting, executes parallel read-only tool
     // 1. Disabled by default when settings.json missing or externalSubagents !== true
     assert.deepEqual(readExternalSubagentSettings(dataDir), {
       enabled: true,
+      proxyExternalSubagents: true,
       externalSubagents: false,
       externalWorkerTarget: '',
       externalAllowModelOverride: false,
@@ -3902,6 +3967,23 @@ test('Codex grants full access only with opt-in, rechecks the resume ceiling, an
   const fullResume = await service.continueWorker({ sessionId: full.sessionId, prompt: 'Continue' });
   assert.equal(fullResume.effectivePermission, 'full-access');
   assert.equal(recordedExecCalls.at(-1).sessionId, 'thread_service_tier_1');
+  const readOnly = await runThroughMcp({ permission: 'read-only' });
+  const settingsBeforeOverride = readFileSync(settingsPath, 'utf8');
+  for (const permission of ['workspace-write', 'workspace-exec', 'full-access', 'read-only']) {
+    const continued = await service.continueWorker({ sessionId: readOnly.sessionId, prompt: 'Use follow-up permission', permission });
+    assert.equal(continued.effectivePermission, permission);
+    assert.equal(continued.permissionClamped, false);
+    assert.equal(recordedExecCalls.at(-1).permission, permission);
+    assert.equal(service.getSessionDetail({ sessionId: readOnly.sessionId }).session.permission, permission);
+    assert.equal(service.getWorkerStatus({ sessionId: readOnly.sessionId }).recent[0].permission, permission);
+  }
+  for (const permission of ['unrestricted', ['full-access']]) {
+    const callsBefore = recordedExecCalls.length;
+    const invalid = await service.continueWorker({ sessionId: readOnly.sessionId, prompt: 'Reject invalid permission', permission });
+    assert.equal(invalid.code, 'invalid-permission');
+    assert.equal(recordedExecCalls.length, callsBefore);
+  }
+  assert.equal(readFileSync(settingsPath, 'utf8'), settingsBeforeOverride);
   writeFileSync(settingsPath, JSON.stringify({ ...settings, externalAllowModelOverride: true }), 'utf8');
   assert.equal((await runThroughMcp({ target: 'provider1::gpt-test', permission: 'full-access' })).code, 'unsupported-permission');
   writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
@@ -3911,10 +3993,13 @@ test('Codex grants full access only with opt-in, rechecks the resume ceiling, an
     const session = await runThroughMcp({ permission: 'full-access' });
     settings.externalPermission = ceiling;
     writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
-    const resumed = await service.continueWorker({ sessionId: session.sessionId, prompt: 'Continue under lower ceiling' });
-    assert.equal(resumed.effectivePermission, ceiling);
-    assert.equal(resumed.permissionClamped, true);
-    assert.equal(recordedExecCalls.at(-1).permission, ceiling);
+    for (const permission of [undefined, 'full-access']) {
+      const resumed = await service.continueWorker({ sessionId: session.sessionId, prompt: 'Continue under lower ceiling', permission });
+      assert.equal(resumed.effectivePermission, ceiling);
+      assert.equal(resumed.permissionClamped, true);
+      assert.equal(recordedExecCalls.at(-1).permission, ceiling);
+      assert.equal(service.getSessionDetail({ sessionId: session.sessionId }).session.permission, ceiling);
+    }
     settings.externalPermission = 'full-access';
     writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
   }

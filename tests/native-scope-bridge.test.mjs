@@ -9,23 +9,29 @@ import { exportClosedBundleScope, installClosedBundleHooks } from '../lib/native
 const bindingsSource = readFileSync(new URL('../lib/native-bindings.js', import.meta.url), 'utf8');
 
 async function launchInspectChild(script) {
-  const child = spawn(process.execPath, ['--inspect=0', '-e', script], {
+  const readyMessage = '__agy_inspector_fixture_ready__';
+  const child = spawn(process.execPath, ['--inspect=0', '-e', `${script}\nconsole.log(${JSON.stringify(readyMessage)});`], {
     stdio: ['ignore', 'pipe', 'pipe']
   });
   const wsUrl = await new Promise((resolve, reject) => {
     let stderr = '';
+    let stdout = '';
+    let url;
     const timer = setTimeout(() => {
       try { child.kill(); } catch {}
-      reject(new Error(`Timed out waiting for inspector URL: ${stderr}`));
+      reject(new Error(`Timed out waiting for inspector fixture: ${stderr}`));
     }, 10000);
+    const finish = () => {
+      if (!url || !stdout.includes(readyMessage)) return;
+      clearTimeout(timer);
+      resolve(url);
+    };
     child.stderr.on('data', chunk => {
       stderr += chunk.toString();
-      const m = stderr.match(/ws:\/\/127\.0\.0\.1:\d+\/[^\s]+/);
-      if (m) {
-        clearTimeout(timer);
-        resolve(m[0]);
-      }
+      url = stderr.match(/ws:\/\/127\.0\.0\.1:\d+\/[^\s]+(?=\s)/)?.[0];
+      finish();
     });
+    child.stdout.on('data', chunk => { stdout += chunk.toString(); finish(); });
     child.on('exit', code => {
       clearTimeout(timer);
       reject(new Error(`Inspector child exited (${code}): ${stderr}`));
@@ -240,6 +246,129 @@ test('exportClosedBundleScope and installClosedBundleHooks degrade safely when a
   const hooked = await installClosedBundleHooks(mockClient, ['hid']);
   assert.equal(hooked.ok, true);
   assert.deepEqual(hooked.hooked, []);
+});
+
+test('scope export falls back to Scopes after debugger setup errors and reports both failures', async t => {
+  const { client, close } = await launchInspectChild(`
+    (() => {
+      function helper() { return 42; }
+      globalThis.createFileRoute = path => () => [path, helper()];
+    })();
+    setInterval(() => {}, 10000);
+  `);
+  t.after(close);
+  const opts = { declaredNames: ['helper'] };
+  for (const failingMethod of ['Debugger.enable', 'Debugger.setBreakpoint']) {
+    const failingClient = {
+      onEvent: client.onEvent,
+      async send(method, params) {
+        if (method === failingMethod) throw new Error(`${method} unavailable`);
+        return client.send(method, params);
+      }
+    };
+    const result = await exportClosedBundleScope(failingClient, opts);
+    assert.equal(result.ok, true);
+    assert.equal(result.mode, 'scopes');
+    const check = await client.send('Runtime.evaluate', { expression: '__agyScopeExports.helper()', returnByValue: true });
+    assert.equal(check.result.value, 42);
+  }
+
+  const unavailable = (throwFallback) => ({
+    async send(method, params) {
+      if (method === 'Debugger.enable') throw new Error('debugger setup failed');
+      if (method === 'Runtime.evaluate' && params.expression.includes('createLazyFileRoute')) {
+        if (throwFallback) throw new Error('scopes lookup failed');
+        return { result: { value: null } };
+      }
+      return client.send(method, params);
+    }
+  });
+  assert.deepEqual(await exportClosedBundleScope(unavailable(false), opts), {
+    ok: false, exported: 0, reason: 'anchor_missing', fastPathError: 'debugger setup failed'
+  });
+  await assert.rejects(exportClosedBundleScope(unavailable(true), opts), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors.map(item => item.message), ['debugger setup failed', 'scopes lookup failed']);
+    return true;
+  });
+});
+
+test('hook install rolls back failed prefetch and pause setup without losing a previously patched binding', async t => {
+  const { client, close } = await launchInspectChild(`
+    (() => {
+      function keep() { return 'original'; }
+      function prefetchRetry() { return 'original'; }
+      function pauseRetry() { return 'original'; }
+      globalThis.createFileRoute = path => () => [path, keep(), prefetchRetry(), pauseRetry()];
+    })();
+    setInterval(() => {}, 10000);
+  `);
+  t.after(close);
+  const names = ['keep', 'prefetchRetry', 'pauseRetry'];
+  assert.equal((await exportClosedBundleScope(client, { declaredNames: names })).mode, 'callFrame');
+  assert.deepEqual((await installClosedBundleHooks(client, ['keep'])).hooked, ['keep']);
+
+  for (const [name, method] of [['prefetchRetry', 'Runtime.evaluate'], ['pauseRetry', 'Debugger.setBreakpoint']]) {
+    const failingClient = {
+      onEvent: client.onEvent,
+      async send(command, params) {
+        if (command === method && (method !== 'Runtime.evaluate' || params.expression === `globalThis.__agyScopeTrampolines["${name}"]`)) {
+          throw new Error('injected install failure');
+        }
+        return client.send(command, params);
+      }
+    };
+    await assert.rejects(installClosedBundleHooks(failingClient, ['keep', name]), /injected install failure/);
+    const bags = await client.send('Runtime.evaluate', {
+      expression: '[__agyScopeOriginals, __agyScopeHooks, __agyScopeTrampolines].map(Object.keys)', returnByValue: true
+    });
+    assert.ok(bags.result.value.every(keys => keys.includes('keep') && !keys.includes(name)));
+
+    const retry = await installClosedBundleHooks(client, ['keep', name]);
+    assert.deepEqual(retry, { ok: true, hooked: [name], reused: ['keep'], failed: [] });
+    const internal = await client.send('Runtime.evaluate', {
+      expression: `__agyScopeHooks[${JSON.stringify(name)}] = () => 'patched'; createFileRoute('test')()`, returnByValue: true
+    });
+    assert.equal(internal.result.value[names.indexOf(name) + 1], 'patched');
+  }
+});
+
+test('scope pause requires the resolved breakpoint coordinates or ID and resumes only its matched pause', { timeout: 5000 }, async () => {
+  const original = { scriptId: '1', lineNumber: 10, columnNumber: 3 };
+  const target = { scriptId: '1', lineNumber: 10, columnNumber: 11 };
+  const otherLine = { ...target, lineNumber: 11 };
+  for (const [location, hitBreakpoints, matched] of [
+    [otherLine, [], false], [original, [], false], [target, ['user-bp'], false],
+    [target, [], true], [otherLine, ['scope-bp'], true]
+  ]) {
+    const calls = [];
+    let listener;
+    const client = {
+      onEvent(fn) { listener = fn; return () => { listener = null; }; },
+      async send(method, params = {}) {
+        calls.push(method);
+        if (method === 'Runtime.evaluate') {
+          if (params.expression.includes('__agy_scope_export_probe')) {
+            listener({ method: 'Debugger.paused', params: { hitBreakpoints, callFrames: [{ location, callFrameId: 'frame' }] } });
+            if (!matched) return new Promise(() => {});
+          } else if (!params.expression.includes('createLazyFileRoute')) {
+            return { result: { objectId: 'route' } };
+          }
+        }
+        if (method === 'Runtime.getProperties') return { internalProperties: [{ name: '[[FunctionLocation]]', value: { value: original } }] };
+        if (method === 'Debugger.setBreakpoint') return { breakpointId: 'scope-bp', actualLocation: target };
+        if (method === 'Debugger.evaluateOnCallFrame') return { result: { value: 1 } };
+        return {};
+      }
+    };
+    const result = await exportClosedBundleScope(client, { declaredNames: ['helper'], pauseTimeoutMs: 200 });
+    assert.equal(result.ok, matched);
+    if (!matched) assert.equal(result.fastPathError, 'pause_timeout');
+    assert.equal(calls.filter(method => method === 'Debugger.evaluateOnCallFrame').length, Number(matched));
+    assert.equal(calls.filter(method => method === 'Debugger.resume').length, Number(matched));
+    assert.equal(calls.filter(method => method === 'Debugger.removeBreakpoint').length, 1);
+    assert.equal(listener, null);
+  }
 });
 
 test('startNativeIntegration exposes native.bridgeScope and native.installScopeHooks even when settings.enabled is false', async t => {

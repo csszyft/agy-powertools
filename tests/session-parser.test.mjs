@@ -1085,3 +1085,44 @@ test('parseSessionData and reusable sessionFileSnapshot with includeToolDetails:
     fs.unlinkSync(linkedTranscript);
   }
 });
+
+test('Issue #458: resolveIntentTurns matches Markdown-formatted transcript replies against rendered DOM text without weakening mismatch guards', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-intent-458-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const logs = join(root, 'brain', 'intent-md', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const user = '帮我修复配置并总结改动';
+  const markdownReply = [
+    '### 总结',
+    '',
+    '- 修改了 `lib/session-parser.mjs` 中的 **matchesIntentReply**，保留 `snake_case_name` 标识符。',
+    '- 查看 [文档](https://example.com/docs) 并验证 `npm test`。',
+    '',
+    '| 文件 | 状态 |',
+    '| --- | --- |',
+    '| parser.mjs | 已完成 |',
+    '',
+    '```js',
+    'const ok = true;',
+    '```'
+  ].join('\n');
+  writeFileSync(join(logs, 'transcript.jsonl'), [
+    { step_index: 4, type: 'USER_INPUT', content: user },
+    { step_index: 5, type: 'PLANNER_RESPONSE', content: markdownReply }
+  ].map(s => JSON.stringify(s)).join('\n'));
+  const expected = [{ user, assistant: markdownReply, stepIndex: 4 }];
+
+  const renderedPlain = '总结\n修改了 lib/session-parser.mjs 中的 matchesIntentReply，保留 snake_case_name 标识符。\n查看 文档 并验证 npm test。\n文件\n状态\nparser.mjs\n已完成\nconst ok = true;';
+  const renderedWithFenceLang = '总结\n修改了 lib/session-parser.mjs 中的 matchesIntentReply，保留 snake_case_name 标识符。\n查看 文档 并验证 npm test。\n文件\n状态\nparser.mjs\n已完成\njs\nconst ok = true;';
+  const renderedCjkSpacing = '总结\n修改了lib/session-parser.mjs中的matchesIntentReply，保留snake_case_name标识符。\n查看文档并验证npm test。\n文件\n状态\nparser.mjs\n已完成\nconst ok = true;';
+  const renderedHeadTail = '总结\n修改了 lib/session-parser.mjs 中的 matchesIntentReply\n...\nconst ok = true;';
+  const renderedWithPreTool = `先检查一下文件。\n\n${renderedPlain}`;
+
+  for (const assistant of [renderedPlain, renderedWithFenceLang, renderedCjkSpacing, renderedHeadTail, renderedWithPreTool]) {
+    assert.deepEqual(await resolveIntentTurns('intent-md', [{ user, assistant, stepIndex: 4 }], root), expected, assistant);
+  }
+
+  // Negative guards still reject mismatched replies
+  const wrongDom = [{ user, assistant: '总结\n完全不相关的回复。\n...\nconst ok = true;', stepIndex: 4 }];
+  assert.strictEqual(await resolveIntentTurns('intent-md', wrongDom, root), wrongDom);
+});

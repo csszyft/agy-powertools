@@ -308,3 +308,70 @@ test('Issue #422: MCP server exposes lock guidance and enforces configured targe
   assert.equal(unlockedPayload.effortLocked, undefined);
   assert.deepEqual(seenCalls.at(-1), { model: 'model-other', reasoningEffort: 'low' });
 });
+
+test('external_worker_run exposes and forwards contextWindow overrides and reset on launch and resume', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-ctx-window-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, externalSubagents: true }));
+  writeFileSync(join(dataDir, 'ai-providers.json'), JSON.stringify({
+    providers: [{
+      id: 'p1',
+      name: 'Direct',
+      protocol: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-test',
+      models: ['gpt-test'],
+      modelMeta: { 'gpt-test': { contextWindow: 1_000_000 } }
+    }]
+  }));
+
+  const service = createExternalAgentService({
+    dataDir,
+    completeAgentTurnFn: async () => ({
+      ok: true,
+      text: 'Completed turn',
+      finishReason: 'stop',
+      toolCalls: [],
+      usage: { inputTokens: 1200, outputTokens: 80, cachedInputTokens: 0, totalTokens: 1280 }
+    })
+  });
+  const mcp = createExternalAgentMcpServer({ service, dataDir });
+  const tool = mcp.tools.find(item => item.name === 'external_worker_run');
+  assert.deepEqual(tool.inputSchema.properties.contextWindow.anyOf, [
+    { type: 'integer', minimum: 0 },
+    { type: 'string' }
+  ]);
+
+  const launchRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { target: 'p1::gpt-test', prompt: 'First turn', cwd: dataDir, contextWindow: '512k' }
+  });
+  const launchPayload = JSON.parse(launchRes.content[0].text);
+  assert.equal(launchPayload.ok, true, launchPayload.error);
+  assert.equal(launchPayload.contextWindow?.maxTokens, 512_000);
+
+  const inheritRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { sessionId: launchPayload.sessionId, prompt: 'Second turn inherits override', cwd: dataDir }
+  });
+  const inheritPayload = JSON.parse(inheritRes.content[0].text);
+  assert.equal(inheritPayload.ok, true, inheritPayload.error);
+  assert.equal(inheritPayload.contextWindow?.maxTokens, 512_000);
+
+  const resetRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { sessionId: launchPayload.sessionId, prompt: 'Third turn resets to model default', cwd: dataDir, contextWindow: 0 }
+  });
+  const resetPayload = JSON.parse(resetRes.content[0].text);
+  assert.equal(resetPayload.ok, true, resetPayload.error);
+  assert.equal(resetPayload.contextWindow?.maxTokens, 1_000_000);
+
+  const invalidRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { target: 'p1::gpt-test', prompt: 'Invalid window', cwd: dataDir, contextWindow: 'not-a-window' }
+  });
+  const invalidPayload = JSON.parse(invalidRes.content[0].text);
+  assert.equal(invalidRes.isError, true);
+  assert.equal(invalidPayload.ok, false);
+  assert.equal(invalidPayload.code, 'INVALID_CONTEXT_WINDOW');
+});

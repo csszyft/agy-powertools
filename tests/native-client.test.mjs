@@ -3,6 +3,37 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
+test('quota adapter preserves Redux cache age and rejects failed entries and forced cache-only reads', async () => {
+  const groups = [{ displayName: 'Gemini Models', buckets: [] }];
+  const timestamp = 1_795_600_000_000;
+  let entry = { status: 'fulfilled', fulfilledTimeStamp: timestamp, data: { groups } };
+  const store = { getState: () => ({ modelQuotaApi: { queries: { all: entry } } }), dispatch() {} };
+  const element = { '__reactFiber$fixture': { tag: 10, memoizedProps: { value: { store } } } };
+  const context = vm.createContext({ document: { querySelector: () => element } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  const cached = await adapter.retrieveUserQuotaSummary();
+  assert.equal(cached.response.groups, groups);
+  assert.equal(cached.cached, true);
+  assert.equal(cached.fetchedAt, timestamp);
+  await assert.rejects(adapter.retrieveUserQuotaSummary({ forceRefresh: true }), /live quota service is unavailable/);
+
+  entry = { data: { groups } };
+  assert.equal((await adapter.retrieveUserQuotaSummary()).fetchedAt, null);
+  for (const failedEntry of [
+    { data: { groups, readFailed: true } },
+    { data: { groups }, readFailed: true },
+    { data: { groups }, status: 'rejected' },
+    { data: { groups }, error: { message: 'Previous quota read failed' } }
+  ]) {
+    entry = { ...failedEntry, fulfilledTimeStamp: timestamp };
+    for (const forceRefresh of [false, true]) {
+      await assert.rejects(adapter.retrieveUserQuotaSummary({ forceRefresh }), /quota cache read failed/);
+    }
+  }
+});
+
 test('sidebar title prefixes use the creation date and known project without updating the title', () => {
   const createdTime = { seconds: new Date(2026, 11, 1, 12).getTime() / 1000 };
   const state = {
@@ -2190,4 +2221,99 @@ test('deleteConversation calls deleteCascadeTrajectory with positional string co
 
   unsub?.();
   adapter.dispose();
+});
+
+test('Issue #470: defaultBranchTitle and editText follow Powertools language when localizeHostUi keeps host in English', async () => {
+  const source = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  const feedback = [];
+  const makeNode = () => ({
+    dataset: {}, isConnected: true, children: [], listeners: new Map(), parentNode: null,
+    append(...nodes) { for (const node of nodes) this.insertBefore(node, null); },
+    insertBefore(node, ref) {
+      node.remove();
+      const index = this.children.indexOf(ref);
+      this.children.splice(index < 0 ? this.children.length : index, 0, node);
+      node.parentNode = this;
+    },
+    prepend(node) { this.insertBefore(node, this.children[0]); },
+    addEventListener(type, handler) { this.listeners.set(type, handler); },
+    remove() {
+      if (this.parentNode) this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1);
+      this.parentNode = null;
+    }
+  });
+  const dock = makeNode();
+  const input = makeNode();
+  const element = makeNode();
+  dock.append(input);
+  const service = { forkConversation() {}, async sendUserCascadeMessage() {} };
+  const stepHandler = { resolveArtifactUrl: uri => uri, async revertToIndex() {} };
+  const editor = { getEditorState: () => ({ toJSON: () => [] }), setEditorState() {} };
+  const box = { lexicalRef: { current: editor }, getMediaAttachments: () => [], setMediaAttachments() {} };
+  const values = [
+    { stepHandler, async sendMessage() {} },
+    { cascadeId: 'conv-470', inputBoxRef: { current: box }, getLexicalEditor: () => editor },
+    { cascadeContext: { state: { agentStateProvider: { getState: () => ({ conversationId: 'conv-470', status: 2, waitingSteps: [] }) } } } },
+    service
+  ];
+  input.__reactFiber$fixture = values.reduceRight((rest, value) => ({ tag: 10, memoizedProps: { value }, return: rest }), null);
+  input.closest = () => null;
+  input.querySelector = () => ({ textContent: '' });
+  element.__reactFiber$fixture = {
+    memoizedProps: { cascadeId: 'conv-470', metadata: { index: 4 }, step: { items: [{ chunk: { case: 'text', value: 'hi' } }], media: [] } },
+    return: input.__reactFiber$fixture
+  };
+  element.closest = () => ({ querySelector: () => input });
+  const liveSettings = { language: 'zh-CN', localizeHostUi: false };
+  const ctx = vm.createContext({
+    document: { querySelector: () => element, querySelectorAll: () => [input], createElement: makeNode },
+    location: { pathname: '/c/conv-470' },
+    HU: metadata => metadata.index,
+    LN: items => JSON.stringify(items),
+    IJ: (_, json) => ({ toJSON: () => JSON.parse(json) }),
+    I: { CascadeConfigSchema: {} },
+    tc: (_, v) => structuredClone(v),
+    Wb: (_, v) => v,
+    __agyLocalization: { language: 'en' },
+    __agyInitialSettings: { language: 'zh-CN', localizeHostUi: false },
+    __agyPowertools: { get settings() { return { ...liveSettings }; } },
+    __agyToZhTw: value => value
+      .replaceAll('分支会话', '分支會話')
+      .replaceAll('请等待当前轮次结束后再编辑消息。', '請等待當前輪次結束後再編輯訊息。'),
+    __agyI18n: {
+      uiText: (zh, en, lang) => {
+        if (lang === 'fr' && en === 'Fork conversation') return 'Créer une branche';
+        if (lang === 'fr' && en === 'Wait for the current turn to finish before editing this message.') return 'Attendez la fin du tour en cours avant de modifier ce message.';
+        if (lang === 'zh-CN') return zh;
+        if (lang === 'zh-TW') {
+          if (zh === '分支会话') return '分支會話';
+          if (zh === '请等待当前轮次结束后再编辑消息。') return '請等待當前輪次結束後再編輯訊息。';
+        }
+        return en;
+      }
+    }
+  });
+  vm.runInContext(source, ctx);
+
+  // Even though __agyLocalization.language is 'en' (localizeHostUi: false), Powertools UI strings use zh-CN
+  assert.equal(ctx.__agyNativeAdapter.nextBranchTitle('', []), '分支会话 (1)');
+  await assert.rejects(
+    ctx.__agyNativeAdapter.beginEdit(element, { onFeedback: msg => feedback.push(msg) }),
+    /请等待当前轮次结束后再编辑消息。/
+  );
+
+  // Live language switches update both branch titles and edit warnings while __agyLocalization stays 'en'
+  liveSettings.language = 'zh-TW';
+  assert.equal(ctx.__agyNativeAdapter.nextBranchTitle('', []), '分支會話 (1)');
+  await assert.rejects(
+    ctx.__agyNativeAdapter.beginEdit(element, { onFeedback: msg => feedback.push(msg) }),
+    /請等待當前輪次結束後再編輯訊息。/
+  );
+
+  liveSettings.language = 'fr';
+  assert.equal(ctx.__agyNativeAdapter.nextBranchTitle('', []), 'Créer une branche (1)');
+  await assert.rejects(
+    ctx.__agyNativeAdapter.beginEdit(element, { onFeedback: msg => feedback.push(msg) }),
+    /Attendez la fin du tour en cours avant de modifier ce message\./
+  );
 });

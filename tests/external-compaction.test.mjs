@@ -15,7 +15,7 @@ const group = (calls, content) => [
   ...calls.map(tc => ({ role: 'tool', name: tc.name, toolCallId: tc.id, content: JSON.stringify({ ok: true, content }) }))
 ];
 
-function fixture(t, { protocol = 'openai', fetcher, summarizeFn, messages, modelMeta, permission = 'read-only' }) {
+function fixture(t, { protocol = 'openai', fetcher, completeTextFn, summarizeFn, messages, model = 'gpt-6-test', modelMeta, permission = 'read-only' }) {
   const root = mkdtempSync(join(tmpdir(), 'agy-compaction-'));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   const dataDir = join(root, 'data');
@@ -27,8 +27,8 @@ function fixture(t, { protocol = 'openai', fetcher, summarizeFn, messages, model
   const seed = { version: 2, backend: 'api', target, sessionId: id, cwd, status: 'completed', permission, messages, turns: [] };
   writeFileSync(file, JSON.stringify(seed));
   const service = createExternalAgentService({ dataDir, providerStore: {
-    resolveModel: () => ({ ok: true, model: 'gpt-6-test', protocol, baseUrl: 'https://fixture.example', apiKey: 'fixture', modelMeta })
-  }, fetcher, summarizeFn });
+    resolveModel: () => ({ ok: true, model, protocol, baseUrl: 'https://fixture.example', apiKey: 'fixture', modelMeta })
+  }, fetcher, completeTextFn, summarizeFn });
   return { cwd, service, read: () => JSON.parse(readFileSync(file)), save: session => writeFileSync(file, JSON.stringify(session)),
     run: options => service.runWorker({ sessionId: id, prompt: 'Current instruction', enableProviderWebSearch: false, ...options }) };
 }
@@ -407,3 +407,208 @@ for (const condition of ['uncompactable', 'failure', 'cancel', 'corrupt source h
     assert.equal(summaries > 0, condition !== 'uncompactable');
   });
 }
+
+test('compaction expands budget and recovers when reasoning model hits finish_reason length', async t => {
+  const messages = [user('First task'), ...group([call('old-1', 'old')], 'x'.repeat(28_000)),
+    { role: 'assistant', content: 'Recent 1' }, { role: 'assistant', content: 'Recent 2' }];
+  const summaryCaps = [];
+  const f = fixture(t, { messages, fetcher: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (!body.stream) {
+      summaryCaps.push(body.max_completion_tokens ?? null);
+      if (body.max_completion_tokens <= 1024) {
+        return Response.json({
+          choices: [{ finish_reason: 'length', message: { reasoning_content: 'Thinking...', content: 'Partial summary cut' } }],
+          usage: { prompt_tokens: 80, completion_tokens: 1024 }
+        });
+      }
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { reasoning_content: 'Thinking...', content: 'Recovered full handoff.' } }],
+        usage: { prompt_tokens: 80, completion_tokens: 450 }
+      });
+    }
+    return Response.json(answer('openai'));
+  } });
+  const result = await f.run({ contextWindow: 10_000 });
+  assert.equal(result.ok, true, result.error);
+  assert.ok(summaryCaps.some(cap => cap > 0 && cap <= 1024));
+  assert.ok(summaryCaps.some(cap => cap >= 4096));
+});
+
+test('compaction accepts truncated non-empty summary text after budget expansion while regular turns still fail on length', async t => {
+  const messages = [user('First task'), ...group([call('old-1', 'old')], 'x'.repeat(28_000)),
+    { role: 'assistant', content: 'Recent 1' }, { role: 'assistant', content: 'Recent 2' }];
+  const f = fixture(t, { messages, fetcher: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (!body.stream) {
+      return Response.json({
+        choices: [{ finish_reason: 'length', message: { reasoning_content: 'Deep reasoning', content: 'Goal: finish review. Decisions: kept schema.' } }],
+        usage: { prompt_tokens: 60, completion_tokens: body.max_completion_tokens ?? 4096 }
+      });
+    }
+    return Response.json(answer('openai'));
+  } });
+  const okResult = await f.run({ contextWindow: 10_000 });
+  assert.equal(okResult.ok, true, okResult.error);
+
+  const fNormal = fixture(t, { messages: [user('Regular turn')], fetcher: async () => Response.json({
+    choices: [{ finish_reason: 'length', message: { content: 'Truncated normal turn' } }],
+    usage: { prompt_tokens: 10, completion_tokens: 10 }
+  }) });
+  const failNormal = await fNormal.run();
+  assert.equal(failNormal.ok, false);
+  assert.equal(failNormal.code, 'stream-incomplete');
+});
+
+test('compaction retries without cap when reasoning consumes all tokens with empty text, and fails closed if still empty', async t => {
+  const messages = [user('First task'), ...group([call('old-1', 'old')], 'x'.repeat(28_000)),
+    { role: 'assistant', content: 'Recent 1' }, { role: 'assistant', content: 'Recent 2' }];
+  const seenCaps = [];
+  const fRecover = fixture(t, { messages, fetcher: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (!body.stream) {
+      seenCaps.push(body.max_completion_tokens ?? null);
+      if (body.max_completion_tokens != null) {
+        return Response.json({
+          choices: [{ finish_reason: 'length', message: { reasoning_content: 'Still thinking...', content: '' } }],
+          usage: { prompt_tokens: 50, completion_tokens: body.max_completion_tokens }
+        });
+      }
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { content: 'Uncapped handoff succeeded.' } }],
+        usage: { prompt_tokens: 50, completion_tokens: 300 }
+      });
+    }
+    return Response.json(answer('openai'));
+  } });
+  const recovered = await fRecover.run({ contextWindow: 10_000 });
+  assert.equal(recovered.ok, true, recovered.error);
+  assert.ok(seenCaps.includes(null));
+
+  const fEmpty = fixture(t, { messages, fetcher: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (!body.stream) {
+      return Response.json({
+        choices: [{ finish_reason: 'length', message: { reasoning_content: 'Only thoughts', content: '' } }],
+        usage: { prompt_tokens: 50, completion_tokens: 200 }
+      });
+    }
+    return Response.json(answer('openai'));
+  } });
+  const failed = await fEmpty.run({ contextWindow: 10_000 });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.code, 'CONTEXT_COMPACTION_FAILED');
+});
+
+test('compaction remembers expanded budget across chunks and packs consecutive small groups into one chunk', async t => {
+  const smallGroups = Array.from({ length: 8 }, (_, idx) => group([call(`small-${idx}`, 'read')], 'ok'));
+  const bigGroup = group([call('big-1', 'read')], 'x'.repeat(28_000));
+  const messages = [user('First task'), ...smallGroups.flat(), ...bigGroup,
+    { role: 'assistant', content: 'Recent 1' }, { role: 'assistant', content: 'Recent 2' }];
+  const summaryCaps = [];
+  let leafPrompts = [];
+  const f = fixture(t, { messages, fetcher: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (!body.stream) {
+      summaryCaps.push(body.max_completion_tokens ?? null);
+      const userPrompt = body.messages?.[1]?.content || '';
+      if (userPrompt.startsWith('Messages ')) leafPrompts.push(userPrompt);
+      if (body.max_completion_tokens <= 1024) {
+        return Response.json({
+          choices: [{ finish_reason: 'length', message: { reasoning_content: 'Thinking...', content: 'Cut short' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 1024 }
+        });
+      }
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { content: 'Packed summary note.' } }],
+        usage: { prompt_tokens: 40, completion_tokens: 120 }
+      });
+    }
+    return Response.json(answer('openai'));
+  } });
+  const result = await f.run({ contextWindow: 10_000 });
+  assert.equal(result.ok, true, result.error);
+  // Only the very first summary call probes <= 1024; subsequent chunks/merges go directly to >= 4096.
+  assert.equal(summaryCaps.filter(cap => cap !== null && cap <= 1024).length, 1);
+  assert.ok(summaryCaps.filter(cap => cap !== null && cap >= 4096).length >= 2);
+  // The 8 small groups (~240B each) pack into batch chunks within the ~1.8KB chunkBytes cap instead of 8 separate calls.
+  const uniqueRanges = new Set(leafPrompts.map(p => p.split('\n', 1)[0]));
+  assert.ok(uniqueRanges.has('Messages [1,15)'), `Expected packed small groups [1,15), got: ${[...uniqueRanges].join(', ')}`);
+});
+
+test('estimate-only window falls back cleanly on non-cancellation proactive compaction failure while still propagating cancellation', async () => {
+  const { createContextProjection } = await import('../lib/external-compaction.mjs');
+  const messages = [
+    user('First task'),
+    ...group([call('old-1', 'old')], 'x'.repeat(280_000)),
+    ...group([call('recent-1', 'r1')], 'recent'),
+    ...group([call('recent-2', 'r2')], 'recent2'),
+    user('Follow up')
+  ];
+  const failedSummary = new Error('Summarizer endpoint unavailable');
+  const attempts = [];
+  const fallbacks = [];
+  let commits = 0;
+  const proj = createContextProjection({
+    messages,
+    resumeSession: null,
+    repair: () => {},
+    estimate: list => estimateContextTokens(list),
+    getWindow: () => ({ maxTokens: 128_000, maxSource: 'estimate', limitKind: 'total', hardLimit: null, inputTokenLimit: null }),
+    summarize: async () => { throw failedSummary; },
+    onStart: (step, force) => attempts.push([step, force]),
+    onFallback: (step, error) => fallbacks.push([step, error]),
+    onCommit: () => { commits++; },
+    now: () => 123,
+    runId: 'r1',
+    outputTokenLimit: 4096,
+    requestedOutputTokens: null
+  });
+  const fallback = await proj.prepare(1, false);
+  assert.equal(fallback.messages.length, messages.length);
+  assert.equal(proj.workingContext, null);
+  assert.equal(commits, 0);
+  assert.deepEqual(fallbacks, [[1, failedSummary]]);
+
+  assert.deepEqual(await proj.prepare(2), fallback);
+  assert.deepEqual(attempts, [[1, false]]);
+  await assert.rejects(() => proj.prepare(2, true), /Summarizer endpoint unavailable/);
+  assert.deepEqual(attempts, [[1, false], [2, true]]);
+  assert.deepEqual(fallbacks, [[1, failedSummary]]);
+
+  const abortProj = createContextProjection({
+    messages,
+    resumeSession: null,
+    repair: () => {},
+    estimate: list => estimateContextTokens(list),
+    getWindow: () => ({ maxTokens: 128_000, maxSource: 'estimate', limitKind: 'total', hardLimit: null, inputTokenLimit: null }),
+    summarize: async () => { throw Object.assign(new Error('Aborted'), { name: 'AbortError', code: 'ABORT_ERR' }); },
+    onStart: () => {},
+    onCommit: () => {},
+    now: () => 123,
+    runId: 'r2',
+    outputTokenLimit: 4096,
+    requestedOutputTokens: null
+  });
+  await assert.rejects(() => abortProj.prepare(1, false), { code: 'ABORT_ERR' });
+});
+
+test('heuristic compaction fallback restores thinking before a non-streaming turn starts', async t => {
+  const messages = [user('First task'), ...group([call('old-large', 'old')], 'x'.repeat(280_000)),
+    { role: 'assistant', content: 'Recent 1' }, { role: 'assistant', content: 'Recent 2' }];
+  const phases = [];
+  const f = fixture(t, {
+    model: 'deepseek-v3',
+    messages,
+    summarizeFn: async () => { throw new Error('Summarizer endpoint unavailable'); },
+    completeTextFn: async ({ prompt }) => {
+      assert.equal(f.read().phase, 'thinking');
+      assert.deepEqual(phases.slice(-2), ['compacting', 'thinking']);
+      assert.match(prompt, /old-large/);
+      return { text: 'All done' };
+    }
+  });
+  const result = await f.run({ maxSteps: 1, onProgress: p => phases.push(p.phase) });
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(f.read().compactions, []);
+});

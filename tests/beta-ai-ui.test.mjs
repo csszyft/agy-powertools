@@ -3686,6 +3686,23 @@ test('Composer inline refresh sits beside Tab when ready, whispers in corner whe
   assert.equal(trigger.getAttribute('aria-label'), '换一条建议');
   assert.deepEqual(footer.children, [model, send]);
 
+  const styleCss = document.head.querySelector('style[data-agy-beta-ai-style]')?.textContent || '';
+  const extractRule = selector => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return styleCss.match(new RegExp(`${escaped}\\{([^}]*)\\}`))?.[1] || '';
+  };
+  const actionsRule = extractRule('.agy-beta-ghost-overlay .agy-ghost-actions');
+  assert.match(actionsRule, /(?:^|;)line-height:1(?:;|$)/);
+  assert.match(actionsRule, /(?:^|;)vertical-align:middle(?:;|$)/);
+  assert.match(actionsRule, /(?:^|;)position:relative(?:;|$)/);
+  assert.match(actionsRule, /(?:^|;)top:-1px(?:;|$)/);
+  assert.doesNotMatch(actionsRule, /(?:^|;)vertical-align:-[0-9.]+px(?:;|$)/);
+  for (const selector of ['.agy-beta-ghost-overlay .agy-ghost-tab', '.agy-ghost-refresh']) {
+    const rule = extractRule(selector);
+    assert.match(rule, /(?:^|;)height:18px(?:;|$)/);
+    assert.match(rule, /(?:^|;)margin:0(?:;|$)/);
+  }
+
   // Clicking inline refresh sends forceRefresh: true + previousSuggestion
   trigger.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
   await flushMicrotasks();
@@ -3725,4 +3742,68 @@ test('Composer inline refresh sits beside Tab when ready, whispers in corner whe
   assert.equal(editorWrap.hasAttribute('data-agy-predict-idle-host'), false);
   assert.equal(timers.pendingCount(), 0);
   assert.equal(document._listenerCount(), 0);
+});
+
+test('Issue #458: intent prediction extracts mixed planner + unmarked final replies, keeps inline children joined, and prefers scoped native toolbar finalResponseText', async t => {
+  // 1. Mixed DOM response (pre-tool planner-response-text + excluded tool/subagent UI + unmarked final reply with inline <code>)
+  {
+    const harness = createHarness({ betaComposerPredict: true }, { useFakeTimers: true });
+    const { h, document, api, env, requests, flushMicrotasks } = harness;
+    const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+    const inputBox = h('div', { 'data-testid': 'agent-input-box' }, h('div', { className: 'relative w-full' }, editor));
+    document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+      h('div', { 'data-testid': 'user-input-step' }, '修复一下解析器'),
+      h('div', { 'data-testid': 'agent-response' },
+        h('div', { 'data-testid': 'planner-response-text' }, h('p', {}, '先检查 ', h('code', {}, 'parser.mjs'), '。')),
+        h('div', { 'data-testid': 'tool-group-collapsible' }, 'Ran 3 tools'),
+        h('div', { 'data-testid': 'subagent-group-collapsible' }, 'Subagent worker output'),
+        h('div', { 'data-markdown-root': 'true' }, h('p', {}, '已完成修改并验证 ', h('code', {}, 'npm test'), ' 全部通过。'))
+      ),
+      inputBox
+    ));
+    harness.setRequestHandler(() => ({ ok: true, suggestion: '顺便提交吧' }));
+    const controller = api.mountBetaAi(env);
+    t.after(() => controller.dispose());
+    document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+    await flushMicrotasks();
+
+    assert.equal(requests.length, 1);
+    const extracted = requests[0].params.turns[0].assistant;
+    assert.ok(extracted.includes('先检查 parser.mjs。'), `inline <code> must not split with newlines: ${JSON.stringify(extracted)}`);
+    assert.ok(extracted.includes('已完成修改并验证 npm test 全部通过。'), `unmarked final reply must be collected alongside planner-response-text: ${JSON.stringify(extracted)}`);
+    assert.equal(extracted.includes('Ran 3 tools'), false);
+    assert.equal(extracted.includes('Subagent worker output'), false);
+  }
+
+  // 2. Scoped native Fiber fast-path via [data-testid="cascade-system-message-toolbar"]
+  {
+    const harness = createHarness({ betaComposerPredict: true }, { useFakeTimers: true });
+    const { h, document, api, env, requests, flushMicrotasks, context } = harness;
+    const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+    const inputBox = h('div', { 'data-testid': 'agent-input-box' }, h('div', { className: 'relative w-full' }, editor));
+    const toolbar = h('div', { 'data-testid': 'cascade-system-message-toolbar' });
+    let seenTarget = null;
+    context.__agyNativeAdapter = {
+      finalResponseText(el) {
+        seenTarget = el;
+        return { finalText: '### 完成\n- 修改了 `lib/session-parser.mjs`', hasIntermediate: true };
+      }
+    };
+    document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+      h('div', { 'data-testid': 'user-input-step' }, '修复一下解析器'),
+      h('div', { 'data-testid': 'agent-response' },
+        h('div', { 'data-testid': 'planner-response-text' }, 'Fallback DOM text'),
+        toolbar
+      ),
+      inputBox
+    ));
+    harness.setRequestHandler(() => ({ ok: true, suggestion: '顺便提交吧' }));
+    const controller = api.mountBetaAi(env);
+    t.after(() => controller.dispose());
+    document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+    await flushMicrotasks();
+
+    assert.equal(seenTarget, toolbar, 'finalResponseText must be scoped strictly to cascade-system-message-toolbar');
+    assert.equal(requests[0].params.turns[0].assistant, '### 完成\n- 修改了 `lib/session-parser.mjs`');
+  }
 });

@@ -1312,3 +1312,62 @@ test('SSH remote worker supports includeToolDetails:false on state and serves tu
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Issue #463: SSH non-interactive auth failures surface actionable ssh-agent guidance and back off longer than transient disconnects', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-463-'));
+  let authSpawns = 0;
+  let transientSpawns = 0;
+
+  const authBridge = createRemoteTelemetryBridge({
+    userDataDir: dir,
+    backoffMs: 25,
+    authBackoffMs: 60000,
+    spawnProcess: () => {
+      authSpawns++;
+      return spawn(process.execPath, ['-e', 'process.stderr.write("root@example.com: Permission denied (publickey).\\n"); process.exit(255);'], {
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
+    }
+  });
+  const transientBridge = createRemoteTelemetryBridge({
+    userDataDir: dir,
+    backoffMs: 25,
+    authBackoffMs: 60000,
+    spawnProcess: () => {
+      transientSpawns++;
+      return spawn(process.execPath, ['-e', 'process.stderr.write("ssh: connect to host example.com: Connection reset\\n"); process.exit(255);'], {
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
+    }
+  });
+
+  try {
+    await assert.rejects(
+      () => authBridge.state('box-auth', { conversationId: 'conv-1' }),
+      err => {
+        assert.match(err.message, /SSH 远端免密认证失败/);
+        assert.match(err.message, /Permission denied \(publickey\)\./);
+        assert.match(err.message, /ssh-agent|ssh-add/);
+        assert.doesNotMatch(err.message, /[\u00b7\u2022\u2027\u30fb]/u);
+        return true;
+      }
+    );
+    await assert.rejects(() => transientBridge.state('box-net', { conversationId: 'conv-1' }), /SSH 远端会话已断开.*Connection reset/);
+
+    await new Promise(r => setTimeout(r, 45));
+
+    // Transient failure backoff (25ms) has expired and retries; auth failure backoff (60s) still suppresses automatic retries
+    await assert.rejects(() => authBridge.state('box-auth', { conversationId: 'conv-1' }), /SSH 远端免密认证失败/);
+    assert.equal(authSpawns, 1, 'auth failure must stay in extended authBackoffMs to avoid fail2ban retry storms');
+    await assert.rejects(() => transientBridge.state('box-net', { conversationId: 'conv-1' }), /SSH 远端会话已断开/);
+    assert.equal(transientSpawns, 2, 'transient disconnect retries after short backoffMs');
+
+    // Manual forced refresh still bypasses authBackoffMs immediately
+    await assert.rejects(() => authBridge.dashboard('box-auth', { force: true }), /SSH 远端免密认证失败/);
+    assert.equal(authSpawns, 2, 'force:true must bypass extended authBackoffMs');
+  } finally {
+    await authBridge.close();
+    await transientBridge.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
