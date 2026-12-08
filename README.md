@@ -316,6 +316,10 @@ sh ./install.sh
 
 ## 更新日志
 
+### v2.20.0-beta.21.1
+
+- **Antigravity 2.39.0 兼容修复**：新增 CDP IIFE 闭包作用域桥接（`lib/native-scope.mjs`）与 `cloudCodeService` 配额回退，完整恢复 Antigravity `2.39.0` 下全部 36 项原生绑定与 4 项运行时钩子。
+
 ### v2.20.0-beta.21
 
 **新功能**

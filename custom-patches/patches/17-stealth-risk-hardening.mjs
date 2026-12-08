@@ -116,16 +116,19 @@ function nativeClient(text) {
     return config;
   }`
         : '  // 零上行指纹硬化：彻底熔断所有对上行请求配置的注入，保持原生配置原样透传\n  function configureRequest(base) {\n    return base;\n  }'],
-    ['client-resolve-unwrapped', /    const hasConfigOverride=[^\n]+;\r?\n    if\(typeof globalThis\[hookNames\.resolve\]==='function'\)\{[\s\S]*?      \}:originalResolve;\r?\n    \}/,
+    ['client-resolve-unwrapped', /    const hasConfigOverride=[^\n]+;\r?\n    if\(typeof (?:globalThis\[hookNames\.resolve\]|getHook\(hookNames\.resolve\))==='function'\)\{[\s\S]*?      \}:originalResolve\)?;\r?\n    \}/,
       `    const hasSessionLimitOverride=typeof sessionContextLimits!=='undefined'&&sessionContextLimits.size>0;
-    if(typeof globalThis[hookNames.resolve]==='function'){
-      originalResolve ||= globalThis[hookNames.resolve];
-      globalThis[hookNames.resolve]=runtimeEnabled&&hasSessionLimitOverride?function(...args){
+    const _curResolve=typeof getHook==='function'?getHook(hookNames.resolve):globalThis[hookNames.resolve];
+    if(typeof _curResolve==='function'){
+      originalResolve ||= _curResolve;
+      const _nextResolve=runtimeEnabled&&hasSessionLimitOverride?function(...args){
         const config=originalResolve.apply(this,args);
         if(args.some(isAutoCommitRequest))return config;
         const cid=typeof extractExplicitCascadeId==='function'?extractExplicitCascadeId(args):'';
         return cid&&sessionContextLimits.has(cid)?configureRequest(config,cid):config;
       }:originalResolve;
+      if(typeof setHook==='function')setHook(hookNames.resolve,_nextResolve);
+      else globalThis[hookNames.resolve]=_nextResolve;
     }`],
     ['client-send-remove-override-flag', /        const edit=runtimeEnabled&&pendingEdit&&payload\?\.cascadeId===pendingEdit\.cascadeId\?pendingEdit:null;\r?\n        const activeConfigOverride=runtimeEnabled&&\([^\n]+\);/,
       `        const edit=runtimeEnabled&&pendingEdit&&payload?.cascadeId===pendingEdit.cascadeId?pendingEdit:null;
