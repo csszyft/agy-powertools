@@ -1,7 +1,7 @@
 {
   "name": "agy-powertools-mods-rt-login",
   "displayName": "RT Account Login for Powertools",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "个人自用本地 RT 凭据导入与切号占用检测伴生插件：支持 Refresh Token / JSON 数组批量导入与无感切号、Win32 文件句柄与 VS Code 插件/CLI 切号冲突实时检测、超长头像自动缩略及纯本地语音权限识别。",
   "author": {
     "name": "Personal Mod"

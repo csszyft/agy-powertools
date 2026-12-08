@@ -982,6 +982,247 @@ function patchNativeUi(text) {
     ]);
   }
 
+  // 修复侧栏「未读 / 进行中」浮窗右键子菜单（复制会话 ID / 会话名称 / 项目名称 / 分支 / 拆分视图）：
+  // 1) 阻止子菜单 mousedown 导致 Base UI Popover focus-out 提前卸载 DOM（此前点击在 mouseup 前就被销毁导致 onClick 永不执行）
+  // 2) 为处于 [data-agy-powertools-root="conv-menu"] 内的非 Portal 子菜单显式补齐 __agyI18n.t 多语言翻译
+  // 3) 对齐原生侧栏运行中会话同时显示「停止」与「归档」，并为 copyText 补充 execCommand('copy') 剪贴板兜底
+  const copyTextOld = `    async function copyText(value) {
+      try {
+        await navigator.clipboard.writeText(value);
+        notify?.({ title: uiText('已复制', 'Copied'), message: value, tag: 'agy-conv-copy-ok' });
+      } catch {}
+    }`;
+  if (text.includes(copyTextOld)) {
+    edits.push([
+      'ui-copy-text-fallback',
+      copyTextOld,
+      `    ${marker}
+    async function copyText(value) {
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(value);
+        copied = true;
+      } catch {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = String(value ?? '');
+          ta.setAttribute('readonly', '');
+          ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+          document.body?.appendChild(ta);
+          ta.select();
+          copied = Boolean(document.execCommand?.('copy'));
+          ta.remove();
+        } catch {}
+      }
+      if (copied) notify?.({ title: uiText('已复制', 'Copied'), message: value, tag: 'agy-conv-copy-ok' });
+    }`
+    ]);
+  }
+
+  const convMenuListHead = '    function ConversationMenuList({ items, onClose, onOpenSub, onCloseSub, activeSubKey, afterAction }) {\n      const rendered = [];';
+  if (text.includes(convMenuListHead) && !text.includes('localizeConvMenuLabel')) {
+    edits.push(
+      [
+        'ui-conv-menu-localize-helper',
+        convMenuListHead,
+        `    const localizeConvMenuLabel = label => {
+      if (typeof label !== 'string' || !label) return label;
+      if (typeof globalThis.__agyI18n?.t === 'function') {
+        const tr = globalThis.__agyI18n.t(label, options.language);
+        if (typeof tr === 'string' && tr) return tr;
+      }
+      return t(label);
+    };
+${convMenuListHead}`
+      ],
+      [
+        'ui-conv-menu-list-labels',
+        `          }, entry.label));
+          continue;
+        }
+        const subItems = Array.isArray(entry.items) ? entry.items : (Array.isArray(entry.subItems) ? entry.subItems : null);
+        if (entry.type === 'submenu' && subItems && subItems.length > 0) {
+          const itemKey = entry.id || \`sub-\${i}\`;
+          const isOpenSub = activeSubKey === itemKey;
+          rendered.push(h('div', {
+            key: itemKey,
+            'data-agy-sub-active': isOpenSub ? 'true' : undefined,
+            style: isOpenSub ? { background: 'var(--secondary)', borderRadius: 6 } : undefined,
+            onMouseEnter: e => onOpenSub(itemKey, subItems, e.currentTarget),
+            onMouseLeave: () => onCloseSub()
+          }, h(GC, {
+            icon: entry.icon || h(dq, { name: 'chevron_right', size: 16, className: 'shrink-0 text-secondary-foreground' }),
+            disabled: Boolean(entry.disabled),
+            'data-testid': entry.testId || \`agy-conv-sub-\${itemKey}\`,
+            onClick: e => { e.preventDefault?.(); e.stopPropagation?.(); onOpenSub(itemKey, subItems, e.currentTarget); }
+          }, h('span', { style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 12 } },
+            h('span', null, entry.label),`,
+        `          }, localizeConvMenuLabel(entry.label)));
+          continue;
+        }
+        const subItems = Array.isArray(entry.items) ? entry.items : (Array.isArray(entry.subItems) ? entry.subItems : null);
+        if (entry.type === 'submenu' && subItems && subItems.length > 0) {
+          const itemKey = entry.id || \`sub-\${i}\`;
+          const isOpenSub = activeSubKey === itemKey;
+          rendered.push(h('div', {
+            key: itemKey,
+            'data-agy-sub-active': isOpenSub ? 'true' : undefined,
+            style: isOpenSub ? { background: 'var(--secondary)', borderRadius: 6 } : undefined,
+            onMouseEnter: e => onOpenSub(itemKey, subItems, e.currentTarget),
+            onMouseLeave: () => onCloseSub()
+          }, h(GC, {
+            icon: entry.icon || h(dq, { name: 'chevron_right', size: 16, className: 'shrink-0 text-secondary-foreground' }),
+            disabled: Boolean(entry.disabled),
+            'data-testid': entry.testId || \`agy-conv-sub-\${itemKey}\`,
+            onClick: e => { e.preventDefault?.(); e.stopPropagation?.(); onOpenSub(itemKey, subItems, e.currentTarget); }
+          }, h('span', { style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 12 } },
+            h('span', null, localizeConvMenuLabel(entry.label)),`
+      ],
+      [
+        'ui-conv-menu-item-label',
+        "          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, entry.label),",
+        "          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, localizeConvMenuLabel(entry.label)),"
+      ],
+      [
+        'ui-conv-menu-running-archive-parity',
+        '        onArchiveClick: (!isArchived && !isRunning) ? (e => { void onArchiveToggle(true, nativeActions, e); }) : undefined,',
+        '        onArchiveClick: !isArchived ? (e => { void onArchiveToggle(true, nativeActions, e); }) : undefined,'
+      ],
+      [
+        'ui-conv-menu-fallback-running-archive',
+        `              isRunning
+                ? { id: 'stop', label: uiText('停止', 'Stop'), icon: h(dq, { name: 'stop_circle', size: 16, className: 'shrink-0 text-secondary-foreground' }), onClick: () => { void onStop(null); } }
+                : { id: 'archive', label: uiText('归档', 'Archive'), icon: h(dq, { name: 'archive', size: 16, className: 'shrink-0 text-secondary-foreground' }), onClick: () => { void onArchiveToggle(true, null); } },`,
+        `              ...(isRunning ? [{ id: 'stop', label: uiText('停止', 'Stop'), icon: h(dq, { name: 'stop_circle', size: 16, className: 'shrink-0 text-secondary-foreground' }), onClick: () => { void onStop(null); } }] : []),
+              { id: 'archive', label: uiText('归档', 'Archive'), icon: h(dq, { name: 'archive', size: 16, className: 'shrink-0 text-secondary-foreground' }), onClick: () => { void onArchiveToggle(true, null); } },`
+      ],
+      [
+        'ui-conv-submenu-focus-and-click-fix',
+        `      return h(R.Fragment, null,
+        h(HC, { open, onOpenChange: next => { if (!next) onClose(); }, disableMobileSheet: true },
+          h(IC, { asChild: true }, h('span', { style: { position: 'fixed', left: x, top: y, width: 1, height: 1, pointerEvents: 'none' } })),
+          h(JC, { side: 'bottom', align: 'start', sideOffset: 2, className: 'min-w-[200px] p-1', 'data-testid': 'agy-conv-context-menu' },
+            h(ConvMenuBoundary, { fallback: renderFallback },
+              h(NativeConversationMenuItems, {
+                conversationId, summary, isUnread, isRunning, isArchived,
+                onClose, onOpenRename, onOpenDelete, onToggleUnread, onTogglePin, onArchiveToggle, onStop,
+                onOpenSub: openSub, onCloseSub: closeSub, activeSubKey: subState?.key || '', afterAction,
+                fallback: renderFallback
+              })))),
+        subState && h('div', {
+          'data-testid': 'agy-conv-context-submenu',
+          onMouseEnter: () => { subHoverRef.current = true; clearTimeout(subTimerRef.current); },
+          onMouseLeave: () => { subHoverRef.current = false; closeSub(); },
+          onMouseDown: e => e.stopPropagation(),
+          style: {
+            position: 'fixed', left: subState.left, top: subState.top, zIndex: 99960,
+            minWidth: 180, maxWidth: 240, maxHeight: 320, overflowY: 'auto',
+            padding: 4, borderRadius: 10, border: '1px solid var(--border)',
+            background: 'var(--card)', color: 'var(--foreground)',
+            boxShadow: '0 10px 28px rgba(0,0,0,0.18), 0 2px 8px rgba(0,0,0,0.08)'
+          }
+        }, ...subState.items.map((sub, idx) => {
+          if (!sub) return null;
+          if (sub.type === 'separator') return h('div', { key: \`ssep-\${idx}\`, style: { height: 1, margin: '4px 6px', background: 'var(--border)' } });
+          if (sub.type === 'label') return h('div', { key: \`slabel-\${idx}\`, style: { padding: '4px 8px', fontSize: 12, color: 'var(--muted-foreground)' } }, sub.label);
+          const subHandler = typeof sub.onClick === 'function' ? sub.onClick : (typeof sub.action === 'function' ? sub.action : null);
+          const subDisabled = Boolean(sub.disabled || !subHandler);
+          const subDestructive = Boolean(sub.destructive);
+          return h('button', {
+            key: sub.id || \`subitem-\${idx}\`,
+            type: 'button',
+            disabled: subDisabled,
+            'data-testid': sub.testId,
+            onClick: e => {
+              if (subDisabled) return;
+              onClose();
+              try { subHandler(e); } catch {}
+              afterAction();
+            },
+            style: {
+              display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '6px 8px',
+              borderRadius: 6, border: 'none', background: 'transparent',
+              color: subDestructive ? 'var(--destructive, var(--error, #ef4444))' : 'var(--foreground)',
+              fontSize: 13, textAlign: 'left', cursor: subDisabled ? 'default' : 'pointer',
+              opacity: subDisabled ? 0.5 : 1
+            }
+          }, sub.icon, h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, sub.label));
+        })));`,
+        `      const keepSub = () => { subHoverRef.current = true; clearTimeout(subTimerRef.current); };
+      return h(R.Fragment, null,
+        h(HC, {
+          open,
+          onOpenChange: (next, details) => {
+            if (!next) {
+              if (subHoverRef.current) { details?.cancel?.(); return; }
+              onClose();
+            }
+          },
+          disableMobileSheet: true
+        },
+          h(IC, { asChild: true }, h('span', { style: { position: 'fixed', left: x, top: y, width: 1, height: 1, pointerEvents: 'none' } })),
+          h(JC, { side: 'bottom', align: 'start', sideOffset: 2, className: 'min-w-[200px] p-1', 'data-testid': 'agy-conv-context-menu' },
+            h(ConvMenuBoundary, { fallback: renderFallback },
+              h(NativeConversationMenuItems, {
+                conversationId, summary, isUnread, isRunning, isArchived,
+                onClose, onOpenRename, onOpenDelete, onToggleUnread, onTogglePin, onArchiveToggle, onStop,
+                onOpenSub: openSub, onCloseSub: closeSub, activeSubKey: subState?.key || '', afterAction,
+                fallback: renderFallback
+              })))),
+        subState && h('div', {
+          role: 'menu',
+          'data-testid': 'agy-conv-context-submenu',
+          onMouseEnter: keepSub,
+          onPointerEnter: keepSub,
+          onPointerDown: e => { keepSub(); e.stopPropagation?.(); },
+          onMouseLeave: () => { subHoverRef.current = false; closeSub(); },
+          onMouseDown: e => { keepSub(); e.preventDefault?.(); e.stopPropagation?.(); },
+          style: {
+            position: 'fixed', left: subState.left, top: subState.top, zIndex: 99960,
+            minWidth: 180, maxWidth: 240, maxHeight: 320, overflowY: 'auto',
+            padding: 4, borderRadius: 10, border: '1px solid var(--border)',
+            background: 'var(--card)', color: 'var(--foreground)',
+            boxShadow: '0 10px 28px rgba(0,0,0,0.18), 0 2px 8px rgba(0,0,0,0.08)'
+          }
+        }, ...subState.items.map((sub, idx) => {
+          if (!sub) return null;
+          if (sub.type === 'separator') return h('div', { key: \`ssep-\${idx}\`, style: { height: 1, margin: '4px 6px', background: 'var(--border)' } });
+          if (sub.type === 'label') return h('div', { key: \`slabel-\${idx}\`, style: { padding: '4px 8px', fontSize: 12, color: 'var(--muted-foreground)' } }, localizeConvMenuLabel(sub.label));
+          const subHandler = typeof sub.onClick === 'function' ? sub.onClick : (typeof sub.action === 'function' ? sub.action : null);
+          const subDisabled = Boolean(sub.disabled || !subHandler);
+          const subDestructive = Boolean(sub.destructive);
+          return h('button', {
+            key: sub.id || \`subitem-\${idx}\`,
+            type: 'button',
+            role: 'menuitem',
+            disabled: subDisabled,
+            'data-testid': sub.testId || (sub.id ? \`agy-conv-subitem-\${sub.id}\` : undefined),
+            onMouseDown: e => { keepSub(); e.preventDefault?.(); e.stopPropagation?.(); },
+            onMouseEnter: e => { if (!subDisabled && e?.currentTarget?.style) e.currentTarget.style.background = 'var(--secondary)'; },
+            onMouseLeave: e => { if (e?.currentTarget?.style) e.currentTarget.style.background = 'transparent'; },
+            onClick: e => {
+              if (subDisabled) return;
+              subHoverRef.current = false;
+              let res;
+              try { res = subHandler(e); } catch {}
+              Promise.resolve(res).catch(() => {}).finally(() => {
+                onClose();
+                afterAction();
+              });
+            },
+            style: {
+              display: 'flex', alignItems: 'center', gap: 8, width: '100%', padding: '6px 8px',
+              borderRadius: 6, border: 'none', background: 'transparent',
+              color: subDestructive ? 'var(--destructive, var(--error, #ef4444))' : 'var(--foreground)',
+              fontSize: 13, textAlign: 'left', cursor: subDisabled ? 'default' : 'pointer',
+              opacity: subDisabled ? 0.5 : 1
+            }
+          }, sub.icon, h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, localizeConvMenuLabel(sub.label)));
+        })));`
+      ]
+    );
+  }
+
   if (!edits.length) return superseded('native-ui optimizations not applicable on this baseline');
   return edited(text, edits);
 }
@@ -1007,6 +1248,72 @@ function patchExternalCompaction(text) {
   return edited(text, edits);
 }
 
+function patchSidecarUi(text) {
+  if (text.includes(marker)) return { status: 'already-present' };
+  const pollOld = `      async function poll() {
+        const requestId = ++nextUpdateRequest;
+        statusPollInFlight++;
+        try {
+          const res = await fetch(authUrl('/api/status'), { headers: authHeaders(false) });
+          if (!res.ok) return;
+          const data = await res.json();
+          if (requestId < lastAppliedStatusRequest) return;
+          lastAppliedStatusRequest = requestId;
+          applyStatus(data, requestId);
+        } catch {} finally {
+          statusPollInFlight--;
+        }
+      }`;
+  const timerOld = `      applyStatus({ healthy: false, enabled: true, language: currentLang });
+      void poll();
+      setInterval(poll, 3000);`;
+  if (!text.includes(pollOld) || !text.includes(timerOld)) {
+    return superseded('sidecar-ui poll loop already throttled');
+  }
+  return edited(text, [
+    [
+      'sidecar-ui-poll-visibility-and-deadport-backoff',
+      pollOld,
+      `      ${marker}
+      let consecutivePollErrors = 0;
+      async function poll(force = false) {
+        if (!force && typeof document !== 'undefined' && document.hidden === true) return;
+        if (!force && consecutivePollErrors >= 3) return;
+        const requestId = ++nextUpdateRequest;
+        statusPollInFlight++;
+        try {
+          const res = await fetch(authUrl('/api/status'), { headers: authHeaders(false) });
+          if (!res.ok) { consecutivePollErrors++; return; }
+          consecutivePollErrors = 0;
+          const data = await res.json();
+          if (requestId < lastAppliedStatusRequest) return;
+          lastAppliedStatusRequest = requestId;
+          applyStatus(data, requestId);
+        } catch {
+          consecutivePollErrors++;
+        } finally {
+          statusPollInFlight--;
+        }
+      }`
+    ],
+    [
+      'sidecar-ui-visibility-listener',
+      timerOld,
+      `      applyStatus({ healthy: false, enabled: true, language: currentLang });
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden !== true) {
+            consecutivePollErrors = 0;
+            void poll(true);
+          }
+        });
+      }
+      void poll(true);
+      setInterval(() => { void poll(false); }, 5000);`
+    ]
+  ]);
+}
+
 export function apply(dir) {
   const targets = [
     ['lib/native-i18n.js', patchNativeI18n],
@@ -1018,6 +1325,9 @@ export function apply(dir) {
     ['lib/native-host.mjs', patchNativeHost],
     ['lib/native-ui.js', patchNativeUi]
   ];
+  if (existsSync(join(dir, 'lib', 'sidecar-ui.mjs'))) {
+    targets.push(['lib/sidecar-ui.mjs', patchSidecarUi]);
+  }
   if (existsSync(join(dir, 'lib', 'external-compaction.mjs'))) {
     targets.push(['lib/external-compaction.mjs', patchExternalCompaction]);
   }

@@ -46,5 +46,5 @@ jobs:
             gh release upload "$TAG" dist/* --clobber
             gh release edit "$TAG" --prerelease=false --latest
           else
-            gh release create "$TAG" dist/* --title "$TAG" --generate-notes --latest
+            gh release create "$TAG" dist/* --title "$TAG" --generate-notes --prerelease=false --latest
           fi

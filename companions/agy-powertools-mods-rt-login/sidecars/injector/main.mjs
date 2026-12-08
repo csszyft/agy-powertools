@@ -110,18 +110,19 @@ function readDevToolsEndpoint(portFile) {
 }
 
 export function startRtLoginInjector({ paths = resolveModPaths(), portFile = resolveDevToolsPortFile() } = {}) {
-  // 单实例守护：若存在旧的孤儿 Sidecar 进程持有心跳锁，先静默结束旧进程防止双连接竞争
-  if (existsSync(paths.runtimePath)) {
-    try {
-      const prev = JSON.parse(readFileSync(paths.runtimePath, 'utf8'));
-      const oldPid = Number(prev?.pid);
-      if (Number.isInteger(oldPid) && oldPid > 1 && oldPid !== process.pid && Date.now() - Number(prev?.updatedAt || 0) < 30000) {
-        try { process.kill(oldPid); } catch {}
-      }
-    } catch {}
-  }
+  // 零 exit-1 协作式单实例与热重载机制：
+  // 绝不调用 process.kill(oldPid)（Windows 下 TerminateProcess 会导致宿主 sidecar_manager.go 记录 exit status 1 报错并触发 1s 重试循环）。
+  // 改用 runtime.json 中的 instanceId + reloadRequestedAt 协作退场（process.exit(0) 正常退出码 0），并支持多 LS 并发共存时旧非托管进程主动礼让、次级实例静默待命。
+  const startedAt = Date.now();
+  const instanceId = `${process.pid}-${startedAt}`;
+  const isHostManaged = Boolean(
+    process.execArgv?.some(a => String(a).includes('sidecar_sdk')) ||
+    process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN ||
+    process.env.ANTIGRAVITY_SIDECAR_WEB_PORT
+  );
 
   let stopped = false;
+  let passiveStandby = false;
   let revision = 1;
   let rtState = loadOrInitRtState(paths);
   let stateStamp = statStamp(paths.statePath);
@@ -133,12 +134,58 @@ export function startRtLoginInjector({ paths = resolveModPaths(), portFile = res
   let browserConnecting = false;
   let activePort = 0;
 
+  function readRuntimeMeta() {
+    try {
+      if (!existsSync(paths.runtimePath)) return null;
+      return JSON.parse(readFileSync(paths.runtimePath, 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+
+  function isPidAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 1) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return err?.code === 'EPERM';
+    }
+  }
+
+  function evaluateLeadership() {
+    const cur = readRuntimeMeta();
+    if (!cur || typeof cur !== 'object') return 'leader';
+    // 收到外部显式零报错热重载信号：由当前主实例自行优雅清理并以退出码 0 交由宿主重启
+    if (Number(cur.reloadRequestedAt || 0) > startedAt && cur.instanceId === instanceId) {
+      return 'graceful-exit';
+    }
+    const otherPid = Number(cur.pid);
+    const otherInstance = String(cur.instanceId || '');
+    const otherFresh = Date.now() - Number(cur.updatedAt || 0) < 12000 && isPidAlive(otherPid);
+    if (otherInstance && otherInstance !== instanceId && otherFresh) {
+      // 若本进程为手动/脚本临时拉起的非托管进程，而宿主托管实例已接管，则以 0 状态码干净退出
+      if (!isHostManaged && cur.hostManaged) {
+        return 'graceful-exit';
+      }
+      // 若已有同版本或更新版本的托管主实例在线，本实例进入零轮询静默待命（既不退出触发宿主重启循环，也不争抢 CDP）
+      if (isHostManaged && cur.hostManaged && otherPid !== process.pid && Number(cur.startedAt || 0) <= startedAt) {
+        return 'standby';
+      }
+    }
+    return 'leader';
+  }
+
   function writeHeartbeat() {
+    if (stopped || passiveStandby) return;
     try {
       atomicWriteJson(paths.runtimePath, {
         plugin: PLUGIN_ID,
         version: PLUGIN_VERSION,
         pid: process.pid,
+        instanceId,
+        startedAt,
+        hostManaged: isHostManaged,
         activePort,
         browserWsConnected: Boolean(browserClient && browserClient.socket.readyState === WebSocket.OPEN),
         connectedTargets: clients.size,
@@ -349,6 +396,24 @@ export function startRtLoginInjector({ paths = resolveModPaths(), portFile = res
   let polling = false;
   async function pollTargets() {
     if (stopped || polling) return;
+    const role = evaluateLeadership();
+    if (role === 'graceful-exit') {
+      void stop().finally(() => process.exit(0));
+      return;
+    }
+    if (role === 'standby') {
+      if (!passiveStandby) {
+        passiveStandby = true;
+        for (const client of clients.values()) {
+          try { client.socket.close(); } catch {}
+        }
+        clients.clear();
+        try { browserClient?.socket?.close?.(); } catch {}
+        browserClient = null;
+      }
+      return;
+    }
+    passiveStandby = false;
     polling = true;
     try {
       const nextStamp = statStamp(paths.statePath);
@@ -402,7 +467,15 @@ export function startRtLoginInjector({ paths = resolveModPaths(), portFile = res
   let fsWatcher = null;
   try {
     fsWatcher = watch(paths.dataDir, (_event, filename) => {
-      if (!filename || String(filename).toLowerCase().includes('state.json')) {
+      const lower = String(filename || '').toLowerCase();
+      if (!lower || lower.includes('state.json') || lower.includes('runtime-status.json')) {
+        if (lower.includes('runtime-status.json')) {
+          const cur = readRuntimeMeta();
+          if (cur && Number(cur.reloadRequestedAt || 0) > startedAt && cur.instanceId === instanceId) {
+            void stop().finally(() => process.exit(0));
+            return;
+          }
+        }
         void pollTargets();
       }
     });
