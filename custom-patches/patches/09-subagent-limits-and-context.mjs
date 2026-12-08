@@ -76,7 +76,14 @@ function normalizeDirectMaxSteps(raw) {
       ['unbounded-step-loop', 'for (let step = 1; step <= clampedSteps; step++) {', 'for (let step = 1; !clampedSteps || step <= clampedSteps; step++) {'],
 
       ['direct-step-label', '  const runStep = async step => {', "  const runStep = async step => {\n    const stepLabel = clampedSteps ? `${step}/${clampedSteps}` : String(step);"],
-      ['waiting-label', 'Step ${step}/${clampedSteps}: waiting for model', 'Step ${stepLabel}: waiting for model'],
+      ...(s.includes('    onFallback(step) {\n') ? [[
+        'fallback-waiting-label',
+        "    onFallback(step) {\n      persistSession('running', 'thinking');\n      emit({ phase: 'thinking', step, maxSteps: clampedSteps, detail: `Step ${step}/${clampedSteps}: waiting for model` });\n    },",
+        "    onFallback(step) {\n      persistSession('running', 'thinking');\n      emit({ phase: 'thinking', step, maxSteps: clampedSteps, detail: `Step ${clampedSteps ? `${step}/${clampedSteps}` : step}: waiting for model` });\n    },"
+      ]] : []),
+      ['waiting-label',
+        /^    persistSession\('running', 'thinking'\);\n    emit\(\{ phase: 'thinking', step, maxSteps: clampedSteps, detail: `Step \$\{step\}\/\$\{clampedSteps\}: waiting for model` \}\);$/m,
+        "    persistSession('running', 'thinking');\n    emit({ phase: 'thinking', step, maxSteps: clampedSteps, detail: `Step ${stepLabel}: waiting for model` });"],
       ['retry-label', 'Step ${step}/${clampedSteps}: transient error', 'Step ${stepLabel}: transient error'],
       ['command-timeout', 'Math.min(MAX_EXEC_TIMEOUT_MS, Math.max(1000, Number(timeoutMs) || DEFAULT_EXEC_TIMEOUT_MS))',
         'Math.min(MAX_EXEC_TIMEOUT_MS, normalizeTimeoutMs(timeoutMs, DEFAULT_EXEC_TIMEOUT_MS, 1000))'],
