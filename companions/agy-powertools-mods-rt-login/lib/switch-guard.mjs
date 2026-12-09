@@ -211,7 +211,7 @@ foreach ($p in $allProcs) {
   $n = [string]$p.Name
   $cmd = if ($p.CommandLine) { [string]$p.CommandLine } else { "" }
   $matchName = $n -match '^(?i)(antigravity|language_server[\w.-]*|agy|code|code - insiders|cursor|windsurf)\.exe$'
-  $matchCmd = $cmd -match '(?i)(antigravity-cockpit|antigravity-manager|antigravity-switcher|antigravity2api|@google/agy|antigravity-cli|gemini-cli|app_storage\.json|credential-user-scope)'
+  $matchCmd = $cmd -match '(?i)(antigravity-cockpit|antigravity-manager|antigravity-switcher|antigravity2api|@google/agy|antigravity-cli|app_storage\.json|credential-user-scope)'
   if ($matchName -or $matchCmd) {
     $cannotTerm = $false
     if ($n -match '^(?i)(antigravity|language_server[\w.-]*|agy)\.exe$') {
@@ -286,14 +286,11 @@ export function resolveMonitoredSwitchFiles(paths, env = process.env, platform =
   } else {
     userDataDir = join(env.XDG_CONFIG_HOME || join(paths.home, '.config'), 'Antigravity');
   }
-  const geminiRoot = dirname(dirname(dirname(paths.pluginDir)));
   return [
     { id: 'app_storage', label: 'app_storage.json', path: join(userDataDir, 'app_storage.json') },
     { id: 'credential_scope', label: 'credential-user-scope', path: join(userDataDir, 'credential-user-scope') },
     { id: 'state_vscdb', label: 'state.vscdb', path: join(userDataDir, 'User', 'globalStorage', 'state.vscdb') },
-    { id: 'pt_accounts', label: 'accounts.json', path: paths.powertoolsAccountsPath },
-    { id: 'gemini_oauth', label: 'oauth_creds.json', path: join(geminiRoot, 'oauth_creds.json') },
-    { id: 'gemini_accounts', label: 'google_accounts.json', path: join(geminiRoot, 'google_accounts.json') }
+    { id: 'pt_accounts', label: 'accounts.json', path: paths.powertoolsAccountsPath }
   ];
 }
 
@@ -404,6 +401,29 @@ function collectOwnAntigravityTreePids(suspectProcs = [], selfSidecarPid = proce
   return { ownPids: own, byPid };
 }
 
+function formatPidList(pids = [], isZh = true) {
+  const unique = [...new Set(pids.filter(n => Number.isInteger(n) && n > 0))];
+  if (!unique.length) return '';
+  if (unique.length <= 5) return `PID ${unique.join(', ')}`;
+  const head = unique.slice(0, 5).join(', ');
+  return isZh ? `PID ${head} 等 ${unique.length} 个` : `PID ${head} (+${unique.length - 5} more)`;
+}
+
+function formatNameList(names = [], fallback = '') {
+  const unique = [];
+  const seen = new Set();
+  for (const raw of names) {
+    const clean = String(raw || '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(clean);
+  }
+  if (!unique.length) return fallback;
+  return unique.slice(0, 3).join(' / ');
+}
+
 export function analyzeSwitchTelemetry({
   rawProbe = null,
   monitoredFiles = [],
@@ -415,57 +435,42 @@ export function analyzeSwitchTelemetry({
   rendererEmail = '',
   selfPid = process.pid
 } = {}) {
-  const conflicts = [];
-  const seenConflictKeys = new Set();
-  const pushConflict = item => {
-    const key = `${item.kind}|${item.pid || 0}|${item.file || ''}|${item.reasonCode || ''}`;
-    if (seenConflictKeys.has(key)) return;
-    seenConflictKeys.add(key);
-    conflicts.push(item);
-  };
-
   const suspectProcs = Array.isArray(rawProbe?.suspectProcs) ? rawProbe.suspectProcs : [];
   const helperPids = new Set([Number(rawProbe?.selfPid) || 0].filter(Boolean));
   const { ownPids, byPid } = collectOwnAntigravityTreePids(suspectProcs, selfPid, helperPids);
 
-  // 1. 分析文件句柄与 FILE_SHARE_DELETE 锁定
-  for (const lock of (Array.isArray(rawProbe?.fileLocks) ? rawProbe.fileLocks : [])) {
-    const holders = Array.isArray(lock.holders) ? lock.holders : [];
-    const externalHolders = holders.filter(h => !ownPids.has(Number(h.pid)));
-    for (const h of externalHolders) {
-      const cls = classifyExternalProcess(h, byPid);
-      pushConflict({
-        kind: 'file-lock',
-        severity: 'high',
-        category: cls.category,
-        categoryZh: cls.categoryZh,
-        categoryEn: cls.categoryEn,
-        processName: cls.displayName,
-        pid: Number(h.pid) || 0,
-        file: lock.label || basename(lock.path || ''),
-        shareDeleteBlocked: Boolean(lock.shareDeleteBlocked),
-        summaryZh: `${cls.categoryZh} (${cls.displayName}, PID ${h.pid}) 正在占用 ${lock.label}${lock.shareDeleteBlocked ? '（独占锁定，阻断原子替换）' : ''}`,
-        summaryEn: `${cls.categoryEn} (${cls.displayName}, PID ${h.pid}) is holding ${lock.label}${lock.shareDeleteBlocked ? ' (delete/rename share blocked)' : ''}`
-      });
-    }
-    if (lock.shareDeleteBlocked && externalHolders.length === 0 && holders.length === 0) {
-      pushConflict({
-        kind: 'file-lock',
-        severity: 'high',
-        category: 'file-lock',
-        categoryZh: '文件独占锁定',
-        categoryEn: 'Exclusive File Lock',
-        processName: '',
-        pid: 0,
-        file: lock.label || basename(lock.path || ''),
-        shareDeleteBlocked: true,
-        summaryZh: `${lock.label} 当前处于无共享删除锁状态（Win32 错误码 ${lock.shareError}），切号时原子覆盖可能失败`,
-        summaryEn: `${lock.label} is locked without FILE_SHARE_DELETE (Win32 code ${lock.shareError}), which blocks atomic switch writes`
-      });
-    }
-  }
+  // 按冲突类别聚合多实例（例如多个 agy.exe CLI 终端、多个外部 language_server 或多进程提权实例合并为单条精炼提示）
+  const groupedConflicts = new Map();
+  const suspectConflictPids = new Set();
 
-  // 2. 分析会触发 relaunch-worker 中止切号或覆写凭据的外部进程（VS Code 插件 LS、agy CLI、管理员提权进程、第三方切号器）
+  const upsertConflictGroup = (groupKey, seed, { pid = 0, processName = '', file = '', shareDeleteBlocked = false } = {}) => {
+    let entry = groupedConflicts.get(groupKey);
+    if (!entry) {
+      entry = {
+        ...seed,
+        pids: [],
+        processNames: [],
+        files: [],
+        shareDeleteBlocked: false
+      };
+      groupedConflicts.set(groupKey, entry);
+    }
+    if (Number.isInteger(pid) && pid > 0 && !entry.pids.includes(pid)) {
+      entry.pids.push(pid);
+    }
+    if (processName && !entry.processNames.some(n => n.toLowerCase() === processName.toLowerCase())) {
+      entry.processNames.push(processName);
+    }
+    if (file && !entry.files.includes(file)) {
+      entry.files.push(file);
+    }
+    if (shareDeleteBlocked) {
+      entry.shareDeleteBlocked = true;
+    }
+    return entry;
+  };
+
+  // 1. 先扫描会触发 relaunch-worker 中止切号或覆写凭据的外部进程（agy CLI、VS Code 插件 LS、管理员提权进程、第三方切号器）
   for (const p of suspectProcs) {
     const pid = Number(p.pid) || 0;
     if (!pid || ownPids.has(pid)) continue;
@@ -475,22 +480,22 @@ export function analyzeSwitchTelemetry({
     if (/diagnose-|switch-guard/i.test(cmd)) continue;
 
     if (p.cannotTerminate) {
-      pushConflict({
-        kind: 'elevated-process',
-        severity: 'high',
-        category: 'elevated',
-        categoryZh: '管理员提权进程冲突',
-        categoryEn: 'Elevated Process Conflict',
-        processName: p.name,
-        pid,
-        file: '',
-        summaryZh: `${p.name} (PID ${pid}) 正以管理员权限运行，普通权限切号器无法关闭该进程，会导致切号失败`,
-        summaryEn: `${p.name} (PID ${pid}) is running as Administrator and cannot be closed by the non-elevated switch worker`
-      });
+      suspectConflictPids.add(pid);
+      upsertConflictGroup(
+        `elevated-process|${lower || 'unknown'}`,
+        {
+          kind: 'elevated-process',
+          severity: 'high',
+          category: 'elevated',
+          categoryZh: '管理员提权进程冲突',
+          categoryEn: 'Elevated Process Conflict'
+        },
+        { pid, processName: p.name || `PID ${pid}` }
+      );
       continue;
     }
 
-    // 纯编辑器本体若既未拉起 language_server，也未占用 Antigravity JSON 文件，则不误报！
+    // 纯编辑器本体若既未拉起 language_server，也未占用 Antigravity JSON 文件，则不误报
     if (/^(?:code|code - insiders|cursor|windsurf)\.exe$/i.test(lower)) {
       if (!/antigravity-cockpit|antigravity-manager|antigravity-switcher|app_storage\.json|credential-user-scope/i.test(cmd)) {
         continue;
@@ -505,27 +510,152 @@ export function analyzeSwitchTelemetry({
       const cls = classifyExternalProcess(p, byPid);
       const isLs = /^language_server[\w.-]*\.exe$/i.test(lower);
       const isAgyCli = lower === 'agy.exe' || /@google\/agy|antigravity-cli/i.test(cmd);
-      pushConflict({
-        kind: isAgyCli ? 'cli-writer' : (isLs ? 'external-ls' : 'external-tool'),
-        severity: 'high',
-        category: cls.category,
-        categoryZh: cls.categoryZh,
-        categoryEn: cls.categoryEn,
-        processName: cls.displayName,
-        pid,
-        file: isAgyCli || isLs ? 'gemini:antigravity / app_storage.json' : '',
-        summaryZh: isAgyCli
-          ? `检测到 ${cls.categoryZh} (${cls.displayName}, PID ${pid}) 正在运行：切号器检测到 agy CLI 存活时会自动中止写入以防串号，请先退出该 CLI`
-          : isLs
-            ? `检测到非当前客户端所属的 language_server (${cls.displayName}, PID ${pid})：若由 VS Code 插件拉起，切号时会被即时重启并阻断凭据切换`
-            : `检测到 ${cls.categoryZh} (${cls.displayName}, PID ${pid}) 正在后台运行，可能会占用或改写登录凭据 JSON`,
-        summaryEn: isAgyCli
-          ? `${cls.categoryEn} (${cls.displayName}, PID ${pid}) is running; switch worker aborts credential restore while agy CLI is active`
-          : isLs
-            ? `Foreign language_server (${cls.displayName}, PID ${pid}) is active (often spawned by a VS Code extension) and blocks credential switching`
-            : `${cls.categoryEn} (${cls.displayName}, PID ${pid}) is running and may lock or overwrite auth files`
-      });
+      const kind = isAgyCli ? 'cli-writer' : (isLs ? 'external-ls' : 'external-tool');
+      const groupKey = isAgyCli
+        ? `cli-writer|${cls.categoryEn}`
+        : isLs
+          ? 'external-ls'
+          : `external-tool|${String(cls.displayName || '').toLowerCase()}`;
+      suspectConflictPids.add(pid);
+      upsertConflictGroup(
+        groupKey,
+        {
+          kind,
+          severity: 'high',
+          category: cls.category,
+          categoryZh: cls.categoryZh,
+          categoryEn: cls.categoryEn
+        },
+        {
+          pid,
+          processName: cls.displayName,
+          file: isAgyCli || isLs ? 'gemini:antigravity / app_storage.json' : ''
+        }
+      );
     }
+  }
+
+  // 2. 分析文件句柄与 FILE_SHARE_DELETE 锁定（同类别多进程/多文件合并展示；若无独占锁且该 PID 已在上方进程冲突中列出则避免重复提示）
+  for (const lock of (Array.isArray(rawProbe?.fileLocks) ? rawProbe.fileLocks : [])) {
+    const holders = Array.isArray(lock.holders) ? lock.holders : [];
+    const externalHolders = holders.filter(h => !ownPids.has(Number(h.pid)));
+    const fileLabel = lock.label || basename(lock.path || '');
+    for (const h of externalHolders) {
+      const hPid = Number(h.pid) || 0;
+      if (!lock.shareDeleteBlocked && hPid > 0 && suspectConflictPids.has(hPid)) {
+        continue;
+      }
+      const cls = classifyExternalProcess(h, byPid);
+      upsertConflictGroup(
+        `file-lock|${cls.category}|${String(cls.displayName || '').toLowerCase()}`,
+        {
+          kind: 'file-lock',
+          severity: 'high',
+          category: cls.category,
+          categoryZh: cls.categoryZh,
+          categoryEn: cls.categoryEn
+        },
+        {
+          pid: hPid,
+          processName: cls.displayName,
+          file: fileLabel,
+          shareDeleteBlocked: Boolean(lock.shareDeleteBlocked)
+        }
+      );
+    }
+    if (lock.shareDeleteBlocked && externalHolders.length === 0 && holders.length === 0) {
+      upsertConflictGroup(
+        `file-lock-anon|${lock.shareError}`,
+        {
+          kind: 'file-lock',
+          severity: 'high',
+          category: 'file-lock',
+          categoryZh: '文件独占锁定',
+          categoryEn: 'Exclusive File Lock',
+          shareError: lock.shareError
+        },
+        {
+          pid: 0,
+          file: fileLabel,
+          shareDeleteBlocked: true
+        }
+      );
+    }
+  }
+
+  // 3. 为每个聚合后的冲突组生成精炼合并文案
+  const conflicts = [];
+  const allConflictPids = new Set();
+  for (const entry of groupedConflicts.values()) {
+    for (const id of entry.pids) allConflictPids.add(id);
+    const count = entry.pids.length;
+    const pidZh = formatPidList(entry.pids, true);
+    const pidEn = formatPidList(entry.pids, false);
+    const procLabel = formatNameList(entry.processNames, entry.categoryEn || 'process');
+    const filesZh = entry.files.join('、');
+    const filesEn = entry.files.join(', ');
+
+    let summaryZh = '';
+    let summaryEn = '';
+
+    if (entry.kind === 'cli-writer') {
+      summaryZh = count > 1
+        ? `检测到 ${count} 个 Antigravity CLI 实例正在运行 (${procLabel}, ${pidZh})：切号器为防串号会自动中止写入，请先退出后再切号`
+        : `检测到 Antigravity CLI (${procLabel}, ${pidZh}) 正在运行：切号器为防串号会自动中止写入，请先退出该 CLI 后再切号`;
+      summaryEn = count > 1
+        ? `${count} Antigravity CLI instances are running (${procLabel}, ${pidEn}); switch worker aborts credential restore while agy CLI is active — exit them first`
+        : `Antigravity CLI (${procLabel}, ${pidEn}) is running; switch worker aborts credential restore while agy CLI is active`;
+    } else if (entry.kind === 'external-ls') {
+      summaryZh = count > 1
+        ? `检测到 ${count} 个外部 language_server 实例正在运行 (${procLabel}, ${pidZh})：若由 VS Code 插件拉起，切号时会被即时重启并阻断凭据切换`
+        : `检测到非当前客户端所属的 language_server (${procLabel}, ${pidZh})：若由 VS Code 插件拉起，切号时会被即时重启并阻断凭据切换`;
+      summaryEn = count > 1
+        ? `${count} foreign language_server instances (${procLabel}, ${pidEn}) are active (often spawned by VS Code extensions) and block credential switching`
+        : `Foreign language_server (${procLabel}, ${pidEn}) is active (often spawned by a VS Code extension) and blocks credential switching`;
+    } else if (entry.kind === 'elevated-process') {
+      summaryZh = count > 1
+        ? `检测到 ${count} 个管理员权限的 ${procLabel} 进程 (${pidZh})：普通权限切号器无法关闭，会导致切号失败`
+        : `${procLabel} (${pidZh}) 正以管理员权限运行，普通权限切号器无法关闭该进程，会导致切号失败`;
+      summaryEn = count > 1
+        ? `${count} elevated ${procLabel} processes (${pidEn}) are running as Administrator and cannot be closed by the non-elevated switch worker`
+        : `${procLabel} (${pidEn}) is running as Administrator and cannot be closed by the non-elevated switch worker`;
+    } else if (entry.kind === 'external-tool') {
+      summaryZh = count > 1
+        ? `检测到 ${count} 个 ${entry.categoryZh}实例 (${procLabel}, ${pidZh}) 正在后台运行，可能会占用或改写登录凭据 JSON`
+        : `检测到 ${entry.categoryZh} (${procLabel}, ${pidZh}) 正在后台运行，可能会占用或改写登录凭据 JSON`;
+      summaryEn = count > 1
+        ? `${count} ${entry.categoryEn} instances (${procLabel}, ${pidEn}) are running and may lock or overwrite auth files`
+        : `${entry.categoryEn} (${procLabel}, ${pidEn}) is running and may lock or overwrite auth files`;
+    } else if (entry.kind === 'file-lock') {
+      if (count === 0) {
+        summaryZh = `${filesZh} 当前处于无共享删除锁状态（Win32 错误码 ${entry.shareError}），切号时原子覆盖可能失败`;
+        summaryEn = `${filesEn} locked without FILE_SHARE_DELETE (Win32 code ${entry.shareError}), which blocks atomic switch writes`;
+      } else {
+        summaryZh = count > 1
+          ? `${count} 个 ${entry.categoryZh}进程 (${procLabel}, ${pidZh}) 正在占用 ${filesZh}${entry.shareDeleteBlocked ? '（独占锁定，阻断原子替换）' : ''}`
+          : `${entry.categoryZh} (${procLabel}, ${pidZh}) 正在占用 ${filesZh}${entry.shareDeleteBlocked ? '（独占锁定，阻断原子替换）' : ''}`;
+        summaryEn = count > 1
+          ? `${count} ${entry.categoryEn} processes (${procLabel}, ${pidEn}) are holding ${filesEn}${entry.shareDeleteBlocked ? ' (delete/rename share blocked)' : ''}`
+          : `${entry.categoryEn} (${procLabel}, ${pidEn}) is holding ${filesEn}${entry.shareDeleteBlocked ? ' (delete/rename share blocked)' : ''}`;
+      }
+    }
+
+    conflicts.push({
+      kind: entry.kind,
+      severity: entry.severity,
+      category: entry.category,
+      categoryZh: entry.categoryZh,
+      categoryEn: entry.categoryEn,
+      processName: procLabel,
+      pid: entry.pids[0] || 0,
+      pids: entry.pids,
+      instanceCount: count || 1,
+      file: entry.files[0] || '',
+      files: entry.files,
+      shareDeleteBlocked: entry.shareDeleteBlocked,
+      summaryZh,
+      summaryEn
+    });
   }
 
   // 3. 三方凭据源一致性核查（窗口当前邮箱 vs 系统活跃凭据库 vs app_storage.json）
@@ -584,6 +714,7 @@ export function analyzeSwitchTelemetry({
     ok: true,
     checkedAtMs: Date.now(),
     healthy: conflicts.length === 0 && !authDrift,
+    totalConflictProcesses: allConflictPids.size,
     monitoredFiles: monitoredFiles.map(f => ({ id: f.id, label: f.label, exists: existsSync(f.path) })),
     conflicts,
     authDrift,

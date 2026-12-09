@@ -27,8 +27,8 @@
       "releasesUrl": "https://github.com/csszyft/agy-powertools/releases",
       "category": "extension",
       "summary": {
-        "zh-CN": "纯本地离线 Refresh Token / JSON 数组批量凭据导入与切号占用冲突检测伴生插件：支持 RT 自动识别填入、Win32 文件锁与 VS Code 插件/CLI 冲突实时检测、超长头像缩略及纯本地语音权限识别（Fork 版默认安装）。",
-        "en": "Local offline Refresh Token & JSON array credential import companion mod with Win32 switch file-lock & VS Code extension/CLI conflict detector, avatar compaction, and local voice capability tagging (installed by default in Fork edition)."
+        "zh-CN": "纯本地离线 Refresh Token / JSON 数组批量凭据导入与确认切号占用冲突检测伴生插件：支持 RT 自动识别填入、确认切号时按需检测 Win32 文件锁与 VS Code 插件/CLI 多实例冲突、超长头像缩略及纯本地语音权限识别（Fork 版默认安装）。",
+        "en": "Local offline Refresh Token & JSON array credential import companion mod with on-confirm Win32 switch file-lock & grouped VS Code extension/CLI conflict detector, avatar compaction, and local voice capability tagging (installed by default in Fork edition)."
       },
       "riskNote": {
         "zh-CN": "Fork 仓统一维护的独立伴生插件，所有凭据仅在本地凭据库与插件数据目录处理，不上传任何第三方服务器。",

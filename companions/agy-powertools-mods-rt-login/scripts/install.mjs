@@ -2,7 +2,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, r
 import { spawnSync } from 'node:child_process';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PLUGIN_ID, PLUGIN_VERSION, loadOrInitRtState, resolveModPaths } from '../lib/config.mjs';
+import { PLUGIN_ID, PLUGIN_VERSION, atomicWriteJson, loadOrInitRtState, resolveModPaths } from '../lib/config.mjs';
 
 function hasNonAscii(value) {
   return typeof value === 'string' && /[^\x00-\x7f]/.test(value);
@@ -73,6 +73,14 @@ if (nodeCmd !== 'node') {
 }
 
 const state = loadOrInitRtState(paths);
+if (existsSync(paths.runtimePath)) {
+  try {
+    const cur = JSON.parse(readFileSync(paths.runtimePath, 'utf8'));
+    if (cur && typeof cur === 'object' && cur.instanceId) {
+      atomicWriteJson(paths.runtimePath, { ...cur, reloadRequestedAt: Date.now() });
+    }
+  } catch {}
+}
 console.log(`[完成] 已安装 ${PLUGIN_ID} v${PLUGIN_VERSION}`);
 console.log(`       插件目录：${paths.pluginDir}`);
 console.log(`       状态文件：${paths.statePath}（已记录 RT 账号数：${Object.keys(state.accounts || {}).length}）`);

@@ -13,7 +13,7 @@
    - 琥珀色 `RT 无语音`：本地确认未包含 `aicode` 语音权限；
    - 蓝色 `RT`：已保存待首次切入后自动本地识别；
    - 中性 `OAuth`：标准浏览器授权账号。
-6. **切号 JSON 占用与外部 VS Code 插件 / CLI 冲突实时检测**：打开切号浮窗或账号页时自动通过 Windows Restart Manager (`rstrtmgr.dll`)、`FILE_SHARE_DELETE` 锁探测与进程树分析检测 `app_storage.json`、`credential-user-scope`、`accounts.json` 等文件是否被 VS Code 插件、`agy` CLI、提权进程或第三方切号器占用，并支持工具栏一键手动复检与上次切号失败日志溯源。
+6. **确认切号时按需检测 JSON 占用与多实例 CLI / 插件冲突**：日常打开账号浮窗或额度页保持静默零打扰；当点击「确认切换」或「导入并立即切换」时，实时通过 Windows Restart Manager (`rstrtmgr.dll`)、`FILE_SHARE_DELETE` 锁探测与进程树分析检测 `app_storage.json`、`credential-user-scope`、`accounts.json` 等文件是否被 VS Code 插件、`agy` CLI、提权进程或第三方切号器占用，自动合并多个同类 CLI / 进程实例文案并在重启前安全暂停提示，同时保留工具栏一键手动诊断按钮。
 
 ## 安装与卸载
 
