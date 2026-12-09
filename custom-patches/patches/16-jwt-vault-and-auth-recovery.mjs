@@ -574,14 +574,14 @@ function nativeUi(text) {
         ...(typeof res.activeCredentialEmail === 'string' ? { activeCredentialEmail: res.activeCredentialEmail } : {}),
         ...(res.lastSwitch && typeof res.lastSwitch === 'object' ? { lastSwitch: res.lastSwitch } : {}),
         lastAutoSwitchAtMs: res.lastAutoSwitchAtMs,`],
-    ['ui-switch-override', /    async function switchAccount\(accountId(?:, \{ restorePrevious = false \} = \{\})?\)\{\r?\n      hideProxyBanner\(\);\r?\n      cancelAutoSwitch\(\);\r?\n      if \(switchingInProgress \|\| checkingSwitch\) throw new Error\(uiText\('正在切换账号，请稍候', 'An account switch is in progress'\)\);\r?\n      savePendingComposerDrafts\(\);\r?\n      setSwitching\(true, \{ awaitingReply: true \}\);\r?\n      try \{\r?\n        const res=await request\((?:restorePrevious \? 'accounts\.restorePrevious' : 'accounts\.switch'|'accounts\.switch'),\{accountId,relaunch:true\}\);/,
-      `    ${marker}
+    ['ui-switch-override', /    async function switchAccount\(accountId(?:, \{ restorePrevious = false \} = \{\})?\)\{\r?\n      hideProxyBanner\(\);\r?\n      cancelAutoSwitch\(\);\r?\n      if \(switchingInProgress \|\| checkingSwitch\) throw new Error\(uiText\('正在切换账号，请稍候', 'An account switch is in progress'\)\);\r?\n      savePendingComposerDrafts\((\{ flushDisk: true \})?\);\r?\n      setSwitching\(true, \{ awaitingReply: true \}\);\r?\n      try \{\r?\n        const res=await request\((?:restorePrevious \? 'accounts\.restorePrevious' : 'accounts\.switch'|'accounts\.switch'),\{accountId,relaunch:true\}\);/,
+      (_m, draftArg = '') => `    ${marker}
     async function switchAccount(accountId, { auto = false, forceOverridePending = false, restorePrevious = false } = {}){
       hideProxyBanner();
       cancelAutoSwitch();
       const forceOverride = forceOverridePending === true;
       if (switchingInProgress || (!forceOverride && checkingSwitch)) throw new Error(uiText('正在切换账号，请稍候', 'An account switch is in progress'));
-      savePendingComposerDrafts();
+      savePendingComposerDrafts(${draftArg});
       setSwitching(true, { awaitingReply: true });
       try {
         const res=await request(restorePrevious ? 'accounts.restorePrevious' : 'accounts.switch',{accountId,relaunch:true,...(auto===true?{auto:true}:{}),...(forceOverride?{forceOverridePending:true}:{})});`],

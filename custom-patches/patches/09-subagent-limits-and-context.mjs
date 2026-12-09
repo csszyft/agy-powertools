@@ -57,38 +57,45 @@ function agent(text) {
       && /for\s*\([^\n]*(?:!\w*steps|\w*steps\s*===\s*0|Infinity|(?:max|step)Limit)/i.test(text)) {
     return superseded('Native workers allow zero/unlimited execution budget and steps');
   }
+  const hasNativeUnlimitedSteps = /\bconst DEFAULT_MAX_STEPS = 0;/.test(text) && /\bfunction normalizeMaxSteps\(/.test(text);
   return sequence(text,
     s => edited(s, [
       ['long-timeout-import', /^import \{ spawn \} from 'node:child_process';$/m,
         line => `${marker}\n${line}\nimport { normalizeTimeoutMs, setLongTimeout } from './long-timeout.mjs';`],
-      ['direct-step-default', 'const DEFAULT_MAX_STEPS = 12;\nconst HARD_MAX_STEPS = 32;', 'export const DEFAULT_MAX_STEPS = 0;'],
-      ['worker-timeout-default', 'export const DEFAULT_WORKER_TIMEOUT_MS = 1_800_000;\nexport const MAX_WORKER_TIMEOUT_MS = 3_600_000;',
-        'export const DEFAULT_WORKER_TIMEOUT_MS = 0;\nexport const MAX_WORKER_TIMEOUT_MS = Number.MAX_SAFE_INTEGER;'],
-      ['normalize-worker-timeout', oldTimeoutFn, `${normalizeWorker}
+      ...(hasNativeUnlimitedSteps ? [
+        ['direct-step-default-export', 'const DEFAULT_MAX_STEPS = 0;', 'export const DEFAULT_MAX_STEPS = 0;'],
+        ['worker-timeout-default', /export const DEFAULT_WORKER_TIMEOUT_MS = (?:1_800_000|7_200_000);\nexport const MAX_WORKER_TIMEOUT_MS = (?:3_600_000|14_400_000);/,
+          'export const DEFAULT_WORKER_TIMEOUT_MS = 0;\nexport const MAX_WORKER_TIMEOUT_MS = Number.MAX_SAFE_INTEGER;'],
+        ['normalize-worker-timeout', oldTimeoutFn, normalizeWorker]
+      ] : [
+        ['direct-step-default', 'const DEFAULT_MAX_STEPS = 12;\nconst HARD_MAX_STEPS = 32;', 'export const DEFAULT_MAX_STEPS = 0;'],
+        ['worker-timeout-default', 'export const DEFAULT_WORKER_TIMEOUT_MS = 1_800_000;\nexport const MAX_WORKER_TIMEOUT_MS = 3_600_000;',
+          'export const DEFAULT_WORKER_TIMEOUT_MS = 0;\nexport const MAX_WORKER_TIMEOUT_MS = Number.MAX_SAFE_INTEGER;'],
+        ['normalize-worker-timeout', oldTimeoutFn, `${normalizeWorker}
 
 function normalizeDirectMaxSteps(raw) {
   return normalizeTimeoutMs(raw, DEFAULT_MAX_STEPS);
 }`],
-      ['direct-step-limit', 'const clampedSteps = Math.min(HARD_MAX_STEPS, Math.max(1, Number(maxSteps) || DEFAULT_MAX_STEPS));',
-        'const clampedSteps = normalizeDirectMaxSteps(maxSteps);'],
-      ['tracked-step-limit', /const clampedSteps = (isCodex|backend !== 'api') \? 0 : Math\.min\(HARD_MAX_STEPS, Math\.max\(1, Number\(maxSteps\) \|\| DEFAULT_MAX_STEPS\)\);/,
-        (_m, guard) => `const clampedSteps = ${guard} ? 0 : normalizeDirectMaxSteps(maxSteps);`],
-      ['unbounded-step-loop', 'for (let step = 1; step <= clampedSteps; step++) {', 'for (let step = 1; !clampedSteps || step <= clampedSteps; step++) {'],
-
-      ['direct-step-label', '  const runStep = async step => {', "  const runStep = async step => {\n    const stepLabel = clampedSteps ? `${step}/${clampedSteps}` : String(step);"],
-      ...(s.includes('    onFallback(step) {\n') ? [[
-        'fallback-waiting-label',
-        "    onFallback(step) {\n      persistSession('running', 'thinking');\n      emit({ phase: 'thinking', step, maxSteps: clampedSteps, detail: `Step ${step}/${clampedSteps}: waiting for model` });\n    },",
-        "    onFallback(step) {\n      persistSession('running', 'thinking');\n      emit({ phase: 'thinking', step, maxSteps: clampedSteps, detail: `Step ${clampedSteps ? `${step}/${clampedSteps}` : step}: waiting for model` });\n    },"
-      ]] : []),
-      ['waiting-label',
-        /^    persistSession\('running', 'thinking'\);\n    emit\(\{ phase: 'thinking', step, maxSteps: clampedSteps, detail: `Step \$\{step\}\/\$\{clampedSteps\}: waiting for model` \}\);$/m,
-        "    persistSession('running', 'thinking');\n    emit({ phase: 'thinking', step, maxSteps: clampedSteps, detail: `Step ${stepLabel}: waiting for model` });"],
-      ['retry-label', 'Step ${step}/${clampedSteps}: transient error', 'Step ${stepLabel}: transient error'],
+        ['direct-step-limit', 'const clampedSteps = Math.min(HARD_MAX_STEPS, Math.max(1, Number(maxSteps) || DEFAULT_MAX_STEPS));',
+          'const clampedSteps = normalizeDirectMaxSteps(maxSteps);'],
+        ['tracked-step-limit', /const clampedSteps = (isCodex|backend !== 'api') \? 0 : Math\.min\(HARD_MAX_STEPS, Math\.max\(1, Number\(maxSteps\) \|\| DEFAULT_MAX_STEPS\)\);/,
+          (_m, guard) => `const clampedSteps = ${guard} ? 0 : normalizeDirectMaxSteps(maxSteps);`],
+        ['unbounded-step-loop', 'for (let step = 1; step <= clampedSteps; step++) {', 'for (let step = 1; !clampedSteps || step <= clampedSteps; step++) {'],
+        ['direct-step-label', '  const runStep = async step => {', "  const runStep = async step => {\n    const stepLabel = clampedSteps ? `${step}/${clampedSteps}` : String(step);"],
+        ...(s.includes('    onFallback(step) {\n') ? [[
+          'fallback-waiting-label',
+          "    onFallback(step) {\n      persistSession('running', 'thinking');\n      emit({ phase: 'thinking', step, maxSteps: clampedSteps, detail: `Step ${step}/${clampedSteps}: waiting for model` });\n    },",
+          "    onFallback(step) {\n      persistSession('running', 'thinking');\n      emit({ phase: 'thinking', step, maxSteps: clampedSteps, detail: `Step ${clampedSteps ? `${step}/${clampedSteps}` : step}: waiting for model` });\n    },"
+        ]] : []),
+        ['waiting-label',
+          /^    persistSession\('running', 'thinking'\);\n    emit\(\{ phase: 'thinking', step, maxSteps: clampedSteps, detail: `Step \$\{step\}\/\$\{clampedSteps\}: waiting for model` \}\);$/m,
+          "    persistSession('running', 'thinking');\n    emit({ phase: 'thinking', step, maxSteps: clampedSteps, detail: `Step ${stepLabel}: waiting for model` });"],
+        ['retry-label', 'Step ${step}/${clampedSteps}: transient error', 'Step ${stepLabel}: transient error']
+      ]),
       ['command-timeout', 'Math.min(MAX_EXEC_TIMEOUT_MS, Math.max(1000, Number(timeoutMs) || DEFAULT_EXEC_TIMEOUT_MS))',
         'Math.min(MAX_EXEC_TIMEOUT_MS, normalizeTimeoutMs(timeoutMs, DEFAULT_EXEC_TIMEOUT_MS, 1000))'],
-      ['command-timeout-schema', "timeoutMs: { type: 'integer', description: 'Timeout in ms (default 60000, max 120000)' }",
-        "timeoutMs: { type: 'integer', minimum: 0, description: 'Timeout in ms (default 60000, max 120000 for positive values; 0 disables the command timeout)' }"],
+      ['command-timeout-schema', /timeoutMs: \{ type: 'integer', description: (?:'Timeout in ms \(default 60000, max 120000\)'|`Timeout in ms \(default \$\{DEFAULT_EXEC_TIMEOUT_MS\}, max \$\{MAX_EXEC_TIMEOUT_MS\}\)`)\s*\}/,
+        "timeoutMs: { type: 'integer', minimum: 0, description: `Timeout in ms (default ${DEFAULT_EXEC_TIMEOUT_MS}, max ${MAX_EXEC_TIMEOUT_MS} for positive values; 0 disables the command timeout)` }"],
       ['summary-interruption', "        getRemainingMs();\n        throw makeCodedError('CONTEXT_COMPACTION_FAILED', err?.message", "        getRemainingMs();\n        if (isAbortError(err) || isTimeoutError(err)) throw err;\n        throw makeCodedError('CONTEXT_COMPACTION_FAILED', err?.message"],
       ['tracked-timeout', "    if (typeof pollTimer.unref === 'function') pollTimer.unref();", line => `${line}
     const workerDeadline = setLongTimeout(() => {
@@ -115,7 +122,7 @@ function mcp(text) {
   const schema = workerRunSchema(text);
   const declaresContext = /^\s*contextWindow:\s*\{/m.test(schema);
   const passesContext = /^\s*contextWindow:\s*args\.contextWindow,/m.test(text);
-  const oldLimits = /default 12, max 32|30-minute default|30 min, clamped|Math\.min\(MAX_WORKER_TIMEOUT_MS/.test(text);
+  const oldLimits = /default 12, max 32|30-minute default|30 min, clamped|2 hours, clamped|Math\.min\(MAX_WORKER_TIMEOUT_MS/.test(text);
   if (declaresContext && passesContext && !oldLimits
       && /(?:timeoutMs|total (?:execution|worker))[^\n]*(?:unlimited|no (?:total )?limit|no deadline)|DEFAULT_WORKER_TIMEOUT_MS/.test(schema)) {
     return superseded('MCP already accepts unlimited budgets and forwards contextWindow');
@@ -135,10 +142,13 @@ function mcp(text) {
         line => `${marker}\n${line}\nimport { normalizeTimeoutMs } from '../lib/long-timeout.mjs';`],
       ['mcp-max-worker-import', /^  MAX_WORKER_TIMEOUT_MS,\n/m, ''],
       ['mcp-normalize-worker-timeout', oldTimeoutFn, normalizeWorker],
-      ['mcp-run-step-limit', 'Maximum multi-turn tool steps for Direct-API targets (default 12, max 32).',
-        'Optional multi-turn tool step limit for Direct-API targets (default 0, unlimited).'],
-      ['mcp-run-timeout', 'Optional total background worker execution timeout in milliseconds (default 1800000 = 30 min, clamped up to 3600000 = 60 min). Decoupled from per-call waitMs.',
-        'Optional total background worker execution timeout in milliseconds (default 0, no deadline). Decoupled from per-call waitMs.'],
+      ...(s.includes('Maximum multi-turn tool steps for Direct-API targets (default 12, max 32).') ? [[
+        'mcp-run-step-limit',
+        'Maximum multi-turn tool steps for Direct-API targets (default 12, max 32).',
+        'Optional multi-turn tool step limit for Direct-API targets (default 0, unlimited).'
+      ]] : []),
+      ['mcp-run-timeout', /(?:'Optional total background worker execution timeout in milliseconds \(default 1800000 = 30 min, clamped up to 3600000 = 60 min\)\. Decoupled from per-call waitMs\.'|`Optional total background worker execution timeout in milliseconds \(default \$\{DEFAULT_WORKER_TIMEOUT_MS\} = 2 hours, clamped up to \$\{MAX_WORKER_TIMEOUT_MS\} = 4 hours\)\. Decoupled from per-call waitMs\.`)/,
+        "'Optional total background worker execution timeout in milliseconds (default 0, no deadline). Decoupled from per-call waitMs.'"],
       ['mcp-tool-doc', /Background workers have a 30-minute default execution timeout \(max 60 min\)\.|Workers run in the background with a 30-minute default execution ceiling \(up to 60 min, plus a 5-minute inactivity watchdog for stalled processes\) while/,
         hit => hit.startsWith('Workers')
           ? 'Workers run in the background without a default total deadline, with a separate 5-minute inactivity watchdog for stalled Codex processes, while'

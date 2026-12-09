@@ -108,7 +108,16 @@ function readDevToolsEndpoint(portFile) {
 }
 
 export function startGreetingInjector({ paths = resolveModPaths(), portFile = resolveDevToolsPortFile() } = {}) {
+  const startedAt = Date.now();
+  const instanceId = `${process.pid}-${startedAt}`;
+  const isHostManaged = Boolean(
+    process.execArgv?.some(a => String(a).includes('sidecar_sdk')) ||
+    process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN ||
+    process.env.ANTIGRAVITY_SIDECAR_WEB_PORT
+  );
+
   let stopped = false;
+  let passiveStandby = false;
   let revision = 1;
   let currentConfig = loadOrInitModConfig(paths.dataDir);
   let configStamp = statStamp(paths.configPath);
@@ -120,12 +129,53 @@ export function startGreetingInjector({ paths = resolveModPaths(), portFile = re
   let browserConnecting = false;
   let activePort = 0;
 
+  function readRuntimeMeta() {
+    try {
+      if (!existsSync(paths.runtimePath)) return null;
+      return JSON.parse(readFileSync(paths.runtimePath, 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+
+  function isPidAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 1) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return err?.code === 'EPERM';
+    }
+  }
+
+  function evaluateLeadership() {
+    const cur = readRuntimeMeta();
+    if (!cur || typeof cur !== 'object') return 'leader';
+    if (Number(cur.reloadRequestedAt || 0) > startedAt && cur.instanceId === instanceId) {
+      return 'graceful-exit';
+    }
+    const otherPid = Number(cur.pid);
+    const otherInstance = String(cur.instanceId || '');
+    const otherFresh = Date.now() - Number(cur.updatedAt || 0) < 15000 && isPidAlive(otherPid);
+    if (otherInstance && otherInstance !== instanceId && otherFresh) {
+      if (!isHostManaged && cur.hostManaged) return 'graceful-exit';
+      if (isHostManaged && cur.hostManaged && otherPid !== process.pid && Number(cur.startedAt || 0) <= startedAt) {
+        return 'standby';
+      }
+    }
+    return 'leader';
+  }
+
   function writeHeartbeat() {
+    if (stopped || passiveStandby) return;
     try {
       atomicWriteJson(paths.runtimePath, {
         plugin: PLUGIN_ID,
         version: PLUGIN_VERSION,
         pid: process.pid,
+        instanceId,
+        startedAt,
+        hostManaged: isHostManaged,
         activePort,
         browserWsConnected: Boolean(browserClient && browserClient.socket.readyState === WebSocket.OPEN),
         connectedTargets: clients.size,
@@ -349,21 +399,45 @@ export function startGreetingInjector({ paths = resolveModPaths(), portFile = re
   let watchDebounce = null;
   try {
     dataWatcher = watch(paths.dataDir, (_ev, filename) => {
-      if (filename && /runtime/i.test(String(filename))) return;
+      if (filename && /runtime/i.test(String(filename))) {
+        const cur = readRuntimeMeta();
+        if (cur && Number(cur.reloadRequestedAt || 0) > startedAt && cur.instanceId === instanceId) {
+          void shutdown().finally(() => process.exit(0));
+        }
+        return;
+      }
       if (watchDebounce) clearTimeout(watchDebounce);
       watchDebounce = setTimeout(checkConfigHotReload, 120);
     });
     dataWatcher.unref?.();
   } catch {}
 
-  const discoveryTimer = setInterval(() => {
+  const pollCycle = () => {
+    if (stopped) return;
+    const role = evaluateLeadership();
+    if (role === 'graceful-exit') {
+      void shutdown().finally(() => process.exit(0));
+      return;
+    }
+    if (role === 'standby') {
+      if (!passiveStandby) {
+        passiveStandby = true;
+        for (const c of clients.values()) { try { c.socket.close(); } catch {} }
+        clients.clear();
+        try { browserClient?.socket?.close?.(); } catch {}
+        browserClient = null;
+      }
+      return;
+    }
+    passiveStandby = false;
     checkConfigHotReload();
-    void ensureBrowserDiscovery();
-  }, 5000);
+    void ensureBrowserDiscovery().finally(() => writeHeartbeat());
+  };
+
+  const discoveryTimer = setInterval(pollCycle, 5000);
   discoveryTimer.unref?.();
 
-  writeHeartbeat();
-  void ensureBrowserDiscovery();
+  pollCycle();
 
   async function shutdown() {
     if (stopped) return;

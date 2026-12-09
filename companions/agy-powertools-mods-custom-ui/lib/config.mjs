@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 export const PLUGIN_ID = 'agy-powertools-mods-custom-ui';
-export const PLUGIN_VERSION = '1.2.1';
+export const PLUGIN_VERSION = '1.2.2';
 export const EXTRA_JS_MAX_BYTES = 256 * 1024;
 
 export const DEFAULT_MOD_CONFIG = Object.freeze({

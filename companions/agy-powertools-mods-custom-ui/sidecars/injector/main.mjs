@@ -107,7 +107,16 @@ function readDevToolsEndpoint(portFile) {
 }
 
 export function startCustomUiInjector({ paths = resolveModPaths(), portFile = resolveDevToolsPortFile() } = {}) {
+  const startedAt = Date.now();
+  const instanceId = `${process.pid}-${startedAt}`;
+  const isHostManaged = Boolean(
+    process.execArgv?.some(a => String(a).includes('sidecar_sdk')) ||
+    process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN ||
+    process.env.ANTIGRAVITY_SIDECAR_WEB_PORT
+  );
+
   let stopped = false;
+  let passiveStandby = false;
   let revision = 1;
   let currentConfig = loadOrInitModConfig(paths.dataDir);
   let currentExtraJs = loadBoundedTextFile(paths.extraJsPath);
@@ -121,12 +130,53 @@ export function startCustomUiInjector({ paths = resolveModPaths(), portFile = re
   let browserConnecting = false;
   let activePort = 0;
 
+  function readRuntimeMeta() {
+    try {
+      if (!existsSync(paths.runtimePath)) return null;
+      return JSON.parse(readFileSync(paths.runtimePath, 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+
+  function isPidAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 1) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (err) {
+      return err?.code === 'EPERM';
+    }
+  }
+
+  function evaluateLeadership() {
+    const cur = readRuntimeMeta();
+    if (!cur || typeof cur !== 'object') return 'leader';
+    if (Number(cur.reloadRequestedAt || 0) > startedAt && cur.instanceId === instanceId) {
+      return 'graceful-exit';
+    }
+    const otherPid = Number(cur.pid);
+    const otherInstance = String(cur.instanceId || '');
+    const otherFresh = Date.now() - Number(cur.updatedAt || 0) < 15000 && isPidAlive(otherPid);
+    if (otherInstance && otherInstance !== instanceId && otherFresh) {
+      if (!isHostManaged && cur.hostManaged) return 'graceful-exit';
+      if (isHostManaged && cur.hostManaged && otherPid !== process.pid && Number(cur.startedAt || 0) <= startedAt) {
+        return 'standby';
+      }
+    }
+    return 'leader';
+  }
+
   function writeHeartbeat() {
+    if (stopped || passiveStandby) return;
     try {
       atomicWriteJson(paths.runtimePath, {
         plugin: PLUGIN_ID,
         version: PLUGIN_VERSION,
         pid: process.pid,
+        instanceId,
+        startedAt,
+        hostManaged: isHostManaged,
         activePort,
         browserWsConnected: Boolean(browserClient && browserClient.socket.readyState === WebSocket.OPEN),
         connectedTargets: clients.size,
@@ -313,8 +363,25 @@ export function startCustomUiInjector({ paths = resolveModPaths(), portFile = re
 
   async function healthCheckMountedClients() {
     if (stopped) return;
+    const role = evaluateLeadership();
+    if (role === 'graceful-exit') {
+      void stop().finally(() => process.exit(0));
+      return;
+    }
+    if (role === 'standby') {
+      if (!passiveStandby) {
+        passiveStandby = true;
+        for (const c of clients.values()) { try { c.socket.close(); } catch {} }
+        clients.clear();
+        try { browserClient?.socket?.close?.(); } catch {}
+        browserClient = null;
+      }
+      return;
+    }
+    passiveStandby = false;
     checkConfigHotReload();
     await ensureBrowserDiscovery();
+    writeHeartbeat();
     if (!currentConfig.enabled || clients.size === 0) return;
     for (const client of clients.values()) {
       if (client.syncing) continue;
@@ -338,7 +405,13 @@ export function startCustomUiInjector({ paths = resolveModPaths(), portFile = re
   let watchDebounce = null;
   try {
     fsWatcher = watch(paths.dataDir, (_ev, filename) => {
-      if (filename && /runtime/i.test(String(filename))) return;
+      if (filename && /runtime/i.test(String(filename))) {
+        const cur = readRuntimeMeta();
+        if (cur && Number(cur.reloadRequestedAt || 0) > startedAt && cur.instanceId === instanceId) {
+          void stop().finally(() => process.exit(0));
+        }
+        return;
+      }
       if (watchDebounce) clearTimeout(watchDebounce);
       watchDebounce = setTimeout(() => {
         watchDebounce = null;
@@ -348,14 +421,13 @@ export function startCustomUiInjector({ paths = resolveModPaths(), portFile = re
     fsWatcher.unref?.();
   } catch {}
 
-  writeHeartbeat();
-  void ensureBrowserDiscovery();
+  void healthCheckMountedClients();
   const maintenanceTimer = setInterval(() => {
     void healthCheckMountedClients();
   }, 5000);
   maintenanceTimer.unref?.();
 
-  return async function stop() {
+  async function stop() {
     if (stopped) return;
     stopped = true;
     clearInterval(maintenanceTimer);
@@ -376,7 +448,9 @@ export function startCustomUiInjector({ paths = resolveModPaths(), portFile = re
       try { client.socket.close(); } catch {}
     }
     clients.clear();
-  };
+  }
+
+  return stop;
 }
 
 const isDirectRun = (() => {

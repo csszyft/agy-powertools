@@ -622,19 +622,20 @@ export function readDatabase(appDataDir, conversationId, {
   recheck = false,
   walStamp: observedWalStamp,`],
     ['database-recheck-fast-shm-hit',
-      `  const cached = cache.get(path);
-  if (!force && stamp !== null && cached?.stamp === stamp) {
-    cache.delete(path);
-    cache.set(path, cached);
-    return cached.value;
-  }`,
-      `  const cached = cache.get(path);
-  if (!force && !recheck && stamp !== null && cached?.stamp === stamp) {
+      /  const cached = cache\.get\(path\);\r?\n  if \(!force && stamp !== null && cached\?\.stamp === stamp(&&\r?\n      toolCallOwnerStepIndices\.every\(index => cached\.value\.plannerToolCallIds\.has\(index\)\)| &&\r?\n      toolCallOwnerStepIndices\.every\(index => cached\.value\.plannerToolCallIds\.has\(index\)\))?\) \{\r?\n    cache\.delete\(path\);\r?\n    cache\.set\(path, cached\);\r?\n    return cached\.value;\r?\n  \}/,
+      (_m, ownerCheck) => {
+        const hasOwnerGuard = Boolean(ownerCheck);
+        const ownerLine = hasOwnerGuard
+          ? '  const hasToolOwners = cached ? toolCallOwnerStepIndices.every(index => cached.value.plannerToolCallIds.has(index)) : false;\n'
+          : '';
+        const guardExpr = hasOwnerGuard ? ' && hasToolOwners' : '';
+        return `  const cached = cache.get(path);
+${ownerLine}  if (!force && !recheck && stamp !== null && cached?.stamp === stamp${guardExpr}) {
     cache.delete(path);
     cache.set(path, cached);
     return cached.value;
   }
-  if (!force && recheck && !noSidecarWrites && cached && mainStamp && cached.mainStamp === mainStamp) {
+  if (!force && recheck && !noSidecarWrites && cached && mainStamp && cached.mainStamp === mainStamp${guardExpr}) {
     if (!walStamp) {
       if (cached.stamp === stamp) {
         cache.delete(path);
@@ -650,21 +651,12 @@ export function readDatabase(appDataDir, conversationId, {
         return cached.value;
       }
     }
-  }`],
+  }`;
+      }],
     ['database-store-wal-token',
-      `      const value = parseOpenDatabase(db);
-      if (verifyConsistent && !verifyConsistent()) {
-        continue;
-      }
-      Object.defineProperty(value, 'snapshotStamp', { value: snapshotStamp });
-      if (snapshotStamp !== null) {
-        cache.delete(path);
-        if (cache.size >= DATABASE_CACHE_LIMIT) cache.delete(cache.keys().next().value);
-        cache.set(path, { stamp: snapshotStamp, value });
-      }
-      return value;`,
-      `      const walTokenBefore = !noSidecarWrites && attemptWalStamp ? readSqliteWalCommitToken(path) : null;
-      const value = parseOpenDatabase(db);
+      /      const value = parseOpenDatabase\(db(, toolCallOwnerStepIndices)?\);\r?\n      if \(verifyConsistent && !verifyConsistent\(\)\) \{\r?\n        continue;\r?\n      \}\r?\n      Object\.defineProperty\(value, 'snapshotStamp', \{ value: snapshotStamp \}\);\r?\n      if \(snapshotStamp !== null\) \{\r?\n        cache\.delete\(path\);\r?\n        if \(cache\.size >= DATABASE_CACHE_LIMIT\) cache\.delete\(cache\.keys\(\)\.next\(\)\.value\);\r?\n        cache\.set\(path, \{ stamp: snapshotStamp, value \}\);\r?\n      \}\r?\n      return value;/,
+      (_m, parseArg = '') => `      const walTokenBefore = !noSidecarWrites && attemptWalStamp ? readSqliteWalCommitToken(path) : null;
+      const value = parseOpenDatabase(db${parseArg});
       if (verifyConsistent && !verifyConsistent()) {
         continue;
       }

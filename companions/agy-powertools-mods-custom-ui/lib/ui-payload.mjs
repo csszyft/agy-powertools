@@ -1,6 +1,6 @@
 import { PLUGIN_VERSION, sanitizeModConfig } from './config.mjs';
 
-function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision, pluginVersion = '1.2.1') {
+function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision, pluginVersion = '1.2.2') {
   if (typeof window !== 'object' || window !== window.top) return;
   if (expectedOrigin && location.origin !== expectedOrigin) return;
 
@@ -843,7 +843,13 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision, pluginVersi
 
     receiveBridge.ensureAttached();
     updateComposerCache();
-    const timer = setInterval(updateComposerCache, 1000);
+    const timer = setInterval(() => {
+      if (typeof document === 'object' && document.hidden) return;
+      updateComposerCache();
+    }, 1000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) updateComposerCache();
+    }, { signal });
     onCleanup(() => {
       clearInterval(timer);
       receiveBridge.unregister();
@@ -1071,7 +1077,33 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision, pluginVersi
       }
     }
 
+    function readEffectivePopoverPrefs() {
+      const base = getPtSettings();
+      const fallbackHide = Boolean(base.hideClaudeQuota);
+      const fallbackWin = base.accountQuotaWindow === 'weekly' ? 'weekly' : '5h';
+      if (!globalThis.__ptmodPopoverSplitActive) {
+        return { hideClaudeQuota: fallbackHide, accountQuotaWindow: fallbackWin };
+      }
+      try {
+        const raw = globalThis.localStorage?.getItem?.('__ptmod_popover_quota_prefs_v1');
+        if (!raw) return { hideClaudeQuota: fallbackHide, accountQuotaWindow: fallbackWin };
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') {
+          return { hideClaudeQuota: fallbackHide, accountQuotaWindow: fallbackWin };
+        }
+        return {
+          hideClaudeQuota: typeof parsed.hideClaudeQuota === 'boolean' ? parsed.hideClaudeQuota : fallbackHide,
+          accountQuotaWindow: parsed.accountQuotaWindow === 'weekly' || parsed.accountQuotaWindow === '5h'
+            ? parsed.accountQuotaWindow
+            : fallbackWin
+        };
+      } catch {
+        return { hideClaudeQuota: fallbackHide, accountQuotaWindow: fallbackWin };
+      }
+    }
+
     function updateAccountPopover() {
+      if (typeof document === 'object' && document.hidden) return;
       const popover = document.querySelector('[data-testid="agy-account-popover"]');
       if (!popover || !isActive()) return;
 
@@ -1079,6 +1111,8 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision, pluginVersi
       const H = globalThis.__agyAccounts;
       if (!pt || !H || typeof H.summarizeAccountQuota !== 'function') return;
 
+      const popPrefs = readEffectivePopoverPrefs();
+      const popShowsNative5h = popPrefs.accountQuotaWindow !== 'weekly' || popPrefs.hideClaudeQuota;
       const store = pt.accounts;
       const liveAccount = pt.account;
       const accounts = Array.isArray(store?.accounts) ? store.accounts : [];
@@ -1094,7 +1128,7 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision, pluginVersi
         const nativeNode = [...row.querySelectorAll(`[data-testid="agy-account-5h-reset-${acctId}"]`)]
           .find(el => el.getAttribute('data-ptmod-custom-ui') !== 'acct-5h');
         if (nativeNode) continue;
-        if (getPtSettings().accountQuotaWindow !== 'weekly' && row.querySelector('[data-testid="agy-acct-mini-reset"]')) {
+        if (popShowsNative5h && row.querySelector('[data-testid="agy-acct-mini-reset"]')) {
           const staleCustom = row.querySelector('[data-ptmod-custom-ui="acct-5h"]');
           if (staleCustom) staleCustom.remove();
           continue;
@@ -1245,6 +1279,7 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision, pluginVersi
       observer.observe(document.body, { childList: true, subtree: true });
     }
     const timer = setInterval(updateAccountPopover, 15000);
+    window.addEventListener('__ptmod_popover_prefs_changed', updateAccountPopover, { signal });
     updateAccountPopover();
 
     onCleanup(() => {
@@ -1371,9 +1406,10 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision, pluginVersi
           'Telemetry is still enabled for this account. Click to open native Settings -> Account.'
         );
         banner.addEventListener('click', () => openNativeAccountSettings());
-        const list = popover.querySelector('.pt-acct-pop-list') || popover.firstElementChild;
-        if (list && list.parentElement === popover) popover.insertBefore(banner, list);
-        else popover.appendChild(banner);
+        const innerWrap = popover.querySelector('.pt-acct-popover') || popover;
+        const list = innerWrap.querySelector('.pt-acct-pop-list') || innerWrap.firstElementChild;
+        if (list && list.parentElement === innerWrap) innerWrap.insertBefore(banner, list);
+        else innerWrap.appendChild(banner);
       }
 
       // 3) 账号与额度页横幅
@@ -1438,7 +1474,11 @@ function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision, pluginVersi
       });
     });
     if (document.body) obs.observe(document.body, { childList: true, subtree: true });
-    const timer = setInterval(() => { trySub(); syncTelemetryUi(); }, 15000);
+    const timer = setInterval(() => {
+      if (typeof document === 'object' && document.hidden) return;
+      trySub();
+      syncTelemetryUi();
+    }, 15000);
 
     onCleanup(() => {
       obs.disconnect();

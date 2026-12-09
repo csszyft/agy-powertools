@@ -1,7 +1,7 @@
 {
   "name": "agy-powertools-mods-custom-ui",
   "displayName": "Custom UI Mod for Powertools",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "author": "community",
   "description": "个人专属界面增强伴生插件：提供左下角账号弹窗配额筛选独立配置、模型按钮思考深度快捷菜单、缓存 TTL 倒计时环、新会话中文标题引导、账号 5H 倒计时与本地遥测未关提醒。",
   "logo": "assets/logo.svg"

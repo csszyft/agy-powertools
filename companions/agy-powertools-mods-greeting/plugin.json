@@ -1,7 +1,7 @@
 {
   "name": "agy-powertools-mods-greeting",
   "displayName": "Custom Greeting for Powertools",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "在外观设置中自由自定义 Antigravity 首页问候语称谓，默认留空保持原生账户名称不替换，支持首屏零闪烁生效与随时恢复默认。",
   "author": {
     "name": "Community Mod"
