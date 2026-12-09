@@ -515,3 +515,78 @@ test('weeklyPaceSummary computes local 7-day linear pace across untouched, early
   assert.doesNotThrow(() => new vm.Script(bundle));
   assert.match(bundle, /globalThis\.__agyQuota=\{weeklyPaceSummary\}/);
 });
+
+test('quota tracker invalidates stale checkpoints on externalAcpQuotaKey change and clamps new cycles after 100% resets', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-ext-reset-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tracker = createQuotaTracker(dir);
+  const tFull = BASE;
+  const fiveHours = 5 * 3_600_000;
+
+  // Values slightly below 1 (0.99995) must not be treated as a full 100% reset marker.
+  tracker.observe(
+    [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.99995, resetTimeMs: tFull + fiveHours }] }],
+    [],
+    RATES,
+    tFull - 60_000,
+    EMAIL
+  );
+  let samples = JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
+  assert.equal(samples.some(s => s.fullMarker), false);
+
+  // Record 100% untouched at tFull, then an out-of-order earlier 100% reading that must not roll lastFullAt backward.
+  tracker.observe(
+    [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 1, resetTimeMs: null }] }],
+    [],
+    RATES,
+    tFull,
+    EMAIL
+  );
+  tracker.observe(
+    [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 1, resetTimeMs: null }] }],
+    [],
+    RATES,
+    tFull - 5_000,
+    EMAIL
+  );
+  samples = JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
+  const marker = samples.find(s => s.fullMarker);
+  assert.ok(marker);
+  assert.equal(marker.lastFullAt, tFull);
+
+  // Pre-reset requests before tFull must be excluded even when resetTimeMs is null or nominal start precedes tFull.
+  const preAndPostReqs = [
+    { ...request(tFull - 30_000), id: 'pre-reset', source: 'app' },
+    { ...request(tFull + 10_000), id: 'post-1', source: 'orca', unattributedExternal: true, accountEmail: '' },
+    { ...request(tFull + 20_000), id: 'post-2', source: 'orca', unattributedExternal: true, accountEmail: '' },
+    { ...request(tFull + 30_000), id: 'post-3', source: 'orca', unattributedExternal: true, accountEmail: '' }
+  ];
+
+  // 1. Before external ACP attribution is recognized -> zero observed requests -> locked with remote gap (null estimate).
+  const beforeAttr = tracker.observe(
+    [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.8, resetTimeMs: tFull + fiveHours - 1_800_000 }] }],
+    preAndPostReqs,
+    RATES,
+    tFull + 60_000,
+    EMAIL,
+    { includeExternalAcp: true, externalAcpQuotaKey: 'acp-111111111111:' }
+  ).estimates[0];
+  assert.equal(beforeAttr.cycleStartMs, tFull);
+  assert.equal(beforeAttr.observedRequests, 0);
+  assert.equal(beforeAttr.estimateUsd, null);
+
+  // 2. Once external ACP email matches active account, externalAcpQuotaKey changes -> stale gap checkpoint clears and calibration succeeds.
+  const attributedReqs = preAndPostReqs.map(r => (r.source === 'orca' ? { ...r, accountEmail: EMAIL, unattributedExternal: false } : r));
+  const afterAttr = tracker.observe(
+    [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.8, resetTimeMs: tFull + fiveHours - 1_800_000 }] }],
+    attributedReqs,
+    RATES,
+    tFull + 70_000,
+    EMAIL,
+    { includeExternalAcp: true, externalAcpQuotaKey: `acp-111111111111:${EMAIL}` }
+  ).estimates[0];
+  assert.equal(afterAttr.cycleStartMs, tFull);
+  assert.equal(afterAttr.observedRequests, 3);
+  assert.ok(afterAttr.estimateUsd > 0);
+  assert.ok(afterAttr.estimateTokens > 0);
+});

@@ -15,6 +15,7 @@ import {
   loadDiscoveredAcpRegistry,
   parseAcpProcessCommandLine,
   readExternalAcpEmail,
+  readOrcaAntigravityEmail,
   saveDiscoveredAcpRegistry,
   scanRunningAcpProcesses
 } from '../lib/acp-discovery.mjs';
@@ -29,6 +30,60 @@ import {
   preparePeerRequests,
   sanitizePeerRequest
 } from '../lib/usage-sync.mjs';
+
+test('Orca CLI account email only applies to the matching source, with explicit mappings for other sources', t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-orca-primary-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const primary = join(root, '.gemini', 'antigravity');
+  const defaultDir = join(root, 'config', 'orca', 'antigravity-chat', 'antigravity-acp');
+  const otherDir = join(root, 'other', 'orca', 'antigravity-chat', 'antigravity-acp');
+  for (const dir of [primary, defaultDir, otherDir]) mkdirSync(join(dir, 'conversations'), { recursive: true });
+  const calls = [];
+  const options = {
+    home: root,
+    platform: 'linux',
+    env: { XDG_CONFIG_HOME: join(root, 'config') },
+    includeOrcaAcp: true,
+    extraAcpDirs: [otherDir],
+    orcaEmailFn: ({ dataDir }) => { calls.push(dataDir); return 'current@example.com'; }
+  };
+  const sources = discoverExternalAcpSources(primary, options);
+  const defaultSource = sources.find(s => s.dataDir === defaultDir);
+  const otherSource = sources.find(s => s.dataDir === otherDir);
+  assert.equal(defaultSource.accountEmail, 'current@example.com');
+  assert.equal(otherSource.source, 'orca');
+  assert.equal(otherSource.accountEmail, '');
+  assert.deepEqual(calls, [defaultDir]);
+
+  const mapped = discoverExternalAcpSources(primary, { ...options, externalAcpQuotaEmails: { [otherSource.id]: 'mapped@example.com' } });
+  assert.equal(mapped.find(s => s.id === otherSource.id).accountEmail, 'mapped@example.com');
+  assert.deepEqual(calls, [defaultDir, defaultDir]);
+
+  const custom = discoverExternalAcpSources(primary, { ...options, orcaDataDir: otherDir });
+  assert.equal(custom.find(s => s.id === otherSource.id).accountEmail, '');
+  assert.deepEqual(calls, [defaultDir, defaultDir]);
+});
+
+test('failed Orca CLI reads expire the last successful email and only cache the failure cooldown', t => {
+  clearAcpDiscoveryCaches();
+  t.after(clearAcpDiscoveryCaches);
+  t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+  let attempts = 0;
+  let outcome = { status: 0, stdout: JSON.stringify({ antigravity: { currentAccount: { email: 'old@example.com' } } }) };
+  const options = { env: {}, platform: 'linux', spawnFn: () => { attempts++; return outcome; } };
+  assert.equal(readOrcaAntigravityEmail(options), 'old@example.com');
+  outcome = { status: 1, stdout: '' };
+  t.mock.timers.tick(300_001);
+  assert.equal(readOrcaAntigravityEmail(options), '');
+  assert.equal(readOrcaAntigravityEmail(options), '');
+  assert.equal(attempts, 2);
+  t.mock.timers.tick(15_001);
+  assert.equal(readOrcaAntigravityEmail(options), '');
+  assert.equal(attempts, 3);
+  outcome = { status: 0, stdout: JSON.stringify({ antigravity: { currentAccount: { email: 'new@example.com' } } }) };
+  t.mock.timers.tick(15_001);
+  assert.equal(readOrcaAntigravityEmail(options), 'new@example.com');
+});
 
 function varint(n) {
   let v = BigInt(n);

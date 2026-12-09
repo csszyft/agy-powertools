@@ -4,6 +4,51 @@ import{renderAuxPaneHtml}from'../lib/sidecar-ui.mjs';
 import{formatRelativeTime,formatResetCountdown}from'../lib/account-helpers.mjs';
 import{createSettingsStore}from'../lib/settings.mjs';
 import{loadCustomI18n}from'../lib/native-host.mjs';
+
+test('all 38 Prompt Library labels render across the 13 supported languages', () => {
+  const labels = [
+    ['提示词库', '提示詞庫', 'Prompt Library'],
+    ['在输入框 + 菜单中插入常用提示词，并支持选中文本右键保存为 Prompt。', '從輸入框的 + 選單插入常用提示詞，也可以在選取的文字上按滑鼠右鍵，儲存為提示詞。', 'Insert reusable prompts from the composer + menu and save selected text via right-click.'],
+    ['打开提示词库', '開啟提示詞庫', 'Open Prompt Library'],
+    ['插入提示词', '插入提示詞', 'Insert Prompt'],
+    ['保存为 Prompt', '儲存為提示詞', 'Save as Prompt'],
+    ['搜索提示词名称、分组或内容', '搜尋提示詞的名稱、群組或內容', 'Search prompts by name, group, or content'],
+    ['全部', '全部', 'All'], ['新建', '新增', 'New'],
+    ['新建提示词', '新增提示詞', 'New Prompt'], ['编辑提示词', '編輯提示詞', 'Edit Prompt'],
+    ['暂无提示词', '暫無提示詞', 'No prompts yet'], ['未找到匹配的提示词', '找不到符合的提示詞', 'No matching prompts'],
+    ['选中任意文本右键即可保存，或点击上方新建。', '在選取的文字上按滑鼠右鍵即可儲存，或點選上方的「新增」。', 'Right-click any selected text to save, or click New above.'],
+    ['名称', '名稱', 'Name'], ['分组（可选）', '群組（選填）', 'Group (optional)'], ['提示词内容', '提示詞內容', 'Prompt content'],
+    ['输入提示词名称', '輸入提示詞名稱', 'Enter prompt name'],
+    ['例如：代码审查、翻译', '例如：程式碼審查、翻譯', 'e.g. Code Review, Writing'],
+    ['输入可复用的提示词正文', '輸入可重複使用的提示詞內容', 'Enter reusable prompt content'],
+    ['插入到输入框', '插入到輸入框', 'Insert into composer'], ['复制内容', '複製內容', 'Copy content'],
+    ['确认删除', '確認刪除', 'Confirm delete'], ['已插入提示词', '已插入提示詞', 'Prompt inserted'],
+    ['已保存 Prompt', '已儲存提示詞', 'Prompt saved'], ['已更新 Prompt', '已更新提示詞', 'Prompt updated'],
+    ['已删除 Prompt', '已刪除提示詞', 'Prompt deleted'], ['名称不能为空', '名稱不能為空', 'Name is required'],
+    ['内容不能为空', '內容不能為空', 'Content is required'], ['已存在同名 Prompt', '已有同名提示詞', 'A prompt with this name already exists'],
+    ['导入 JSON', '匯入 JSON', 'Import JSON'], ['导出 JSON', '匯出 JSON', 'Export JSON'],
+    ['已导出提示词', '已匯出提示詞', 'Prompts exported'], ['已导入提示词', '已匯入提示詞', 'Prompts imported'],
+    ['导入失败：JSON 格式无效', '匯入失敗：JSON 格式無效', 'Import failed: invalid JSON'],
+    ['切换', '切換', 'Navigate'], ['剪切', '剪下', 'Cut'], ['粘贴', '貼上', 'Paste'], ['全选', '全選', 'Select All']
+  ];
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw, MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.equal(labels.length, 38);
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, tw, en] of labels) {
+      const translated = context.__agyI18n.uiText(zh, en, language);
+      assert.doesNotMatch(translated, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: ${en}`);
+      const expected = ({ 'zh-CN': zh, 'zh-TW': tw, en })[language] ?? pack?.entries[en] ?? pack?.uiEntries[en];
+      assert.ok(expected?.trim(), `${language}: missing translation for ${en}`);
+      assert.equal(translated, expected, `${language}: ${en}`);
+      if (pack && !(language === 'de' && en === 'Name')) assert.notEqual(translated, en, `${language}: ${en}`);
+    }
+  }
+});
+
 test('native settings translations preserve product names and English input terminology',()=>{
  const document={nodeType:9,createTreeWalker:()=>({nextNode:()=>null}),querySelectorAll:()=>[]};
  const context=vm.createContext({document,NodeFilter:{SHOW_TEXT:4},MutationObserver:class{observe(){} disconnect(){}}});
@@ -3228,6 +3273,36 @@ test('all ten non-Chinese and non-English locale packs translate both Codex quot
   }
 });
 
+test('compact monitor setting has a localized label and description in all 13 languages', () => {
+  const source = readFileSync('lib/native-i18n.js', 'utf8');
+  const panels = readFileSync('lib/native-panels.js', 'utf8');
+  const ctx = vm.createContext({
+    document: { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    __agyToZhTw: toZhTw
+  });
+  vm.runInContext(source, ctx);
+  const messages = [
+    ['监控列表单行显示', '監控清單單行顯示', 'Single-line monitor rows'],
+    ['每条会话只占一行，隐藏项目名称和步数。', '每個對話只佔一行，隱藏專案名稱和步數。', 'Show one line per conversation and hide the project name and step count.']
+  ];
+  for (const [zh, tw, en] of messages) {
+    assert.ok(panels.includes(`text('${zh}','${en}')`));
+    const base = { 'zh-CN': zh, 'zh-TW': tw, en };
+    for (const language of SUPPORTED_LANGUAGES) {
+      const pack = getLocalePack(language);
+      ctx.__agyLocalePack = pack;
+      const expected = base[language] ?? pack?.uiEntries[en];
+      assert.ok(expected?.trim(), `${language}: missing ${en}`);
+      const actual = ctx.__agyI18n.uiText(zh, en, language);
+      assert.equal(actual, expected, language);
+      if (pack) assert.notEqual(actual, en, language);
+      assert.doesNotMatch(actual, /[\u00b7\u2022\u2027\u30fb]/u, language);
+    }
+  }
+});
+
 
 test('project and link menus localize across all packs without changing response prose, links, or code', () => {
   const matchesAtom = (el, atom) => {
@@ -3477,16 +3552,47 @@ test('home copy is localized in all supported languages and preserves names, pro
     }
   });
   vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), ctx);
+  const homeTraditional = [
+    [suggestions[0], '每天早上為我彙總會議安排'],
+    [suggestions[1], '幫我補上最近的會議紀要'],
+    [suggestions[2], '把文檔轉成幻燈片'],
+    [suggestions[3], '忽略此建議'],
+    ['Build me a web app', '幫我構建一個 Web 應用'],
+    ['Add a Gemini feature to my app', '為我的應用新增 Gemini 功能'],
+    ['Bring over my setup from other Agentic Developer Tools', '從其他 AI 開發工具導入配置'],
+    ['Check a BigQuery table for anomalies', '檢查 BigQuery 資料表中的異常'],
+    ['Build a dashboard from my sheet', '根據表格構建資料看板'],
+    ['Analyze user trends and retention cohorts', '分析使用者趨勢與留存隊列'],
+    ['Query research databases for recent papers on a topic', '檢索科研資料庫獲取該主題最新論文'],
+    ['Explore the proteins behind our 24-hour body clock.', '探索調控人體 24 小時生物鐘的蛋白質。'],
+    ['Predict the functional impact of a genomic variant', '預測基因組變異的功能影響'],
+    ['Explore the synthesis of aspirin.', '探索阿司匹林的合成路線。'],
+    ['Build a page from my Figma design', '根據 Figma 設計稿構建頁面'],
+    ['Turn a screenshot into a web page', '把截圖轉換成網頁'],
+    ['Write a design brief from my research', '根據調研內容撰寫設計簡報'],
+    ['Set up my environment', '配置我的開發環境'],
+    ['Welcome back. Where should we pick up?', '歡迎回來。要從哪裡繼續？'],
+    ["Good to see you. What's next?", '很高興見到你。接下來做什麼？'],
+    ['Hey there, what should we build today?', '嗨，今天打算構建點什麼？'],
+    ['Good to see you', '很高興見到你'],
+    [greeting, `歡迎回來，${username}。要從哪裡繼續？`],
+    [`Good to see you, ${username}. What's next?`, `很高興見到你，${username}。接下來做什麼？`],
+    [`Hey ${username}, what should we build today?`, `嗨，${username}，今天打算構建點什麼？`],
+    [`Good to see you, ${username}!`, `很高興見到你，${username}`]
+  ];
+  for (const [source, expected] of homeTraditional) {
+    assert.equal(ctx.__agyI18n.t(source, 'zh-TW'), expected, source);
+  }
   assert.equal(SUPPORTED_LANGUAGES.length, 13);
   assert.equal(SUPPORTED_LANGUAGES.map(getLocalePack).filter(Boolean).length, 10);
   for (const language of SUPPORTED_LANGUAGES) {
     const pack = getLocalePack(language);
     ctx.__agyLocalePack = pack;
     ctx.__agyLocalization.apply(language, false, true);
-    const labels = pack ? suggestions.map(key => pack.entries[key]) : language === 'zh-TW' ? simplified.map(toZhTw) : simplified;
+    const labels = pack ? suggestions.map(key => pack.entries[key]) : language === 'zh-TW' ? homeTraditional.slice(0, 4).map(([, label]) => label) : simplified;
     assert.ok(labels.every(label => typeof label === 'string' && label.length > 0), language);
     const template = '欢迎回来，$1。要从哪里继续？';
-    const expected = pack?.homeGreeting ?? (language === 'zh-TW' ? toZhTw(template) : template);
+    const expected = pack?.homeGreeting ?? (language === 'zh-TW' ? '歡迎回來，$1。要從哪裡繼續？' : template);
     assert.equal(heading.nodeValue, language === 'en' ? greeting : expected.replace('$1', () => username), language);
     assert.deepEqual(suggestionNodes.map(node => node.nodeValue), language === 'en' ? originals.slice(1,5) : labels, language);
     assert.equal(dismiss.getAttribute('title'), language === 'en' ? 'DISMISS SUGGESTION' : labels[3], language);

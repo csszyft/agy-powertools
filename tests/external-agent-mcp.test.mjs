@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createExternalAgentService } from '../lib/external-agent.mjs';
+import { createOrUpdateBatch, evaluateBatchWakeup, readBatch, recordOwnerClaim } from '../lib/external-wakeup.mjs';
 import { createExternalAgentMcpServer } from '../scripts/external-agent-mcp.mjs';
 
 test('MCP stdio shutdown cancels an in-flight call and its worker without clobbering another process', { timeout: 10_000 }, async t => {
@@ -134,6 +135,55 @@ test('external_worker_run exposes and forwards Codex idleTimeoutMs for launches 
   await run({});
   assert.deepEqual(calls.map(options => options.idleTimeoutMs), [60_000, 30_000, 90_000, 1000, undefined]);
   assert.deepEqual(calls.map(options => options.sessionId), ['', 'thread_idle_mcp', 'thread_idle_mcp', '', '']);
+});
+
+test('external_worker_run honors explicit Direct API step limits and renders unlimited progress without a total', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-steps-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const target = 'prov_test::gpt-test';
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    externalSubagents: true, externalWorkerTarget: target
+  }));
+  let modelTurns = 0;
+  let toolSteps = 0;
+  const service = createExternalAgentService({
+    dataDir,
+    providerStore: {
+      resolveModel: () => ({
+        ok: true, protocol: 'openai', model: 'gpt-test',
+        provider: { name: 'Fixture' }, baseUrl: 'https://example.invalid/v1'
+      })
+    },
+    completeAgentTurnFn: async () => ++modelTurns <= toolSteps
+      ? { toolCalls: [{ name: 'list_dir', arguments: { path: '.' } }] }
+      : { text: 'Done' }
+  });
+  const messages = [];
+  const mcp = createExternalAgentMcpServer({ service, dataDir, writeMessage: message => messages.push(message) });
+  const schema = mcp.tools.find(tool => tool.name === 'external_worker_run').inputSchema.properties;
+  assert.equal(schema.maxSteps.minimum, 0);
+  assert.match(schema.maxSteps.description, /0 for unlimited steps \(default\)/);
+  assert.match(schema.timeoutMs.description, /default 7200000.*up to 14400000/);
+
+  for (const maxSteps of [3, 36, 0]) {
+    modelTurns = 0;
+    messages.length = 0;
+    toolSteps = maxSteps || 1;
+    const response = await mcp.handleToolCall({
+      name: 'external_worker_run',
+      arguments: { prompt: 'List the workspace', cwd: dataDir, maxSteps },
+      _meta: { progressToken: 'steps' }
+    });
+    const result = JSON.parse(response.content[0].text);
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.steps, maxSteps || 2);
+    assert.equal(modelTurns, result.steps);
+    assert.equal(result.truncatedByMaxSteps, maxSteps > 0);
+
+    const thinking = messages.find(message => message.params?.message?.includes('waiting for model')).params;
+    assert.equal(thinking.total, maxSteps || undefined);
+    assert.equal(thinking.message, `[thinking] Step 1${maxSteps ? `/${maxSteps}` : ''}: waiting for model`);
+  }
 });
 
 test('Issue #307: MCP tools expose and forward Codex images & ephemeral, block resuming ephemeral sessions, and reject images on Direct-API targets', async t => {
@@ -309,6 +359,377 @@ test('Issue #422: MCP server exposes lock guidance and enforces configured targe
   assert.deepEqual(seenCalls.at(-1), { model: 'model-other', reasoningEffort: 'low' });
 });
 
+test('external_stop_worker: schema, sessionId validation, real abort of a hanging worker, and idempotent repeat', { timeout: 30_000 }, async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-stop-'));
+  const cwd = join(dataDir, 'ws');
+  mkdirSync(cwd, { recursive: true });
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    enabled: true,
+    externalSubagents: true,
+    externalWorkerTarget: 'p1::gpt-test',
+    externalPermission: 'workspace-write'
+  }));
+  writeFileSync(join(dataDir, 'ai-providers.json'), JSON.stringify({
+    providers: [{ id: 'p1', name: 'Direct', protocol: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', models: ['gpt-test'] }]
+  }));
+
+  const providerStore = {
+    list: () => [{ id: 'p1', name: 'Direct', protocol: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', models: ['gpt-test'] }],
+    get: id => (id === 'p1' ? { id: 'p1', name: 'Direct', protocol: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', models: ['gpt-test'] } : null),
+    resolveModel: ref => ({
+      ok: true,
+      provider: { id: 'p1', name: 'Direct', protocol: 'openai' },
+      protocol: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-test',
+      model: String(ref || '').split('::')[1]
+    }),
+    resolveModelAsync: async ref => providerStore.resolveModel(ref)
+  };
+
+  let observedSignal = null;
+  let turnStarted = 0;
+  const service = createExternalAgentService({
+    dataDir,
+    providerStore,
+    listCodexModelsFn: async () => ({ available: false, path: '', defaultModel: '', models: [] }),
+    completeAgentTurnFn: async ({ messages, signal }) => {
+      turnStarted += 1;
+      observedSignal = signal;
+      if (String(messages?.[0]?.content || '') !== 'HANG_FOREVER') {
+        return { ok: true, text: 'Quick task done.', thinking: '', toolCalls: [], usage: { inputTokens: 10, outputTokens: 5 } };
+      }
+      return await new Promise((resolveTurn, rejectTurn) => {
+        // Keep a ref'd handle while the simulated network turn is in flight so Node's test
+        // runner does not trigger beforeExit while waiting for the unref'd abort poller.
+        const keepAlive = setTimeout(() => {
+          resolveTurn({ ok: true, text: 'Hanging fallback', thinking: '', toolCalls: [] });
+        }, 20_000);
+        const onAbort = () => {
+          clearTimeout(keepAlive);
+          const err = new Error('Aborted by user');
+          err.name = 'AbortError';
+          err.code = 'ABORT_ERR';
+          rejectTurn(err);
+        };
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+  });
+
+  const env = { ANTIGRAVITY_CONVERSATION_ID: 'conv-stop-owner' };
+  const mcp = createExternalAgentMcpServer({ service, dataDir, env });
+  t.after(async () => { await mcp.shutdown({ abortActive: true, graceMs: 0, settleTimeoutMs: 500 }); });
+
+  const callTool = async (name, args) => {
+    const res = await mcp.handleToolCall({ name, arguments: args });
+    return { isError: res.isError, payload: JSON.parse(res.content[0].text) };
+  };
+
+  // 1. tools/list advertises external_stop_worker with the documented schema
+  const stopTool = mcp.tools.find(item => item.name === 'external_stop_worker');
+  assert.ok(stopTool, 'external_stop_worker must be exported in TOOLS');
+  assert.deepEqual(stopTool.inputSchema.required, ['sessionId']);
+  assert.equal(stopTool.inputSchema.properties.sessionId.type, 'string');
+  assert.equal(stopTool.inputSchema.properties.reason.type, 'string');
+  assert.equal(stopTool.inputSchema.additionalProperties, false);
+  assert.match(stopTool.description, /idempotent/i);
+  assert.match(stopTool.description, /sessionId/);
+
+  // 2. Missing / invalid sessionId is rejected with a coded error
+  const missing = await callTool('external_stop_worker', {});
+  assert.equal(missing.isError, true);
+  assert.equal(missing.payload.ok, false);
+  assert.equal(missing.payload.code, 'invalid-session-id');
+
+  const blank = await callTool('external_stop_worker', { sessionId: '   ' });
+  assert.equal(blank.payload.ok, false);
+  assert.equal(blank.payload.code, 'invalid-session-id');
+
+  const malformed = await callTool('external_stop_worker', { sessionId: 'bad id!!/../x' });
+  assert.equal(malformed.payload.ok, false);
+  assert.equal(malformed.payload.code, 'invalid-session-id');
+
+  // 3. Unknown-but-valid sessionId is a non-fatal no-op (status: not-running)
+  const unknown = await callTool('external_stop_worker', { sessionId: 'ext_not_a_real_session' });
+  assert.equal(unknown.isError, false);
+  assert.equal(unknown.payload.ok, true);
+  assert.equal(unknown.payload.aborted, false);
+  assert.equal(unknown.payload.status, 'not-running');
+
+  // 4. Launch a hanging background worker, then stop it by sessionId
+  const launch = await callTool('external_worker_run', {
+    prompt: 'HANG_FOREVER',
+    cwd,
+    role: 'Hanging Worker',
+    async: true
+  });
+  assert.equal(launch.isError, false);
+  assert.equal(launch.payload.stillRunning, true);
+  const sessionId = launch.payload.sessionId;
+  assert.ok(sessionId);
+  assert.equal(turnStarted, 1);
+  assert.equal(observedSignal?.aborted, false);
+  assert.equal(mcp.backgroundJobs.get(sessionId)?.done, false);
+
+  const other = createExternalAgentMcpServer({
+    service, dataDir, env: { ANTIGRAVITY_CONVERSATION_ID: 'conv-stop-other' }
+  });
+  const attempted = await other.handleToolCall({
+    name: 'external_stop_worker', arguments: { sessionId }, _meta: { conversationId: 'conv-stop-owner' }
+  });
+  assert.equal(JSON.parse(attempted.content[0].text).status, 'not-running');
+  assert.equal(observedSignal.aborted, false);
+
+  const settingsPath = join(dataDir, 'settings.json');
+  const originalSettings = readFileSync(settingsPath, 'utf8');
+  writeFileSync(settingsPath, JSON.stringify({ enabled: true, externalSubagents: false }));
+  const disabled = await callTool('external_stop_worker', { sessionId });
+  assert.equal(disabled.payload.code, 'disabled');
+  assert.equal(observedSignal.aborted, false);
+  writeFileSync(settingsPath, originalSettings);
+
+  const stop = await callTool('external_stop_worker', { sessionId, reason: 'no longer needed' });
+  assert.equal(stop.isError, false, stop.payload.error);
+  assert.equal(stop.payload.ok, true);
+  assert.equal(stop.payload.sessionId, sessionId);
+  assert.equal(stop.payload.aborted, true);
+  assert.equal(stop.payload.status, 'aborted');
+  assert.equal(stop.payload.reason, 'no longer needed');
+  assert.match(stop.payload.message, /aborted/i);
+  assert.equal(observedSignal?.aborted, true, 'abort controller must be signalled');
+  assert.equal(mcp.backgroundJobs.get(sessionId)?.done, true);
+
+  // Worker transitions to aborted both on disk and through the wait tool
+  assert.equal(service.getSessionDetail({ sessionId }).session.status, 'aborted');
+  const waited = await callTool('external_wait_workers', { members: [{ sessionId }], waitMs: 0 });
+  assert.equal(waited.payload.ready, true);
+  assert.equal(waited.payload.results.length, 1);
+  assert.equal(waited.payload.results[0].status, 'aborted');
+  assert.equal(waited.payload.results[0].ok, false);
+
+  // 5. A second stop call is idempotent: ok: true, aborted: false, current status reported
+  const stopAgain = await callTool('external_stop_worker', { sessionId });
+  assert.equal(stopAgain.isError, false);
+  assert.equal(stopAgain.payload.ok, true);
+  assert.equal(stopAgain.payload.sessionId, sessionId);
+  assert.equal(stopAgain.payload.aborted, false);
+  assert.equal(stopAgain.payload.status, 'aborted');
+  assert.equal(stopAgain.payload.reason, undefined);
+
+  // 6. Stopping an already-completed worker is also a clean no-op
+  const quick = await callTool('external_worker_run', { prompt: 'QUICK', cwd, waitMs: 5000 });
+  assert.equal(quick.payload.ok, true);
+  assert.equal(quick.payload.status, 'completed');
+  const stopCompleted = await callTool('external_stop_worker', { sessionId: quick.payload.sessionId });
+  assert.equal(stopCompleted.isError, false);
+  assert.equal(stopCompleted.payload.ok, true);
+  assert.equal(stopCompleted.payload.aborted, false);
+  assert.equal(stopCompleted.payload.status, 'completed');
+
+  const cross = await callTool('external_worker_run', { prompt: 'HANG_FOREVER', cwd, async: true });
+  const crossSessionId = cross.payload.sessionId;
+  const reader = createExternalAgentService({ dataDir });
+  const wrongRun = reader.abortWorker({
+    sessionId: crossSessionId, expectedRunId: 'run_previous',
+    ownerConversationId: 'conv-stop-owner'
+  });
+  assert.equal(wrongRun.signaled, false);
+  assert.equal(observedSignal.aborted, false);
+  const crossMcp = createExternalAgentMcpServer({ service: reader, dataDir, env });
+  const crossStop = await crossMcp.handleToolCall({
+    name: 'external_stop_worker', arguments: { sessionId: crossSessionId }
+  });
+  const crossPayload = JSON.parse(crossStop.content[0].text);
+  assert.equal(crossPayload.aborted, true);
+  assert.equal(crossPayload.status, 'aborted');
+  assert.deepEqual(readdirSync(join(dataDir, 'external-workers', 'abort')), []);
+});
+
+test('external_stop_worker acknowledges only the stopped member so single-worker wakes are suppressed but batch wakes stay armed', { timeout: 20_000 }, async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-stop-wake-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, externalSubagents: true }));
+
+  const soloSid = 'ext_stop_solo';
+  const peerSid = 'ext_stop_peer';
+  const pending = new Map();
+  const live = new Map();
+  const service = {
+    allocateSessionId: () => soloSid,
+    listWorkers: async () => ({ ok: true, enabled: true, activeWorkers: [], recentWorkers: [] }),
+    getWorkerStatus: ({ sessionId } = {}) => (sessionId === peerSid
+      ? { ok: true, found: true, worker: { sessionId, runId: 'run_stop_peer', status: 'running', phase: 'running', role: 'Peer' } }
+      : { ok: true, found: live.has(sessionId), worker: live.get(sessionId) }),
+    getSessionDetail: () => ({ ok: false }),
+    runWorker({ initialSessionId, parentConversationId, onProgress }) {
+      const runId = 'run_stop_solo';
+      live.set(initialSessionId, { sessionId: initialSessionId, runId, parentConversationId, status: 'running' });
+      onProgress({ runId });
+      return new Promise(resolveJob => {
+        pending.set(initialSessionId, () => resolveJob({
+          ok: false,
+          status: 'aborted',
+          sessionId: initialSessionId,
+          code: 'ABORT_ERR',
+          error: 'Aborted by user'
+        }));
+      });
+    },
+    abortWorker({ sessionId, expectedRunId, ownerConversationId }) {
+      const worker = live.get(sessionId);
+      assert.equal(expectedRunId, worker.runId);
+      assert.equal(ownerConversationId, worker.parentConversationId);
+      const release = pending.get(sessionId);
+      if (!release) return { ok: true, sessionId, signaled: false, inProcess: false };
+      pending.delete(sessionId);
+      worker.status = 'aborted';
+      release();
+      return { ok: true, sessionId, signaled: true, inProcess: true };
+    }
+  };
+
+  const mcp = createExternalAgentMcpServer({ service, dataDir, env: {} });
+  recordOwnerClaim({ dataDir, toolName: 'external_worker_run', prompt: 'WORKER_TO_STOP', conversationId: 'conv-stop-owner' });
+  const callTool = async (name, args) => {
+    const res = await mcp.handleToolCall({ name, arguments: args });
+    return { isError: res.isError, payload: JSON.parse(res.content[0].text) };
+  };
+
+  const launch = await callTool('external_worker_run', {
+    prompt: 'WORKER_TO_STOP',
+    cwd: dataDir,
+    role: 'Solo',
+    async: true,
+    notifyOnComplete: false
+  });
+  assert.equal(launch.isError, false, launch.payload.error);
+  assert.equal(launch.payload.stillRunning, true);
+  const runningSid = launch.payload.sessionId;
+  const runId = launch.payload.runId || '';
+  assert.equal(runningSid, soloSid);
+
+  // Single-worker (auto) batch: stopping the only member must suppress the pending wake entirely.
+  const soloBatchId = 'batch_stop_solo';
+  const soloBatch = createOrUpdateBatch({
+    dataDir,
+    batchId: soloBatchId,
+    members: [{ sessionId: runningSid, runId, role: 'Solo' }],
+    until: 'all',
+    ownerConversationId: 'conv-stop-owner',
+    ownerVerified: true,
+    notifyOnComplete: true
+  });
+  assert.equal(soloBatch.state, 'armed');
+
+  // Multi-worker batch: the sibling worker must keep the batch armed after the stop.
+  const multiBatchId = 'batch_stop_multi';
+  const multiBatch = createOrUpdateBatch({
+    dataDir,
+    batchId: multiBatchId,
+    members: [
+      { sessionId: runningSid, runId, role: 'Solo' },
+      { sessionId: peerSid, runId: 'run_stop_peer', role: 'Peer' }
+    ],
+    until: 'all',
+    ownerConversationId: 'conv-stop-owner',
+    ownerVerified: true,
+    notifyOnComplete: true
+  });
+  assert.equal(multiBatch.state, 'armed');
+
+  const otherBatchId = 'batch_other_owner';
+  createOrUpdateBatch({
+    dataDir, batchId: otherBatchId, members: [{ sessionId: runningSid, runId }],
+    ownerConversationId: 'conv-other-owner', ownerVerified: true, notifyOnComplete: true
+  });
+  const newerBatchId = 'batch_newer_run';
+  createOrUpdateBatch({
+    dataDir, batchId: newerBatchId, members: [{ sessionId: runningSid, runId: 'run_newer' }],
+    ownerConversationId: 'conv-stop-owner', ownerVerified: true, notifyOnComplete: true
+  });
+  const unverified = await callTool('external_stop_worker', { sessionId: runningSid, conversationId: 'conv-stop-owner' });
+  assert.equal(unverified.payload.code, 'worker-owner-unverified');
+  recordOwnerClaim({
+    dataDir, toolName: 'external_stop_worker', toolCallId: 'tc_stop_owner',
+    sessionId: runningSid, conversationId: 'conv-stop-owner'
+  });
+  const wrongCall = await mcp.handleToolCall({
+    name: 'external_stop_worker', arguments: { sessionId: runningSid }, _meta: { toolCallId: 'tc_other' }
+  });
+  assert.equal(JSON.parse(wrongCall.content[0].text).code, 'worker-owner-unverified');
+  const stopResponse = await mcp.handleToolCall({
+    name: 'external_stop_worker', arguments: { sessionId: runningSid, reason: 'cancelled by user' },
+    _meta: { toolCallId: 'tc_stop_owner' }
+  });
+  const stop = { isError: stopResponse.isError, payload: JSON.parse(stopResponse.content[0].text) };
+  assert.equal(stop.isError, false, stop.payload.error);
+  assert.equal(stop.payload.aborted, true);
+  assert.equal(stop.payload.status, 'aborted');
+  assert.equal(stop.payload.reason, 'cancelled by user');
+  assert.equal(readBatch({ dataDir, batchId: otherBatchId }).state, 'armed');
+  assert.equal(readBatch({ dataDir, batchId: newerBatchId }).state, 'armed');
+
+  const soloAfter = readBatch({ dataDir, batchId: soloBatchId });
+  assert.equal(soloAfter.state, 'acked', 'Single-worker wake must be acknowledged, not dispatched');
+
+  // Antigravity stdio MCP calls omit _meta.toolCallId; unique PreToolUse claim by sessionId must still verify,
+  // while ambiguous claims from two conversations must be rejected.
+  recordOwnerClaim({ dataDir, toolName: 'external_stop_worker', sessionId: peerSid, conversationId: 'conv-stop-owner' });
+  recordOwnerClaim({ dataDir, toolName: 'external_stop_worker', sessionId: peerSid, conversationId: 'conv-stop-other' });
+  const ambiguousStop = await callTool('external_stop_worker', { sessionId: peerSid });
+  assert.equal(ambiguousStop.payload.code, 'worker-owner-unverified');
+  // Clear claims and record a single unambiguous Antigravity-style PreToolUse claim without _meta.toolCallId
+  const peerSid2 = 'ext_stop_peer_single';
+  live.set(peerSid2, { sessionId: peerSid2, runId: 'run_peer_2', parentConversationId: 'conv-stop-owner', status: 'running' });
+  pending.set(peerSid2, () => {});
+  recordOwnerClaim({ dataDir, toolName: 'external_stop_worker', sessionId: peerSid2, conversationId: 'conv-stop-owner' });
+  const directHookStop = await callTool('external_stop_worker', { sessionId: peerSid2 });
+  assert.equal(directHookStop.isError, false, directHookStop.payload.error);
+  assert.equal(directHookStop.payload.ok, true);
+  assert.equal(directHookStop.payload.aborted, true);
+  assert.equal(directHookStop.payload.status, 'aborted');
+  const soloEval = evaluateBatchWakeup({
+    dataDir,
+    batchId: soloBatchId,
+    memberStatuses: { [runningSid]: { status: 'aborted', runId } }
+  });
+  assert.equal(soloEval.shouldDispatch, false);
+
+  const multiAfter = readBatch({ dataDir, batchId: multiBatchId });
+  assert.equal(multiAfter.state, 'armed', 'Sibling workers must keep the multi-worker batch armed');
+  assert.deepEqual(multiAfter.ackedSessionIds, [runningSid]);
+  const peerPendingEval = evaluateBatchWakeup({
+    dataDir,
+    batchId: multiBatchId,
+    memberStatuses: {
+      [runningSid]: { status: 'aborted', runId },
+      [peerSid]: { status: 'running', runId: 'run_stop_peer' }
+    }
+  });
+  assert.equal(peerPendingEval.shouldDispatch, false, 'No wake while the peer is still running');
+
+  // Once the peer finishes, exactly one coalesced wake still fires with both members terminal.
+  const peerDoneEval = evaluateBatchWakeup({
+    dataDir,
+    batchId: multiBatchId,
+    memberStatuses: {
+      [runningSid]: { status: 'aborted', runId },
+      [peerSid]: { status: 'completed', runId: 'run_stop_peer' }
+    }
+  });
+  assert.equal(peerDoneEval.shouldDispatch, true);
+  assert.equal(peerDoneEval.ready.length, 2);
+  assert.deepEqual(peerDoneEval.ready.map(r => r.status).sort(), ['aborted', 'completed']);
+
+  await mcp.shutdown({ abortActive: true, graceMs: 0, settleTimeoutMs: 500 });
+});
+
 test('external_worker_run exposes and forwards contextWindow overrides and reset on launch and resume', async t => {
   const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-ctx-window-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
@@ -374,4 +795,110 @@ test('external_worker_run exposes and forwards contextWindow overrides and reset
   assert.equal(invalidRes.isError, true);
   assert.equal(invalidPayload.ok, false);
   assert.equal(invalidPayload.code, 'INVALID_CONTEXT_WINDOW');
+});
+
+test('Issue #496: MCP external_worker_run waitOnly and external_list_workers report dead-host sessions as stale instead of running', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-dead-host-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, externalSubagents: true }));
+
+  const liveDir = join(dataDir, 'external-workers', 'live-status');
+  const sessionsDir = join(dataDir, 'external-workers', 'sessions');
+  mkdirSync(liveDir, { recursive: true });
+  mkdirSync(sessionsDir, { recursive: true });
+
+  const deadSid = 'codex_mcp_dead_496';
+  const startedAt = Date.now() - 30_000;
+  writeFileSync(join(liveDir, `${deadSid}.json`), JSON.stringify({
+    updatedAt: startedAt + 1000,
+    record: {
+      sessionId: deadSid,
+      runId: 'run_mcp_dead_496',
+      pid: 999_991,
+      backend: 'codex',
+      role: 'Dead MCP Worker',
+      target: 'codex::gpt-test',
+      cwd: dataDir,
+      permission: 'read-only',
+      status: 'running',
+      phase: 'running',
+      step: 1,
+      startedAt,
+      updatedAt: startedAt + 1000,
+      finishedAt: null,
+      durationMs: 0
+    }
+  }));
+  writeFileSync(join(sessionsDir, `${deadSid}.json`), JSON.stringify({
+    version: 2,
+    backend: 'codex',
+    sessionId: deadSid,
+    runId: 'run_mcp_dead_496',
+    role: 'Dead MCP Worker',
+    target: 'codex::gpt-test',
+    cwd: dataDir,
+    permission: 'read-only',
+    status: 'running',
+    phase: 'running',
+    step: 1,
+    startedAt,
+    updatedAt: startedAt + 1000,
+    finishedAt: null,
+    durationMs: 0,
+    turns: [{ status: 'running', prompt: 'Inspect repo', startedAt, finishedAt: null, durationMs: 0 }]
+  }));
+
+  const service = createExternalAgentService({ dataDir });
+  const mcp = createExternalAgentMcpServer({ service, dataDir });
+
+  const waitRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { sessionId: deadSid, waitOnly: true, waitMs: 0 }
+  });
+  const waitPayload = JSON.parse(waitRes.content[0].text);
+  assert.equal(waitRes.isError, true);
+  assert.equal(waitPayload.ok, false);
+  assert.equal(waitPayload.status, 'stale');
+  assert.equal(waitPayload.code, 'worker-stale');
+
+  const listRes = await mcp.handleToolCall({ name: 'external_list_workers', arguments: {} });
+  const listPayload = JSON.parse(listRes.content[0].text);
+  assert.equal(listPayload.ok, true);
+  assert.deepEqual(listPayload.activeWorkers, []);
+  assert.equal(listPayload.recentWorkers.some(w => w.sessionId === deadSid && w.status === 'stale'), true);
+});
+
+test('MCP waitOnly reports the dead second run without using the first run result', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-resumed-dead-host-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, externalSubagents: true }));
+  const liveDir = join(dataDir, 'external-workers', 'live-status');
+  const sessionsDir = join(dataDir, 'external-workers', 'sessions');
+  mkdirSync(liveDir, { recursive: true });
+  mkdirSync(sessionsDir);
+  const sessionId = 'codex_resumed_dead';
+  const startedAt = Date.now() - 10_000;
+  const oldResult = {
+    sessionId, runId: 'run_completed_first', status: 'completed', backend: 'codex',
+    startedAt, finishedAt: startedAt + 1000, updatedAt: startedAt + 1000,
+    turns: [{ status: 'completed', startedAt, finishedAt: startedAt + 1000, finalText: 'First run output' }]
+  };
+  writeFileSync(join(sessionsDir, `${sessionId}.json`), JSON.stringify(oldResult));
+  writeFileSync(join(liveDir, `${sessionId}.json`), JSON.stringify({ record: {
+    sessionId, runId: 'run_crashed_second', status: 'running', backend: 'codex', pid: process.pid,
+    startedAt, updatedAt: startedAt + 2000
+  } }));
+  const service = createExternalAgentService({ dataDir });
+  const mcp = createExternalAgentMcpServer({ service, dataDir });
+  const waitRes = await mcp.handleToolCall({
+    name: 'external_worker_run', arguments: { sessionId, waitOnly: true, waitMs: 0 }
+  });
+  const result = JSON.parse(waitRes.content[0].text);
+  assert.equal(waitRes.isError, true);
+  assert.equal(result.status, 'stale');
+  assert.equal(result.runId, 'run_crashed_second');
+  assert.equal(result.code, 'worker-stale');
+  assert.match(result.error, /host process exited/);
+  assert.doesNotMatch(waitRes.content[0].text, /First run output/);
+  assert.equal(service.getSessionDetail({ sessionId }).session.runId, 'run_completed_first');
 });

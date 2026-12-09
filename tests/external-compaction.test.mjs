@@ -4,7 +4,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createExternalAgentService } from '../lib/external-agent.mjs';
-import { estimateContextTokens, isContextOverflow } from '../lib/external-compaction.mjs';
+import {
+  estimateContextTokens,
+  estimateMessageTokens,
+  IMAGE_TOKEN_ESTIMATE,
+  isContextOverflow,
+  pruneImageAttachments,
+  stripImageData
+} from '../lib/external-compaction.mjs';
 
 const id = 'ext_compactiontest1234';
 const target = 'fixture::gpt-6-test';
@@ -239,6 +246,73 @@ test('Anthropic sends the same catalog-limited cap reserved by compaction', asyn
   assert.equal(result.ok, true, result.error);
   assert.ok(summaries > 0);
   assert.equal(f.read().compactions[0].reason, 'high-watermark');
+});
+
+test('Anthropic reserves advertised output above 10% when it fits and respects a tighter context override', async t => {
+  const caps = [];
+  const f = fixture(t, {
+    protocol: 'anthropic',
+    model: 'claude-fable-5-2',
+    messages: [user('First task')],
+    modelMeta: { contextWindow: 200_000, outputTokenLimit: 64_000 },
+    fetcher: async (_url, init) => {
+      caps.push(JSON.parse(init.body).max_tokens);
+      return Response.json(answer('anthropic'));
+    }
+  });
+  for (const [options, expected] of [
+    [{}, 64_000],
+    [{ maxTokens: 4_000 }, 4_000],
+    [{ maxTokens: 80_000 }, 64_000],
+    [{ contextWindow: 32_000 }, 3_200]
+  ]) {
+    const result = await f.run(options);
+    assert.equal(result.ok, true, result.error);
+    assert.equal(caps.at(-1), expected);
+    assert.equal(result.contextWindow.maxSource, options.contextWindow ? 'override' : 'catalog');
+  }
+});
+
+test('Anthropic external turns without metadata use the larger fallback for new Claude model names', async t => {
+  const f = fixture(t, {
+    protocol: 'anthropic',
+    model: 'claude-fable-5-2',
+    messages: [user('First task')],
+    fetcher: async (_url, init) => {
+      assert.equal(JSON.parse(init.body).max_tokens, 16_384);
+      return Response.json(answer('anthropic'));
+    }
+  });
+  const result = await f.run();
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.contextWindow.maxSource, 'estimate');
+});
+
+test('Anthropic compaction retries without an explicit cap using the catalog output limit', async t => {
+  const messages = [user('First task'), ...group([call('old', 'old')], 'x'.repeat(30_000)),
+    { role: 'assistant', content: 'Recent 1' }, { role: 'assistant', content: 'Recent 2' }];
+  const summaryCaps = [];
+  const f = fixture(t, {
+    protocol: 'anthropic',
+    model: 'claude-fable-5-2',
+    messages,
+    modelMeta: { contextWindow: 200_000, outputTokenLimit: 64_000 },
+    fetcher: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.stream) {
+        assert.match(init.body, /Historical handoff/);
+        return Response.json(answer('anthropic'));
+      }
+      summaryCaps.push(body.max_tokens);
+      return Response.json(body.max_tokens === 64_000 ? answer('anthropic') : {
+        stop_reason: 'max_tokens', content: []
+      });
+    }
+  });
+  const result = await f.run({ contextWindow: 12_000 });
+  assert.equal(result.ok, true, result.error);
+  assert.ok(summaryCaps[0] <= 1024);
+  assert.equal(summaryCaps.at(-1), 64_000);
 });
 
 test('output parameter 400 with search enabled is not retried or compacted', async t => {
@@ -534,6 +608,83 @@ test('compaction remembers expanded budget across chunks and packs consecutive s
   // The 8 small groups (~240B each) pack into batch chunks within the ~1.8KB chunkBytes cap instead of 8 separate calls.
   const uniqueRanges = new Set(leafPrompts.map(p => p.split('\n', 1)[0]));
   assert.ok(uniqueRanges.has('Messages [1,15)'), `Expected packed small groups [1,15), got: ${[...uniqueRanges].join(', ')}`);
+});
+
+test('image attachments are charged a fixed multimodal budget and never leak base64 into estimates, hashes or summarization prompts', async t => {
+  // A 1MB base64 blob would otherwise be counted as ~200k text tokens.
+  const base64 = Buffer.alloc(768 * 1024, 0x41).toString('base64');
+  assert.ok(base64.length > 1_000_000, 'fixture must be large enough to prove base64 is excluded');
+
+  const imageMsg = {
+    role: 'tool',
+    name: 'read_file',
+    toolCallId: 'call_img',
+    content: JSON.stringify({ ok: true, path: 'shot.png', isImage: true, mimeType: 'image/png', bytes: 42 }),
+    images: [{ mimeType: 'image/png', data: base64, path: 'shot.png', bytes: 42 }]
+  };
+  const textOnlyMsg = { ...imageMsg };
+  delete textOnlyMsg.images;
+
+  const textEstimate = estimateMessageTokens(textOnlyMsg);
+  const imageEstimate = estimateMessageTokens(imageMsg);
+  assert.equal(imageEstimate, textEstimate + IMAGE_TOKEN_ESTIMATE);
+  assert.ok(imageEstimate < 2_000, `image message must stay cheap, got ${imageEstimate}`);
+
+  // Metadata-only attachments (already pruned) pay no image budget, only their tiny labels.
+  const metadataOnly = { ...imageMsg, images: [{ mimeType: 'image/png', path: 'shot.png', bytes: 42 }] };
+  const metadataEstimate = estimateMessageTokens(metadataOnly);
+  assert.ok(metadataEstimate < textEstimate + 100, `pruned metadata must stay near text cost, got ${metadataEstimate}`);
+  assert.ok(imageEstimate - metadataEstimate > IMAGE_TOKEN_ESTIMATE * 0.9);
+
+  // stripImageData keeps metadata and drops payload; pruneImageAttachments bounds growth.
+  const stripped = stripImageData([imageMsg]);
+  assert.deepEqual(stripped[0].images, [{ mimeType: 'image/png', path: 'shot.png', bytes: 42 }]);
+  assert.doesNotMatch(JSON.stringify(stripped), new RegExp(base64.slice(0, 32)));
+
+  const many = Array.from({ length: 6 }, (_, i) => ({
+    role: 'tool',
+    name: 'read_file',
+    toolCallId: `call_${i}`,
+    content: JSON.stringify({ ok: true, path: `shot-${i}.png`, isImage: true }),
+    images: [{ mimeType: 'image/png', data: `data-${i}`, path: `shot-${i}.png`, bytes: 10 }]
+  }));
+  assert.equal(pruneImageAttachments(many, 2), 4);
+  assert.deepEqual(many.map(m => (m.images?.[0]?.data ? 'live' : 'meta')), ['meta', 'meta', 'meta', 'meta', 'live', 'live']);
+
+  // End-to-end: compaction summary prompts never contain the raw base64 payload.
+  // The image group is one of the last two groups, so it stays pinned/live while
+  // the older text groups are eligible for compaction summarization.
+  const messages = [
+    user('First task'),
+    ...group([call('old-large', 'old')], 'x'.repeat(40_000)),
+    ...group([call('recent-1', 'r1')], 'Recent evidence'),
+    { role: 'assistant', content: '', toolCalls: [call('call_img', 'shot.png')] },
+    imageMsg,
+    ...group([call('recent-2', 'r2')], 'More recent evidence')
+  ];
+  const summaryPrompts = [];
+  let wireBodies = [];
+  const f = fixture(t, {
+    messages,
+    summarizeFn: async req => {
+      summaryPrompts.push(req.prompt);
+      return { text: 'Goal: reviewed screenshots. Next: verify.', usage: { inputTokens: 40, outputTokens: 10 } };
+    },
+    fetcher: async (_url, init) => {
+      wireBodies.push(init.body);
+      return Response.json(answer('openai'));
+    }
+  });
+  const result = await f.run({ contextWindow: 6_000, maxSteps: 1 });
+  assert.equal(result.ok, true, result.error);
+  assert.ok(summaryPrompts.length > 0, 'compaction must have summarized history');
+  const needle = base64.slice(0, 32);
+  for (const prompt of summaryPrompts) {
+    assert.equal(prompt.includes(needle), false, 'summarization prompt must not contain raw base64');
+  }
+  // The live main request still carries the image as an image_url block.
+  assert.ok(wireBodies.length > 0);
+  assert.match(wireBodies[wireBodies.length - 1], /data:image\/png;base64,/);
 });
 
 test('estimate-only window falls back cleanly on non-cancellation proactive compaction failure while still propagating cancellation', async () => {

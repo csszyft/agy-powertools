@@ -652,3 +652,75 @@ test('Overview Progress collapses recent tool trail by default even when no chec
   assert.ok(collectText(trail).includes('update_focus'));
   assert.ok(collectText(trail).includes('native-sidebar-monitor.js'));
 });
+
+test('Progress omits duplicate toolCount badge when expanded without checklist and shows live update_focus subtitle', () => {
+  const expand = node => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type({ ...(node.props || {}), children: node.children }));
+    return { ...node, children: Array.isArray(node.children) ? node.children.map(expand) : node.children };
+  };
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) {
+      for (const c of node) { const hit = findNode(c, pred); if (hit) return hit; }
+      return null;
+    }
+    if (pred(node)) return node;
+    return findNode(node.children, pred);
+  };
+  const collectText = node => typeof node === 'string' ? node : Array.isArray(node) ? node.map(collectText).join(' ') : (node && typeof node === 'object' ? collectText(node.children) : '');
+  const renderProgress = progress => {
+    const R = { createElement: (type, props, ...children) => ({ type, props: props || {}, children }), useSyncExternalStore: (_, snapshot) => snapshot() };
+    const ctx = vm.createContext({ React: R, dq: 'icon', document: { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } } });
+    vm.runInContext(readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8'), ctx);
+    const panels = ctx.__agyPanels({
+      t: v => v,
+      options: () => ({ progress: true, language: 'zh-CN' }),
+      state: () => ({ conversationId: 'conv-badge-focus', progress }),
+      subscribe: () => () => {},
+      revision: () => 0
+    });
+    return expand(panels.Progress());
+  };
+
+  // Expanded with no checklist: header badge must NOT duplicate toolCount, while live focus shows in subtitle
+  const noTasksTree = renderProgress({
+    status: 'running',
+    phase: 'tool',
+    phaseDetail: 'run_command',
+    focus: 'Inspecting powertools progress pipeline',
+    toolCount: 42,
+    tasks: [],
+    recentActivity: [{ id: 'a1', label: 'run_command', status: 'running', durationMs: null }]
+  });
+  const headerToggle = findNode(noTasksTree, n => n.props?.['data-testid'] === 'agy-progress-toggle');
+  assert.equal(findNode(headerToggle, n => n.props?.className === 'pt-ov-badge'), null);
+  assert.ok(collectText(findNode(noTasksTree, n => n.props?.['data-testid'] === 'agy-progress-tools-toggle')).includes('工具调用 42'));
+  const sub = findNode(noTasksTree, n => n.props?.className === 'pt-progress-sub');
+  assert.ok(sub);
+  assert.equal(collectText(sub), 'Inspecting powertools progress pipeline');
+
+  // Completed turn hides focus subtitle and keeps "已完成" headline
+  const doneTree = renderProgress({
+    status: 'complete',
+    focus: 'Inspecting powertools progress pipeline',
+    toolCount: 42,
+    tasks: []
+  });
+  assert.equal(findNode(doneTree, n => n.props?.className === 'pt-progress-sub'), null);
+  assert.equal(collectText(findNode(doneTree, n => n.props?.className === 'pt-progress-title')), '已完成');
+
+  // Expanded with checklist still displays done/total badge
+  const withTasksTree = renderProgress({
+    status: 'running',
+    phase: 'tool',
+    phaseDetail: 'run_command',
+    toolCount: 42,
+    tasks: [{ title: 'Step 1', status: 'complete' }, { title: 'Step 2', status: 'running' }]
+  });
+  const withTasksToggle = findNode(withTasksTree, n => n.props?.['data-testid'] === 'agy-progress-toggle');
+  const badge = findNode(withTasksToggle, n => n.props?.className === 'pt-ov-badge');
+  assert.ok(badge);
+  assert.equal(collectText(badge), '1/2');
+});

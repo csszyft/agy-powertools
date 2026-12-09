@@ -18,6 +18,7 @@ import {
   selectAutoSwitchCandidate
 } from '../lib/account-helpers.mjs';
 import { createAccountsStore } from '../lib/accounts.mjs';
+import { createAiProvidersStore } from '../lib/ai-providers-store.mjs';
 import { createSshHostAccountsManager } from '../lib/ssh-accounts-store.mjs';
 import { resolveRate } from '../lib/pricing.mjs';
 import { createQuotaTracker } from '../lib/quota.mjs';
@@ -3077,6 +3078,97 @@ test('Issues #115/#116: Settings places halo tone, indicator tone/compact, compo
   }
 });
 
+test('Custom Providers saves selected catalog metadata and keeps saved overrides on refresh', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-provider-modal-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createAiProvidersStore(dir);
+  let discovery = {
+    ok: true,
+    models: ['deepseek-relay', 'manual-only', 'discarded'],
+    modelMeta: {
+      'deepseek-relay': { contextWindow: 1_048_576 },
+      discarded: { contextWindow: 128_000 }
+    }
+  };
+  const payloads = [];
+  const createUi = () => createPanelHarness(null, { enabled: true, language: 'en' }, {
+    betaProviders: () => store.list(),
+    betaProvidersList: async () => ({ ok: true, providers: store.list() }),
+    betaAiListModels: async () => discovery,
+    betaProviderSave: async payload => {
+      payloads.push(JSON.parse(JSON.stringify(payload)));
+      return store.upsert(payload);
+    }
+  });
+  let ui = createUi();
+  const dom = id => ui.find(ui.renderSettings(), id);
+  const change = (id, value) => dom(id).props.onChange({ target: { value } });
+  const click = id => dom(id).props.onClick();
+  const fetch = async () => {
+    click('agy-provider-fetch-models');
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const save = async () => {
+    const form = ui.findAll(dom('agy-ai-provider-modal'), node => node.type === 'form')[0];
+    form.props.onSubmit({ preventDefault() {} });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(dom('agy-ai-provider-modal'), null);
+  };
+
+  click('agy-settings-cat-beta');
+  click('agy-ai-provider-add');
+  change('agy-provider-name', 'Relay');
+  change('agy-provider-base-url', 'https://relay.example/v1');
+  await fetch();
+  change('agy-provider-models', 'deepseek-relay, manual-only');
+  await save();
+  assert.deepEqual(payloads.at(-1).modelMeta, { 'deepseek-relay': { contextWindow: 1_048_576 } });
+  const [created] = store.list();
+  assert.equal(created.modelMeta['deepseek-relay'].contextWindow, 1_048_576);
+
+  const seeded = store.upsert({
+    ...created,
+    modelMeta: {
+      'deepseek-relay': { contextWindow: 900_000 },
+      'manual-only': { outputTokenLimit: 8_192 }
+    }
+  });
+  assert.equal(seeded.ok, true);
+  ui = createUi();
+  click('agy-settings-cat-beta');
+  const editId = `agy-ai-provider-edit-${created.id}`;
+  const expected = {
+    ...seeded.provider.modelMeta,
+    'deepseek-relay': { ...seeded.provider.modelMeta['deepseek-relay'], outputTokenLimit: 64_000 }
+  };
+  const edit = () => click(editId);
+  discovery = { ...discovery, modelMeta: {
+    ...discovery.modelMeta,
+    'deepseek-relay': { contextWindow: 200_000, outputTokenLimit: 64_000 }
+  } };
+  edit();
+  change('agy-provider-base-url', 'https://RELAY.example/v1/');
+  await fetch();
+  await save();
+  assert.deepEqual(payloads.at(-1).modelMeta, expected);
+  assert.deepEqual(store.get(created.id).modelMeta, expected);
+
+  discovery = { ...discovery, modelMeta: {} };
+  edit();
+  await fetch();
+  await save();
+  assert.deepEqual(store.get(created.id).modelMeta, expected);
+
+  discovery = { ...discovery, modelMeta: { 'deepseek-relay': { contextWindow: 300_000 } } };
+  edit();
+  await fetch();
+  change('agy-provider-base-url', 'https://other.example/v1');
+  assert.equal(dom('agy-provider-fetched-list'), null);
+  await save();
+  assert.equal(Object.hasOwn(payloads.at(-1), 'modelMeta'), false);
+  assert.equal(Object.hasOwn(store.get(created.id), 'modelMeta'), false);
+});
+
 test('Advanced tab, inline (Beta) tags, uniform Select dropdowns, Custom Providers modal/list, Model Selection pickers, and UI tab persistence work cleanly without middle dots', async () => {
   const changes = [];
   let savedProviders = [];
@@ -5579,6 +5671,10 @@ test('Issues #173 & #174 + PR #162: >3 account popover flex-shrink:0, opt-in bea
   assert.match(panelsSrc, /\.pt-beam-sample-slide\{[^}]*animation:pt-beam-stage-sweep/);
   assert.doesNotMatch(panelsSrc, /@media\(prefers-reduced-motion:no-preference\)\{\.pt-beam-sample-slide/);
   assert.doesNotMatch(panelsSrc, /@media\(prefers-reduced-motion:reduce\)\{\s*\.pt-beam-sample/);
+  assert.match(panelsSrc, /\.pt-composer-beam-fallback-arc\{animation:pt-composer-beam-dash calc\(2\.8s \/ var\(--agy-beam-speed,1\)\) linear infinite\}/);
+  for (const [, rules] of panelsSrc.matchAll(/@media\(prefers-reduced-motion:[^)]+\)\{((?:[^{}]|\{[^{}]*\})*)\}/g)) {
+    assert.doesNotMatch(rules, /pt-composer-beam-stage|(?:agy-beam|pt-composer-beam)-fallback-arc/);
+  }
   // Non-beam reduced-motion guards remain intact
   assert.match(panelsSrc, /@media\(prefers-reduced-motion:reduce\)\{\.pt-skel,\.pt-skel-ring\{animation:none!important\}\}/);
   assert.match(panelsSrc, /\.pt-popover-card\[data-popover-popup\]/);
@@ -9542,4 +9638,34 @@ test('account switch failure reasons propagate from relaunch-ack to credentialMi
       assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(val), false, `Forbidden dot in ${lang}: ${val}`);
     }
   }
+});
+
+test('Issue #496: Overview and SubagentWorkspace demote non-running entries from active to recent and disable running controls', () => {
+  const staleActive = {
+    sessionId: 'codex_ui_stale',
+    role: 'Stale Codex Worker',
+    backend: 'codex',
+    status: 'stale',
+    startedAt: Date.now() - 60_000,
+    durationMs: 4000
+  };
+  const ui = createPanelHarness(null, { enabled: true, externalSubagents: true }, {
+    externalWorkers: () => ({ ok: true, active: [staleActive], recent: [] }),
+    externalWorkerDetail: () => ({
+      ...staleActive,
+      turns: [{ status: 'stale', prompt: 'Investigate deadlock', durationMs: 4000 }]
+    }),
+    clearExternalWorkers: async () => ({ ok: true, active: [], recent: [] }),
+    abortExternalWorker: async () => ({ ok: true })
+  });
+
+  const ov = ui.renderOverviewExternalWorkers();
+  assert.ok(ui.find(ov, `agy-external-worker-row-${staleActive.sessionId}`));
+  assert.ok(ui.find(ov, 'agy-external-overview-clear'), 'demoted stale worker must be clearable in Overview');
+
+  const ws = ui.renderSubagentWorkspace({ initialSessionId: staleActive.sessionId });
+  assert.ok(ui.find(ws, 'agy-subws-clear'), 'demoted stale worker must appear in Completed/recent with Clear button');
+  assert.equal(ui.find(ws, 'agy-ext-subagent-stop'), null, 'Stop button must not render for stale worker');
+  assert.equal(ui.find(ws, 'agy-subws-live-status'), null, 'live running indicator must not render for stale worker');
+  assert.ok(ui.find(ws, 'agy-ext-subagent-send'), 'Send button must stay available when selected worker is stale');
 });

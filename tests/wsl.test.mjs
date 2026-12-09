@@ -9,6 +9,11 @@ import {
   appendWslEnv,
   createWslCdpBridge,
   isWslEnvironment,
+  parseWslDriveMounts,
+  resolveWindowsEnvVar,
+  resolveWslWindowsAppData,
+  resolveWslWindowsNodeRuntime,
+  resolveWslWindowsSystemExe,
   rewriteCdpWebSocketUrl,
   windowsPathToWsl,
   wslDistroName,
@@ -559,4 +564,113 @@ test('pruneStaleRuntimeRecords removes dead PID runtime JSON files while keeping
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Issue #518: WSL2 with appendWindowsPath = false resolves cmd.exe, where.exe, powershell.exe, custom drive mounts, and DevToolsActivePort fallback', () => {
+  const linuxOnlyEnv = { PATH: '/usr/local/bin:/usr/bin:/bin', WSL_DISTRO_NAME: 'Ubuntu-24.04' };
+  const customMounts = [
+    'none / ext4 rw 0 0',
+    'drvfs /win/c 9p rw,noatime,aname=drvfs;path=C:\\134;uid=1000 0 0',
+    'D:\\134 /win/d drvfs rw 0 0'
+  ].join('\n');
+
+  const mounts = parseWslDriveMounts(customMounts);
+  assert.equal(mounts.get('c'), '/win/c');
+  assert.equal(mounts.get('d'), '/win/d');
+
+  const present = new Set([
+    '/win/c/Windows/System32',
+    '/win/c/Windows/System32/cmd.exe',
+    '/win/c/Windows/System32/where.exe',
+    '/win/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe',
+    '/win/c/Program Files/nodejs/node.exe',
+    '/win/c/Users/Alice/AppData/Roaming/Antigravity/DevToolsActivePort'
+  ]);
+  const fakeExists = p => present.has(p);
+
+  assert.equal(
+    resolveWslWindowsSystemExe('cmd.exe', { env: linuxOnlyEnv, exists: fakeExists, readProcMounts: () => customMounts }),
+    '/win/c/Windows/System32/cmd.exe'
+  );
+  assert.equal(
+    resolveWslWindowsSystemExe('powershell.exe', { env: linuxOnlyEnv, exists: fakeExists, readProcMounts: () => customMounts }),
+    '/win/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
+  );
+
+  // resolveWindowsEnvVar uses absolute cmd.exe path when cmd.exe is missing from PATH
+  const spawned = [];
+  const appDataWin = resolveWindowsEnvVar('APPDATA', {
+    env: linuxOnlyEnv,
+    exists: fakeExists,
+    readProcMounts: () => customMounts,
+    runSpawn: (cmd, args) => {
+      spawned.push({ cmd, args });
+      if (cmd === '/win/c/Windows/System32/cmd.exe') return { status: 0, stdout: 'C:\\Users\\Alice\\AppData\\Roaming\r\n' };
+      return { error: Object.assign(new Error('ENOENT'), { code: 'ENOENT' }), status: null, stdout: '' };
+    }
+  });
+  assert.equal(appDataWin, 'C:\\Users\\Alice\\AppData\\Roaming');
+  assert.equal(spawned[0].cmd, '/win/c/Windows/System32/cmd.exe');
+
+  // windowsPathToWsl / wslPathToWindows honor custom automount root when wslpath fails
+  assert.equal(
+    windowsPathToWsl('C:\\Users\\Alice\\AppData\\Roaming', {
+      runSpawn: () => ({ status: 1, stdout: '' }),
+      readProcMounts: () => customMounts
+    }),
+    '/win/c/Users/Alice/AppData/Roaming'
+  );
+  assert.equal(
+    wslPathToWindows('/win/d/work/relaunch.mjs', {
+      runSpawn: () => ({ status: 1, stdout: '' }),
+      readProcMounts: () => customMounts
+    }),
+    'D:\\work\\relaunch.mjs'
+  );
+
+  // Full AppData resolution via fallback /win/c/Windows/System32/cmd.exe
+  const appDataPosix = resolveWslWindowsAppData({
+    env: linuxOnlyEnv,
+    exists: fakeExists,
+    readProcMounts: () => customMounts,
+    runSpawn: cmd => {
+      if (cmd === '/win/c/Windows/System32/cmd.exe') return { status: 0, stdout: 'C:\\Users\\Alice\\AppData\\Roaming\r\n' };
+      return { status: 1, stdout: '' };
+    }
+  });
+  assert.equal(appDataPosix, '/win/c/Users/Alice/AppData/Roaming');
+
+  // Filesystem scan fallback when interop fails completely (unique Antigravity DevToolsActivePort user)
+  const scannedPosix = resolveWslWindowsAppData({
+    env: linuxOnlyEnv,
+    exists: fakeExists,
+    readDir: dir => (dir === '/win/c/Users' ? ['Default', 'Public', 'Alice', 'Bob'] : []),
+    readProcMounts: () => customMounts,
+    runSpawn: () => ({ error: Object.assign(new Error('ENOENT'), { code: 'ENOENT' }), status: null, stdout: '' })
+  });
+  assert.equal(scannedPosix, '/win/c/Users/Alice/AppData/Roaming');
+
+  // Ambiguous multi-user scan refuses to guess
+  const multiExists = p => fakeExists(p) || p === '/win/c/Users/Bob/AppData/Roaming/Antigravity/DevToolsActivePort';
+  const ambiguousPosix = resolveWslWindowsAppData({
+    env: linuxOnlyEnv,
+    exists: multiExists,
+    readDir: dir => (dir === '/win/c/Users' ? ['Alice', 'Bob'] : []),
+    readProcMounts: () => customMounts,
+    runSpawn: () => ({ error: Object.assign(new Error('ENOENT'), { code: 'ENOENT' }), status: null, stdout: '' })
+  });
+  assert.equal(ambiguousPosix, '');
+
+  // Node runtime resolution falls back cleanly to Program Files/nodejs/node.exe when where.exe returns nothing
+  const nodeRt = resolveWslWindowsNodeRuntime({
+    env: linuxOnlyEnv,
+    exists: fakeExists,
+    readDir: dir => (dir === '/win/c/Users' ? ['Alice'] : []),
+    readProcMounts: () => customMounts,
+    runSpawn: cmd => {
+      if (cmd === '/win/c/Windows/System32/where.exe') return { status: 1, stdout: '' };
+      return { status: 1, stdout: '' };
+    }
+  });
+  assert.equal(nodeRt.command, '/win/c/Program Files/nodejs/node.exe');
 });

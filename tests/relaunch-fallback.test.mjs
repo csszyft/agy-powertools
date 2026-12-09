@@ -684,7 +684,7 @@ test('native-ui resets switchingInProgress on manualRestartRequired across switc
   editorMounted = true;
   draftTimers[1].fn();
   assert.equal(editor.textContent, 'unsent draft');
-  assert.equal(draftStorage.size, 0);
+  assert.equal(JSON.parse(draftStorage.get('agy-powertools-pending-drafts'))['conv:conv-fallback'].text, 'unsent draft');
   ctx.__agyPowertools.dispose();
 });
 

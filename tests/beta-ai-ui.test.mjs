@@ -1837,6 +1837,7 @@ test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; truste
   document.dispatchEvent({ type: 'focusout', target: editor, relatedTarget: outsideBtn });
   assert.ok(requests.some(r => r.method === 'beta.abortPredict' && r.params.reqId === firstUserFocusReqId));
   assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
   assert.equal(timers.pendingCount(), 0);
 
   // Clicking back retries cleanly and mounts ready ghost!
@@ -1905,7 +1906,7 @@ test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; truste
 // ---------------------------------------------------------------------------
 // 16. Playful Rotating Loading Placeholder, Grace Period, Tab Guard, and Cleanup
 // ---------------------------------------------------------------------------
-test('Loading placeholder waits 160ms grace, hides Tab badge, rotates every 2200ms without repeats, ignores Tab during loading, transitions to ready, and cleans up timers', async () => {
+test('Loading ghost stays inline, ignores Tab, rotates without repeats, and restores the native placeholder when cleared', async () => {
   const harness = createHarness({
     enabled: true,
     language: 'zh-CN',
@@ -1948,12 +1949,17 @@ test('Loading placeholder waits 160ms grace, hides Tab badge, rotates every 2200
 
   // At 160ms: loading overlay appears with phase="loading" and NO <kbd>Tab</kbd>
   timers.advance(1);
-  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+  assert.equal(editorWrap.getAttribute('data-agy-ghost-active'), 'true');
   const styleCss = document.head.querySelector('style[data-agy-beta-ai-style]')?.textContent || '';
-  assert.match(styleCss, /\[data-agy-ghost-phase="loading"\]\{position:static/);
+  assert.match(styleCss, /\.agy-beta-ghost-overlay\{position:absolute;inset:0;pointer-events:none;/);
+  const loadingRule = styleCss.match(/\.agy-beta-ghost-overlay\[data-agy-ghost-phase="loading"\]\{([^}]*)\}/)?.[1] || '';
+  assert.match(loadingRule, /white-space:nowrap;text-overflow:ellipsis/);
+  assert.doesNotMatch(loadingRule, /position:/);
+  assert.match(styleCss, /\[data-agy-predict-idle-host="true"\] > \.agy-beta-ghost-overlay\[data-agy-ghost-phase="loading"\]\{inset-inline-end:34px\}/);
   let overlay = editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
   assert.ok(overlay);
   assert.equal(overlay.getAttribute('data-agy-ghost-phase'), 'loading');
+  assert.equal(overlay.getAttribute('aria-hidden'), 'true');
   assert.equal(overlay.querySelector('kbd.agy-ghost-tab'), null);
   const firstPhrase = overlay.querySelector('.agy-beta-ghost-label')?.textContent || '';
   assert.ok(firstPhrase.length > 0);
@@ -1992,6 +1998,7 @@ test('Loading placeholder waits 160ms grace, hides Tab badge, rotates every 2200
   assert.ok(overlay);
   assert.equal(overlay.getAttribute('data-agy-ghost-phase'), 'ready');
   assert.equal(overlay.querySelector('.agy-beta-ghost-label')?.textContent, '跑一下全量测试');
+  assert.equal(editorWrap.getAttribute('data-agy-ghost-active'), 'true');
   assert.equal(overlay.querySelector('kbd.agy-ghost-tab')?.textContent, 'Tab');
 
   // Empty resolution during loading removes loading overlay cleanly so native placeholder returns
@@ -3616,7 +3623,7 @@ test('composer prediction redacts credentials before DOM context truncation', as
 
 test('Composer inline refresh sits beside Tab when ready, whispers in corner when empty idle, hides while drafting, and never touches footer', async t => {
   const harness = createHarness({ betaComposerPredict: true }, { useFakeTimers: true });
-  const { h, document, api, env, requests, flushMicrotasks, timers } = harness;
+  const { h, document, api, env, requests, flushMicrotasks, timers, moInstances } = harness;
   const editor = h('div', { contenteditable: 'true', role: 'textbox' });
   const editorWrap = h('div', { className: 'relative w-full' }, editor);
   const model = h('button', { 'data-testid': 'model-selector-trigger' });
@@ -3671,9 +3678,22 @@ test('Composer inline refresh sits beside Tab when ready, whispers in corner whe
   await flushMicrotasks();
   assert.equal(requests.length, 1);
 
-  // Resolve prediction -> corner button hands off cleanly to inline button beside [Tab]
+  // A native composer menu takes precedence over the inline loading status and the result.
+  timers.advance(160);
+  assert.equal(editorWrap.querySelector('[data-agy-ghost-phase="loading"]')?.getAttribute('aria-hidden'), 'true');
+  assert.equal(editorWrap.getAttribute('data-agy-ghost-active'), 'true');
+  const mentions = h('div', { role: 'listbox' }, h('div', { role: 'option' }, 'File'));
+  inputBox.appendChild(mentions);
+  moInstances[0].trigger([{ type: 'childList', target: inputBox, addedNodes: [mentions] }]);
+  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
   pending.shift()({ ok: true, suggestion: '顺便跑一下单元测试' });
   await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  // Resolve prediction -> corner button hands off cleanly to inline button beside [Tab]
+  mentions.remove();
+  controller.sync();
   assert.equal(editorWrap.querySelectorAll('[data-testid="agy-predict-refresh-trigger"]').length, 1);
   const ghost = editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
   assert.ok(ghost);
@@ -3711,9 +3731,25 @@ test('Composer inline refresh sits beside Tab when ready, whispers in corner whe
   assert.equal(requests[1].params.previousSuggestion, '顺便跑一下单元测试');
   assert.equal(editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]')?.getAttribute('aria-busy'), 'true');
 
+  timers.advance(160);
+  assert.ok(editorWrap.querySelector('[data-agy-ghost-phase="loading"]'));
+  const beforeInput = { type: 'beforeinput', inputType: 'insertText', target: editor };
+  document.dispatchEvent(beforeInput);
+  assert.equal(beforeInput.defaultPrevented, false);
+  assert.equal(editorWrap.hasAttribute('data-agy-ghost-active'), false);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  editor.textContent = 'hello';
+  document.dispatchEvent({ type: 'input', target: editor });
   pending.shift()({ ok: true, suggestion: '顺手检查一下边界条件' });
   await flushMicrotasks();
-  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '顺手检查一下边界条件');
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]'), null);
+  editor.textContent = '';
+  document.dispatchEvent({ type: 'input', target: editor });
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click' });
+  await flushMicrotasks();
+  pending.shift()({ ok: true, suggestion: '顺手检查一下边界条件' });
+  await flushMicrotasks();
 
   // Press Escape -> dismisses ghost, restores quiet corner trigger so user can re-roll later
   document.activeElement = editor;
@@ -3806,4 +3842,61 @@ test('Issue #458: intent prediction extracts mixed planner + unmarked final repl
     assert.equal(seenTarget, toolbar, 'finalResponseText must be scoped strictly to cascade-system-message-toolbar');
     assert.equal(requests[0].params.turns[0].assistant, '### 完成\n- 修改了 `lib/session-parser.mjs`');
   }
+});
+
+test('Issue #508: side-question-tab-conversation thinking block and activity steps translate when conversation-view is also present', async (t) => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaThinkingTranslate: true,
+    betaActivityTranslate: true,
+    betaThinkingDisplay: 'replace',
+    betaThinkingTrigger: 'auto'
+  });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+
+  const mainView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Main chat prompt')
+  );
+  const sideMd = h('div', { 'data-markdown-root': 'true' },
+    h('p', {}, 'Checking side question context.')
+  );
+  const sideStepSpan = h('span', { title: 'Reading side question files' }, 'Reading side question files');
+  const sideTab = h('div', { 'data-testid': 'side-question-tab-conversation' },
+    h('div', {},
+      h('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' }, 'Thought for 1s'),
+      h('div', {}, sideMd)
+    ),
+    h('div', { 'data-testid': 'step-plan' },
+      h('div', { 'data-testid': 'step-plan-item' }, sideStepSpan)
+    )
+  );
+  document.body.appendChild(mainView);
+  document.body.appendChild(sideTab);
+
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.translateThinking') {
+      return { ok: true, text: '正在检查侧面提问上下文。', cached: false, engineUsed: 'free' };
+    }
+    if (method === 'beta.translateBatch') {
+      return {
+        ok: true,
+        engineUsed: 'free',
+        results: (params?.texts || []).map(() => ({ text: '正在读取侧面提问文件', cached: false, skipped: false }))
+      };
+    }
+    return { ok: true };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  assert.equal(requests.filter(r => r.method === 'beta.translateThinking').length, 1);
+  assert.equal(sideMd.getAttribute('data-agy-translate-hidden'), 'true');
+  assert.equal(sideTab.querySelector('.agy-beta-translate-body')?.textContent, '正在检查侧面提问上下文。');
+
+  await new Promise(resolve => setTimeout(resolve, 70));
+  await flushMicrotasks();
+  assert.equal(sideStepSpan.textContent, '正在读取侧面提问文件');
 });

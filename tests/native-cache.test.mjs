@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,readdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {createNativeDeclarationCache,declaredNativeNames} from '../lib/native-cache.mjs';
+import {createNativeBindingHintCache,createNativeDeclarationCache,declaredNativeNames} from '../lib/native-cache.mjs';
 
 test('component cache reuses validated names across reconnects and processes, but refreshes changed builds',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'agy-component-cache-'));let parses=0;
@@ -56,5 +56,42 @@ test('component discovery falls back to page-context fetch when direct Node requ
     });
     assert.equal(fallbackCalls,1);
     assert.deepEqual(names,['PageBound']);
+  }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('binding hint cache validates version/sourceHash/bindingsHash, persists across restarts, and clears cleanly',async()=>{
+  const directory=mkdtempSync(join(tmpdir(),'agy-binding-hints-'));
+  const source='var Alpha=1; function Beta(){}';
+  const discover=createNativeDeclarationCache({directory,request:async()=>({status:200,source,headers:{etag:'"v1"'}})});
+  try{
+    const names=await discover('https://127.0.0.1:1',{version:'2.39.0'});
+    assert.deepEqual(names,['Alpha','Beta']);
+    assert.match(names.sourceHash,/^[a-f0-9]{64}$/);
+
+    const hints=createNativeBindingHintCache({directory});
+    assert.equal(hints.read({version:'2.39.0',sourceHash:names.sourceHash,bindingsHash:'1234567890abcdef'}),null);
+    assert.equal(hints.write({
+      version:'2.39.0',
+      sourceHash:names.sourceHash,
+      bindingsHash:'1234567890abcdef',
+      closedScope:true,
+      resolvedNames:['Alpha','Beta','__agyInvalid','bad-name'],
+      hookNames:['Beta','return']
+    }),true);
+
+    const reloaded=createNativeBindingHintCache({directory}).read({
+      version:'2.39.0',
+      sourceHash:names.sourceHash,
+      bindingsHash:'1234567890abcdef'
+    });
+    assert.deepEqual(reloaded,{closedScope:true,resolvedNames:['Alpha','Beta'],hookNames:['Beta','return']});
+
+    // Changed sourceHash or bindingsHash must auto-invalidate stale hints
+    assert.equal(hints.read({version:'2.39.0',sourceHash:'0'.repeat(64),bindingsHash:'1234567890abcdef'}),null);
+    assert.equal(hints.read({version:'2.39.0',sourceHash:names.sourceHash,bindingsHash:'fedcba0987654321'}),null);
+
+    createNativeBindingHintCache({directory}).clear({version:'2.39.0'});
+    assert.equal(hints.read({version:'2.39.0',sourceHash:names.sourceHash,bindingsHash:'1234567890abcdef'}),null);
+    assert.equal(createNativeBindingHintCache({directory}).read({version:'2.39.0',sourceHash:names.sourceHash,bindingsHash:'1234567890abcdef'}),null);
   }finally{rmSync(directory,{recursive:true,force:true});}
 });

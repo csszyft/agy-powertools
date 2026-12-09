@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -1531,4 +1531,154 @@ test('Issue #420: auto-translates new pinned and mid-flight pinned conversations
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Issue #491: watcher ignores .db-shm, 0-byte .db-wal, historical .db files, and ListConversations scan bursts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-491-'));
+  try {
+    let curNow = Date.parse('2026-12-09T10:00:00Z');
+    const enabledSince = curNow;
+    // Create a historical subagent .db (older than enabledSince) and a 0-byte .db-wal on disk
+    const oldDb = join(dir, 'subagent-old.db');
+    writeFileSync(oldDb, 'sqlite-dummy');
+    const oldDate = new Date(enabledSince - 3600_000);
+    utimesSync(oldDb, oldDate, oldDate);
+    for (const filename of ['subagent-in-scan.db', 'subagent-tail.db']) {
+      const path = join(dir, filename);
+      writeFileSync(path, 'sqlite-dummy');
+      const recentDate = new Date(enabledSince - 1000);
+      utimesSync(path, recentDate, recentDate);
+    }
+    writeFileSync(join(dir, 'subagent-zero.db-wal'), '');
+
+    const store = new Map([['previously-ignored', {
+      id: 'previously-ignored',
+      metadata: { createTime: oldDate.toISOString() }
+    }]]);
+    const ignoredPb = join(dir, 'previously-ignored.pb');
+    writeFileSync(ignoredPb, 'conversation');
+    utimesSync(ignoredPb, oldDate, oldDate);
+    let listCalls = 0;
+    let watchCb = null;
+    const watcher = { closed: false, unref() {}, on() {}, close() { this.closed = true; } };
+    const tickMicro = async () => { for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r)); };
+
+    const renamer = createConversationTitleAutoRenamer({
+      getSettings: () => ({ enabled: true, language: 'zh-CN', betaSidebarTitleTranslate: true, betaSidebarTitleTranslateSince: enabledSince, betaThinkingEngine: 'free' }),
+      translator: { async translate({ text }) { return { ok: true, text: `译:${text}` }; } },
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42000', ANTIGRAVITY_CSRF_TOKEN: 'tok-491' },
+      dataDir: dir,
+      conversationsDir: dir,
+      watchDir: (_p, _opts, cb) => { watchCb = cb; return watcher; },
+      pollIntervalMs: 4000,
+      now: () => curNow,
+      fetcher: async (url) => {
+        const method = String(url).split('/').pop();
+        if (method === 'ListConversations') {
+          listCalls += 1;
+          // Simulate ListConversations opening historical subagent DBs during the scan
+          watchCb?.('rename', 'subagent-in-scan.db-shm');
+          watchCb?.('change', 'subagent-in-scan.db');
+          return { ok: true, status: 200, async json() { return { conversations: [...store.values()] }; } };
+        }
+        throw new Error(`Unexpected ${method}`);
+      }
+    });
+
+    renamer.sync();
+    await tickMicro();
+    assert.equal(listCalls, 1);
+
+    // Tail events arriving within post-ListConversations cooldown window (500ms after poll) must not re-trigger
+    curNow += 500;
+    watchCb('rename', 'subagent-tail.db-shm');
+    watchCb('change', 'subagent-tail.db');
+    curNow += 10_000;
+    t.mock.timers.tick(10_000);
+    await tickMicro();
+    assert.equal(listCalls, 1, 'ListConversations self-generated scan noise must not re-trigger polling');
+
+    // Even after cooldown expires, .db-shm, 0-byte .db-wal, and historical .db files must trigger zero RPCs
+    watchCb('rename', 'unlisted-subagent-123.db-shm');
+    watchCb('change', 'subagent-zero.db-wal');
+    watchCb('change', 'subagent-old.db');
+    watchCb('change', 'previously-ignored.pb');
+    curNow += 30_000;
+    t.mock.timers.tick(30_000);
+    await tickMicro();
+    assert.equal(listCalls, 1, '.db-shm, 0-byte .db-wal, and historical .db files must trigger zero RPCs');
+
+    // A later write to the same ignored DB must wake the renamer.
+    const newDate = new Date(curNow);
+    utimesSync(oldDb, newDate, newDate);
+    watchCb('change', 'subagent-old.db');
+    curNow += 2000;
+    t.mock.timers.tick(2000);
+    await tickMicro();
+    assert.equal(listCalls, 2, 'An ignored conversation with a newer mtime must be re-evaluated');
+
+    curNow += 5000;
+    t.mock.timers.tick(5000);
+    utimesSync(ignoredPb, new Date(curNow), new Date(curNow));
+    watchCb('change', 'previously-ignored.pb');
+    curNow += 2000;
+    t.mock.timers.tick(2000);
+    await tickMicro();
+    assert.equal(listCalls, 3, 'An ignored .pb file with a newer mtime must be re-evaluated');
+
+    renamer.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #491: coalesces new conversation files seen during a scan and its cooldown', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const dir = mkdtempSync(join(tmpdir(), 'agy-title-deferred-'));
+  const { promise: firstList, resolve: finishFirstList } = Promise.withResolvers();
+  const emptyList = { ok: true, status: 200, async json() { return { conversations: [] }; } };
+  let curNow = Date.now();
+  let listCalls = 0;
+  let watchCb;
+  const renamer = createConversationTitleAutoRenamer({
+    getSettings: () => ({ enabled: true, language: 'zh-CN', betaSidebarTitleTranslate: true }),
+    env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42000', ANTIGRAVITY_CSRF_TOKEN: 'tok-491' },
+    dataDir: dir,
+    conversationsDir: dir,
+    watchDir: (_path, _options, cb) => { watchCb = cb; return { close() {} }; },
+    now: () => curNow,
+    fetcher: async () => (++listCalls === 1 ? firstList : emptyList)
+  });
+  t.after(() => {
+    renamer.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const addConversation = filename => {
+    writeFileSync(join(dir, filename), 'conversation');
+    watchCb('rename', filename);
+    watchCb('change', filename);
+  };
+  const advance = async ms => {
+    curNow += ms;
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+
+  renamer.sync();
+  addConversation('during-scan.pb');
+  await advance(5000);
+  assert.equal(listCalls, 1);
+  finishFirstList(emptyList);
+  await advance(0);
+  await advance(1499);
+  assert.equal(listCalls, 1);
+  await advance(1);
+  assert.equal(listCalls, 2);
+  addConversation('during-cooldown.pb');
+  addConversation('also-during-cooldown.pb');
+  await advance(1500);
+  assert.equal(listCalls, 3);
+  await advance(30_000);
+  assert.equal(listCalls, 3);
 });

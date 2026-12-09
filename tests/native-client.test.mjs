@@ -2317,3 +2317,53 @@ test('Issue #470: defaultBranchTitle and editText follow Powertools language whe
     /Attendez la fin du tour en cours avant de modifier ce message\./
   );
 });
+
+test('executionState surfaces active parallel tool and waiting tool even when a later sibling step already completed', () => {
+  const reduxStore = { getState: () => ({ trajectorySummaries: { summaries: {} } }), dispatch() {} };
+  let snapshot = {
+    conversationId: 'conv-parallel',
+    status: 2,
+    turns: [{ startStepIndex: 10 }],
+    trajectorySlice: {
+      stepsSlice: { startIndex: 10 },
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3 },
+        { step: { case: 'plannerResponse', value: { toolCalls: [{ name: 'update_focus' }, { name: 'run_command' }, { name: 'read_file' }] } }, status: 3 },
+        { step: { case: 'generic', value: {} }, status: 2, metadata: { toolCall: { name: 'update_focus' } } },
+        { step: { case: 'generic', value: {} }, status: 2, metadata: { toolCall: { name: 'run_command', id: 'command-call' } } },
+        { step: { case: 'generic', value: {} }, status: 3, metadata: { toolCall: { name: 'read_file' } } }
+      ]
+    }
+  };
+  const element = {
+    '__reactFiber$fixture': {
+      tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } },
+      return: { tag: 10, type: {}, memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => snapshot } } } } }, return: null }
+    }
+  };
+  const context = vm.createContext({ document: { querySelector: () => element, querySelectorAll: () => [element] } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+
+  const runningExec = JSON.parse(JSON.stringify(context.__agyNativeAdapter.executionState('conv-parallel')));
+  assert.equal(runningExec.live.lastStatus, 3);
+  assert.equal(runningExec.live.activeToolName, 'run_command');
+  assert.equal(runningExec.live.activeToolCallId, 'command-call');
+  assert.equal(runningExec.live.toolName, 'run_command');
+
+  snapshot = {
+    ...snapshot,
+    trajectorySlice: {
+      stepsSlice: { startIndex: 10 },
+      stepsInSlice: [
+        { step: { case: 'userInput', value: {} }, status: 3 },
+        { step: { case: 'plannerResponse', value: { toolCalls: [{ name: 'run_command' }, { name: 'read_file' }] } }, status: 3 },
+        { step: { case: 'generic', value: {} }, status: 9, metadata: { toolCall: { name: 'run_command' } } },
+        { step: { case: 'generic', value: {} }, status: 3, metadata: { toolCall: { name: 'read_file' } } }
+      ]
+    }
+  };
+  const waitingExec = JSON.parse(JSON.stringify(context.__agyNativeAdapter.executionState('conv-parallel')));
+  assert.equal(waitingExec.live.waiting, true);
+  assert.equal(waitingExec.live.toolName, 'run_command');
+  assert.equal(waitingExec.live.activeToolName, undefined);
+});

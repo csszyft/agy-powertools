@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdirSync,mkdtempSync,rmSync,utimesSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {classifyRetryReason,isStreamStallError,parseUpdateSteps,readProgress,resolveTurnExecution} from '../lib/progress.mjs';
+import {classifyRetryReason,isStreamStallError,parseUpdateFocus,parseUpdateSteps,readProgress,resolveTurnExecution} from '../lib/progress.mjs';
 
 test('native execution outranks request errors and intermediate text, with conversation and turn guards',()=>{
   const turn={stepIndexStart:10,status:'error',completedAtMs:2000},execution={conversationId:'current',turnStartStepIndex:10,status:2,terminationReason:1};
@@ -383,4 +383,68 @@ test('Issue #389: resolveTurnExecution clears stale disk running/canceling turns
   assert.equal(resolveTurnExecution(runningTurn, { conversationId: 'c1', status: 1, turnStartStepIndex: null, activeSubagents: [{ title: 'Worker', status: 'running' }] }, 'c1'), runningTurn);
   assert.equal(resolveTurnExecution(runningTurn, { conversationId: 'c1', status: 1, turnStartStepIndex: null, live: { waiting: true } }, 'c1'), runningTurn);
   assert.equal(resolveTurnExecution(runningTurn, { conversationId: 'c1', status: 1, turnStartStepIndex: 0 }, 'c1'), runningTurn);
+});
+
+test('parseUpdateFocus and readProgress handle update_focus, parallel running tools, and active planner tool calls',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'agy-progress-focus-'));
+  try{
+    const steps=[
+      {step_index:2,type:'PLANNER_RESPONSE',tool_calls:[{name:'update_focus',args:{focus:'"Old turn focus"'}}]},
+      {step_index:10,type:'USER_INPUT'},
+      {step_index:11,type:'PLANNER_RESPONSE',tool_calls:[{name:'update_focus',args:{focus:'"Inspecting auth flow"'}}]},
+      {step_index:13,type:'PLANNER_RESPONSE',tool_calls:[{name:'default_api:update_focus',args:{focus:'Running verification suite'}}]}
+    ];
+    assert.equal(parseUpdateFocus(steps,10),'Running verification suite');
+    assert.equal(parseUpdateFocus(steps.slice(0,2),10),'');
+
+    const turn={
+      stepIndexStart:10,status:'running',startedAtMs:1000,
+      toolCalls:[
+        {id:'c0',toolName:'update_focus',itemLabel:'update_focus',startedAtIso:new Date(2000).toISOString(),completedAtIso:null},
+        {id:'c1',toolName:'read_file',itemLabel:'Read file A',startedAtIso:new Date(2250).toISOString(),completedAtIso:null},
+        {id:'c2',callId:'command-a',toolName:'run_command',itemLabel:'Run unit tests',startedAtIso:new Date(2500).toISOString(),completedAtIso:null},
+        {id:'c3',callId:'command-b',toolName:'run_command',itemLabel:'Run lint',startedAtIso:new Date(3000).toISOString(),completedAtIso:null}
+      ]
+    };
+
+    // 1. Parallel tool still running (activeToolName) overrides a finished trailing step (lastStatus=3)
+    const exec = {
+      conversationId:'c-focus',turnStartStepIndex:10,status:2,
+      live:{waiting:false,lastCase:'generic',lastStatus:3,hasThinking:false,hasResponse:false,toolCallCount:0,toolName:'run_command',activeToolName:'run_command',activeToolCallId:'command-b'}
+    };
+    const pParallel=readProgress(dir,'c-focus',[turn],steps,6000,null,exec);
+    assert.equal(pParallel.phase,'tool');
+    assert.equal(pParallel.phaseDetail,'Run lint');
+    assert.equal(pParallel.phaseStartedAtMs,3000);
+    assert.equal(pParallel.phaseElapsedMs,3000);
+    assert.equal(pParallel.focus,'Running verification suite');
+
+    const older=readProgress(dir,'c-focus',[turn],steps,6000,null,{...exec,live:{...exec.live,activeToolCallId:'command-a'}});
+    assert.equal(older.phaseDetail,'Run unit tests');
+    assert.equal(older.phaseStartedAtMs,2500);
+
+    const unseen=readProgress(dir,'c-focus',[turn],steps,6000,null,{...exec,live:{...exec.live,activeToolCallId:'command-c'}});
+    assert.equal(unseen.phaseDetail,'run_command');
+    assert.equal(unseen.phaseStartedAtMs,null);
+
+    const disk=readProgress(dir,'c-focus',[turn],steps,6000,null);
+    assert.equal(disk.phaseDetail,'Run lint');
+    assert.equal(disk.phaseStartedAtMs,3000);
+
+    // 2. Active plannerResponse dispatching tool calls reports tool phase instead of waiting-model
+    const idleToolsTurn={stepIndexStart:10,status:'running',startedAtMs:1000,toolCalls:[]};
+    const pDispatch=readProgress(dir,'c-focus',[idleToolsTurn],steps,6000,null,{
+      conversationId:'c-focus',turnStartStepIndex:10,status:2,
+      live:{waiting:false,lastCase:'plannerResponse',lastStatus:2,hasThinking:true,hasResponse:true,toolCallCount:2,toolName:'read_file'}
+    });
+    assert.equal(pDispatch.phase,'tool');
+    assert.equal(pDispatch.phaseDetail,'read_file');
+
+    // 3. PlannerResponse with toolCalls and no toolName falls back to streaming/thinking rather than waiting-model
+    const pDispatchStream=readProgress(dir,'c-focus',[idleToolsTurn],steps,6000,null,{
+      conversationId:'c-focus',turnStartStepIndex:10,status:2,
+      live:{waiting:false,lastCase:'plannerResponse',lastStatus:2,hasThinking:true,hasResponse:true,toolCallCount:1,toolName:''}
+    });
+    assert.equal(pDispatchStream.phase,'streaming');
+  }finally{rmSync(dir,{recursive:true,force:true});}
 });

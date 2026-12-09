@@ -73,8 +73,11 @@ test('update verification preserves the compatibility error in state and worker 
   const state = JSON.parse(readFileSync(join(s.paths.data, 'update-state.json'), 'utf8'));
   assert.equal(state.status, 'rolled-back');
   assert.equal(state.error, `新版本未能正常启动: ${compatibilityError}`);
-  assert.equal(error.mock.callCount(), 1);
-  assert.ok(error.mock.calls[0].arguments[0].includes(state.error));
+  const workerErrors = error.mock.calls
+    .map(call => String(call.arguments[0] ?? ''))
+    .filter(message => !/^\(node:\d+\)\s+[A-Za-z]*Warning:/.test(message));
+  assert.equal(workerErrors.length, 1, `unexpected console.error calls: ${JSON.stringify(workerErrors)}`);
+  assert.ok(workerErrors[0].includes(state.error));
   assert.equal(JSON.parse(readFileSync(join(s.paths.installed, 'plugin.json'), 'utf8')).version, older.version);
   assert.equal(existsSync(join(s.paths.data, 'install-recovery.json')), false);
 });

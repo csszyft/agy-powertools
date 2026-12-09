@@ -229,8 +229,10 @@ function fixture(t, steps, seed, { withPayload = false } = {}) {
     })).join('\n'));
     return parseSessionData('compact', { appDataDir: root, includeSessions: false, execution });
   };
+  const dbFile = join(root, 'conversations', 'compact.db');
+  let dbStamp = Date.now();
   const write = (seed, init = false) => {
-    const db = new DatabaseSync(join(root, 'conversations', 'compact.db'));
+    const db = new DatabaseSync(dbFile);
     try {
       if (init) {
         db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);');
@@ -264,6 +266,9 @@ function fixture(t, steps, seed, { withPayload = false } = {}) {
       seed({ chat, checkpoint, contextGen, checkpointSummary, stepTiming });
     } finally {
       db.close();
+      // Advance mtime explicitly so rapid SQLite rewrites within one Windows NTFS timer tick invalidate readDatabase cache.
+      dbStamp += 1000;
+      utimesSync(dbFile, new Date(dbStamp), new Date(dbStamp));
     }
   };
   write(seed, true);
@@ -382,9 +387,9 @@ test('pure /compact owns multiple checkpoint requests at inclusive bounds and ke
   }
   closeTo(standard.turns[1].costUsd, 2 * cp + fallbackCp);
   closeTo(standard.costUsd, 2 * chat + 6 * cp + fallbackCp);
-  const promo = pricedSession(parsed, rates, { pricingMode: 'promo' });
-  closeTo(promo.turns[1].costUsd, cp + fallbackCp);
-  closeTo(promo.costUsd, 2 * chat + 3 * cp + fallbackCp);
+  const legacyPromo = pricedSession(parsed, rates, { pricingMode: 'promo' });
+  closeTo(legacyPromo.turns[1].costUsd, 2 * cp + fallbackCp);
+  closeTo(legacyPromo.costUsd, 2 * chat + 6 * cp + fallbackCp);
   const beforeNext = parse(4);
   closeTo(pricedSession(beforeNext, rates, {}).turns[1].costUsd, standard.turns[1].costUsd);
   assert.equal(beforeNext.turns[1].status, 'complete');
@@ -1125,4 +1130,63 @@ test('Issue #458: resolveIntentTurns matches Markdown-formatted transcript repli
   // Negative guards still reject mismatched replies
   const wrongDom = [{ user, assistant: '总结\n完全不相关的回复。\n...\nconst ok = true;', stepIndex: 4 }];
   assert.strictEqual(await resolveIntentTurns('intent-md', wrongDom, root), wrongDom);
+});
+
+test('buildSessionSnapshot requires a matching SQLite tool call ID before transcript flushes GENERIC results', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-inflight-tool-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cid = 'conv-inflight';
+  const logs = join(dir, 'brain', cid, '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  mkdirSync(join(dir, 'conversations'), { recursive: true });
+
+  writeFileSync(join(logs, 'transcript.jsonl'), [
+    { step_index: 0, type: 'USER_INPUT', content: 'run tests' },
+    {
+      step_index: 1,
+      type: 'PLANNER_RESPONSE',
+      content: '',
+      tool_calls: [
+        { name: 'update_focus', args: { focus: '"Running verification checks"' } },
+        { name: 'run_command', args: { CommandLine: 'npm test', toolSummary: 'Run test suite' } }
+      ]
+    },
+    { step_index: 2, type: 'GENERIC', content: 'OK' }
+  ].map(s => JSON.stringify(s)).join('\n') + '\n');
+
+  const startedAt = seconds => field(32, uint(1, epoch + seconds));
+  const db = new DatabaseSync(join(dir, 'conversations', `${cid}.db`));
+  db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);');
+  db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB);');
+  const insertStep = db.prepare('INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)');
+  insertStep.run(0, 14, 3, pack(time(0), end(1)));
+  insertStep.run(1, 15, 3, pack(time(1), end(2)));
+  const toolCall = (id, name) => pack(field(1, id), field(2, name));
+  db.prepare('UPDATE steps SET step_payload = ? WHERE idx = 1').run(field(20, pack(
+    field(7, toolCall('focus-call', 'update_focus')),
+    field(7, toolCall('command-call', 'run_command'))
+  )));
+  insertStep.run(2, 132, 3, pack(time(2), startedAt(2), end(3), field(4, toolCall('focus-call', 'update_focus'))));
+  // Step 3 (run_command) is currently running in DB (startedMs set, completedMs absent) and not yet in transcript.jsonl
+  insertStep.run(3, 132, 2, pack(time(2), startedAt(3), field(4, toolCall('command-call', 'run_command'))));
+
+  const snap = parseSessionData(cid, { includeSessions: false, strict: true, includeToolDetails: false, appDataDir: dir });
+  assert.equal(snap.progress.status, 'running');
+  assert.equal(snap.progress.focus, 'Running verification checks');
+  assert.equal(snap.progress.phase, 'tool');
+  assert.equal(snap.progress.phaseDetail, 'Run test suite');
+  assert.equal(snap.progress.recentActivity.length, 2);
+  assert.equal(snap.progress.recentActivity[0].status, 'complete');
+  assert.equal(snap.progress.recentActivity[1].status, 'running');
+  assert.equal(snap.progress.recentActivity[1].label, 'Run test suite');
+  assert.equal(snap.progress.phaseStartedAtMs, (epoch + 3) * 1000);
+
+  // An adjacent tool of the same name can still belong to another planner response.
+  db.prepare('UPDATE steps SET metadata = ? WHERE idx = 3')
+    .run(pack(time(2), startedAt(4), field(4, toolCall('unrelated-command', 'run_command'))));
+  db.close();
+  readDatabase(dir, cid, { force: true });
+  const unrelated = parseSessionData(cid, { includeSessions: false, strict: true, includeToolDetails: false, appDataDir: dir });
+  assert.equal(unrelated.progress.recentActivity[1].status, 'recorded');
+  assert.notEqual(unrelated.progress.phaseStartedAtMs, (epoch + 4) * 1000);
 });

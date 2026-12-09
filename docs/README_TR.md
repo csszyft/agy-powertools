@@ -139,6 +139,12 @@ Powertools, aynı yerel ayarları ve kullanım verilerini paylaşan **Kararlı**
 2. **Güncelleme kanalı** seçeneğini **Beta** veya **Kararlı** olarak değiştirin, ardından yüklemek için **Güncellemeleri denetle** düğmesine tıklayın.
 3. Beta'dan Kararlı kanala dönmek **zorunlu sürüm düşürme yapmaz**. Daha yeni bir Kararlı sürüm yayınlanana kadar eklenti mevcut derlemede kalır. Kanal değişikliği ayarları, kayıtlı hesapları ve yerel kullanım geçmişini korur.
 
+### v2.21 Beta sürümündeki yenilikler
+
+- **İstem Kitaplığı** varsayılan olarak açıktır. Yazım kutusunun `+` menüsünden istem ekleyebilir veya seçili metne sağ tıklayıp kaydedebilirsiniz.
+- **Proje sıralama ve ışık önizlemesi**: Kenar çubuğu projelerini baştaki sayılara göre doğal sırayla düzenleme (tek tıkla artan/azalan geçişi ve otomatik yerleştirme) ile ayarlarda yazım kutusu ışık çerçevesi için canlı önizleme.
+- **Harici alt ajan geliştirmeleri**: İsteğe bağlı izole Git worktree ile fark, birleştirme ve temizleme araçları; Direct-API çalışanları için yerel görsel ekleri ve salt okunur yerel beceri klasörleri; çalışan görevleri isteğe bağlı durdurma.
+
 ### v2.20.0 Kararlı Sürümdeki Yenilikler
 
 `v2.20.0-beta.x` sürümündeki aşağıdaki özellikler artık `v2.20.0` Kararlı sürümde yer almaktadır (yeni deneysel özellikler önce `v2.21.0-beta.x` kanalında yayınlanacaktır):
@@ -245,7 +251,8 @@ Tüm seçenekler **Powertools -> Ayarlar** altındaki 6 kategorili sekmede canl�
 | Ayar | Varsayılan | Açıklama |
 | --- | --- | --- |
 | Harici kullanım kaynaklarını birleştir | CLI açık / diğerleri kapalı | `agy` CLI kullanımını birleştirir; Beta bağımsız CLI anahtarı, yerel T3 Code ACP ve güvenlik ön denetimi modelleri ekler |
-| Maliyet temeli / Token birimi / Para birimi | Standart / `K/M/B` / `USD` | Standart/promosyon tarifeleri, kompakt/Çince birimler ve canlı kurlu 16 para birimi seçin |
+| Token birimi / Para birimi | `K/M/B` / `USD` | Herkese açık standart API tarifeleriyle maliyet tahmini, kısaltılmış veya Çince birimler ve güncel kurlarla 16 para birimi |
+| İstem Kitaplığı | Açık | Yazım kutusunun `+` menüsünde “İstem Ekle”yi seçin. Seçili metne sağ tıklayıp “İstem Olarak Kaydet”i seçin |
 | Bağlam halkası / Hız ve istatistikler | Açık | Anlamsal, soluk veya yalnızca simge stilleriyle bağlam dökümü ve hız göstergesi |
 | Yazım kutusu kota göstergesi | Kapalı | Bağlam halkasının yanında `Otomatik`, `5s`, `Haftalık` veya eş merkezli `5s + Haftalık` kota gösterir |
 | Görev ilerlemesi / Genel Bakış kotası | Açık / Kapalı | 3D küre (ayrıca kapatılabilir), 20 noktalı ilerleme çubuğu, adım listesi ve hesap/Codex kotaları |
@@ -312,11 +319,43 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **[agy-powertools-mods-windows-tray](https://github.com/Arcueid77/agy-powertools-mods-windows-tray)** (geliştirici: [`@Arcueid77`](https://github.com/Arcueid77), [Releases](https://github.com/Arcueid77/agy-powertools-mods-windows-tray/releases)): Küçültülen Antigravity pencerelerini sistem tepsisine gizleyip istendiğinde geri yükleyen isteğe bağlı Windows x64 tepsi yardımcısı.
 - **[agy-powertools-mods-agent-commander](https://github.com/buguoshixc/agent-commander)** (geliştirici: [`@buguoshixc`](https://github.com/buguoshixc), [Releases](https://github.com/buguoshixc/agent-commander/releases)): Yerel ACP/CLI kodlama ajanlarını (DSH, Qoder Desktop/CLI, OpenCode, Gemini CLI) Powertools alt ajanlarına ve resmi MCP aracına bağlar.
 
-**Tamamlayıcı uzantı geliştirme**: [Tamamlayıcı Eklenti Geliştirme Rehberi](COMPANION_PLUGINS.md) belgesine bakın. Yeni uzantılar `agy-powertools-mods-<slug>` dizin ve kimlik adlandırma kuralına uymalı, Powertools dosyalarını değiştirmeden `~/.gemini/config/plugins/` altına yan yana kurulmalı, enjekte edilen DOM köklerini `data-agy-ext-root` ile işaretlemeli ve paylaşılan tema CSS değişkenleri ile sağlayıcı üst verilerini salt okunur kipte okumalıdır. Ayarlar dizininde yer almak için kaydınızı `plugins/registry.json` dosyasına ekleyen bir pull request açın.
+**Tamamlayıcı uzantı geliştirme**: [Tamamlayıcı Eklenti Geliştirme Rehberi](COMPANION_PLUGINS.md) belgesine bakın.
 
 ---
 
 ## Sürüm Notları
+
+### v2.21.0-beta.2
+
+**Yeni özellikler**
+- **sidebar** Kenar çubuğu projeleri için ada göre doğal sıralama eklendi (sayısal önekler sayı değerine göre, eklenti projeleri her zaman sonda); kenar çubuğu menüsünde ve ayarlarda tek tıkla artan/azalan değiştirme ile yeni veya yeniden adlandırılan projeleri otomatik yerleştirme (#490)
+- **subagents** Harici alt ajanların ana çalışma kopyasını ezmeden paralel düzenleme yapabilmesi için isteğe bağlı izole Git worktree modu ile diff, birleştirme ve temizleme araçları eklendi (#465, PR #498)
+- **subagents** Direct-API çalışanları için yerel görsel ekleri ve salt okunur yerel beceri dizinleri desteklendi; çalışan görevleri istendiğinde durdurma aracı eklendi (PR #501, PR #509, PR #510)
+- **ui** Ayarlardaki çalışma ışığı çerçevesine renk, hız ve kalınlık değişimlerini anında gösteren canlı önizleme eklendi (PR #489)
+- **quota** Orca harici kaynak hesap e-postası otomatik algılanır, kaynak başına kota eşleştirme anahtarı ve %100 sıfırlama döngüsü düzeltmesi eklendi (PR #503)
+
+**Düzeltmeler**
+- **perf** Otomatik yeni sohbet başlığı çevirisi açıkken oluşan arka plan yüksek CPU döngüsü giderildi (#491, PR #506) ve Antigravity 2.39 başlangıç bağlantısı hızlandırıldı (PR #505)
+- **subagents** Ana süreç beklenmedik biçimde kapandığında çalışıyor durumunda takılı kalan harici alt ajanlar artık durdurulup temizlenebilir (#496, #515, PR #504); Direct-API varsayılan adım sınırı kaldırılıp art arda tekrarlanan hatalarda otomatik durdurma eklendi (#499); alınan modellerin bağlam ve çıktı sınırları korunur ve Anthropic varsayılan çıktı sınırı 16.384'e çıkarıldı (#512, #514)
+- **progress** Genel bakışta paralel araç süre ölçümü, etkin araç takibi ve yinelenen rozetler düzeltildi (PR #513)
+- **proxy** Proxy TLS el sıkışma zaman aşımı artırıldı ve geçici bağlantı kopmalarında otomatik yeniden deneme eklendi (PR #500)
+- **i18n** Yan sorularda (`/btw`) düşünme blokları ve adım özetleri çeviri kapsamına alındı (#508, PR #511) ve Geleneksel Çince ana ekran etiketleri tamamlandı (#497)
+- **ui** Arayüz anahtarları kapatıldığında kalan halka, genel bakış sabitleme ve başlık değişiklikleri temizlendi (PR #502); macOS'ta boşluk veya ASCII dışı karakter içeren dosya yollarını kopyalama sorunu giderildi (#507)
+
+### v2.21.0-beta.1
+
+**Yeni özellikler**
+- **prompts** Yazım kutusunun yerleşik `+` menüsüne “İstem Ekle” seçeneği eklendi. İki sütunlu küçük panelde istem arayabilir, gruplandırabilir, önizleyebilir, ekleyebilir, düzenleyebilir, silebilir ve JSON biçiminde içe veya dışa aktarabilirsiniz. Seçili metne sağ tıklayarak “İstem Olarak Kaydet”i de seçebilirsiniz (PR #460 temel alınmıştır)
+- **sidebar** Kenar çubuğundaki izleme grubu, her öğeyi tek satırda gösterebilir. Başlık rengi, bölüm aralıkları ve açılıp kapanma davranışı Antigravity 2.39’un yerleşik kenar çubuğuyla uyumlu hale getirildi (#480)
+- **proxy** Bağımsız proxy ayarlarında harici alt ajanların eklentinin proxy’sini kullanıp kullanmayacağını seçebilirsiniz (#481)
+
+**Düzeltmeler**
+- **quota** Bazı isteklerin fiyatı eksik olsa da haftalık kota maliyet tahmini görünür kalır ve kullanım geç kaydedildiğinde yeniden güncellenir. Gemini 3.5 / 3.7 Flash için herkese açık standart tarifeler eklendi ve süresi dolan lansman tarifesi seçeneği kaldırıldı
+- **i18n** Antigravity 2.39’un yerleşik sistem bağlam menüleri 13 dile çevrildi (PR #486). Kenar çubuğundaki izleme alt menüsünde tıklama sorunları ve farklı dillerin bir arada görünmesi düzeltildi (PR #484)
+- **subagents** Takip sorularındaki izin değişiklikleri, harici alt ajanın etkin oturumuna uygulanır. Yerleşik otomatik uyandırma yeniden çalışır (#479). DeepSeek V4’ün bir milyon tokenlık bağlamı tanınır ve önceden yapılan bağlam sıkıştırması başarısız olduğunda oturum takılmaz (PR #483)
+- **ui** Niyet tahmini yüklenirken gösterilen bildirim, yeni bir satır eklemeden yazım kutusunun içinde görünür (#480)
+- **update** Yarım kalan uygulama içi güncellemelerden kurtarma ve çalışma durumu denetimi iyileştirildi (#477). Antigravity 2.39 başlatma hatalarından sonra kurtarma ve önbellekteki kota verilerinin korunması iyileştirildi (#478). Hesap değiştirme başarısız olduğunda bildirimde bunun nedeni gösterilir (PR #482)
+- **sidecar** Pencere gizlendiğinde arka plan denetimleri duraklatılır ve bağlantı noktasına erişilemediğinde yeniden deneme aralığı uzatılır (PR #485)
 
 ### v2.20.0
 

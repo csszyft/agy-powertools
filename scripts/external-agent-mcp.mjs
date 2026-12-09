@@ -11,9 +11,11 @@ import {
 import {
   createExternalAgentService,
   DEFAULT_WORKER_TIMEOUT_MS,
+  isSameWorkerRun,
   MAX_WORKER_TIMEOUT_MS,
   normalizeConversationId,
   parseExternalTarget,
+  readExternalSubagentSettings,
   resolveParentConversationId
 } from '../lib/external-agent.mjs';
 import {
@@ -41,6 +43,9 @@ export const DEFAULT_WAIT_MS = 120_000;
 export const MIN_WAIT_MS = 50;
 export const MAX_WAIT_MS = 150_000;
 export const MAX_FINISHED_BACKGROUND_JOBS = 64;
+export const STOP_WORKER_SETTLE_TIMEOUT_MS = 2_000;
+const STOP_WORKER_POLL_MS = 25;
+const MAX_STOP_REASON_CHARS = 200;
 
 const STILL_RUNNING_MESSAGE = 'Worker is still running in the background. Call external_worker_run({ sessionId, waitOnly: true }) to continue waiting without restarting.';
 const LIST_WORKERS_WAIT_HINT = 'Active workers continue running in the background across MCP calls. Call external_wait_workers({ members, until: "all", waitMs: 0 }) to await a batch with coalesced native wakeup, or external_worker_run({ sessionId, waitOnly: true }) to continue waiting for any active worker without restarting it.';
@@ -216,13 +221,18 @@ export const TOOLS = [
           type: 'boolean',
           description: 'Disable native CLI session persistence and resume with Codex --ephemeral or Claude --no-session-persistence (Claude also omits prompt, steps, and output body from local run records).'
         },
+        isolateWorktree: {
+          type: 'boolean',
+          description: 'When true, run this worker inside a dedicated Git worktree (branch agy-worker/<sessionId>) so parallel writers never share one working tree, then merge it back with external_worktree_action. Requires a permission tier above read-only and a Git repository with at least one commit; cannot be combined with ephemeral: true. Follow-ups that omit cwd keep working inside the same worktree.'
+        },
         maxSteps: {
           type: 'integer',
-          description: 'Maximum multi-turn tool steps for Direct-API targets (default 12, max 32).'
+          minimum: 0,
+          description: 'Maximum multi-turn tool steps for Direct-API targets. Use a positive integer to set a limit or 0 for unlimited steps (default).'
         },
         timeoutMs: {
           type: 'integer',
-          description: 'Optional total background worker execution timeout in milliseconds (default 1800000 = 30 min, clamped up to 3600000 = 60 min). Decoupled from per-call waitMs.'
+          description: `Optional total background worker execution timeout in milliseconds (default ${DEFAULT_WORKER_TIMEOUT_MS} = 2 hours, clamped up to ${MAX_WORKER_TIMEOUT_MS} = 4 hours). Decoupled from per-call waitMs.`
         },
         idleTimeoutMs: {
           type: 'integer',
@@ -306,6 +316,59 @@ export const TOOLS = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: 'external_stop_worker',
+    description: 'Stop a running external worker by sessionId in the current verified conversation. A completed, aborted, or unknown worker is an idempotent no-op. Returns the actual status after briefly waiting for shutdown.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: {
+          type: 'string',
+          description: 'Session ID of the external worker to stop, as returned by external_worker_run or external_list_workers.'
+        },
+        reason: {
+          type: 'string',
+          description: 'Optional short reason for stopping the worker, echoed back in the response.'
+        }
+      },
+      required: ['sessionId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'external_worktree_action',
+    description: 'Inspect, merge, or discard the isolated Git worktree created by external_worker_run({ isolateWorktree: true }). action "diff" returns changedFiles, aheadCommits, hasUncommitted, statText and a diffPreview (with untracked text, binary and symlink entries) without touching the main workspace. action "merge" applies the worker branch back into the main repository: strategy "apply" (default) writes the patch into the working tree without staging it, and only ever falls back to git apply --3way after a clean --check; strategy "merge_commit" creates a real merge commit. On conflict the main workspace is left untouched (or the in-progress merge is aborted) and the worktree plus agy-worker/<sessionId> branch are preserved for inspection. action "discard" removes the worktree, its sidecar metadata file, and the agy-worker/<sessionId> branch; discarding an already closed worktree is idempotent. Merging or discarding is refused while that session is still running.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: {
+          type: 'string',
+          description: 'sessionId returned by external_worker_run for a worker that was launched with isolateWorktree: true.'
+        },
+        action: {
+          type: 'string',
+          enum: ['diff', 'merge', 'discard'],
+          description: 'diff inspects the worker diff, merge applies the worker branch into the main repository, discard removes the worktree and its branch.'
+        },
+        strategy: {
+          type: 'string',
+          enum: ['apply', 'merge_commit'],
+          description: 'Merge strategy for action "merge": "apply" (default) patches the working tree without staging, "merge_commit" creates a real merge commit.'
+        },
+        file: {
+          type: 'string',
+          description: 'Optional repository-relative file path to limit action "diff" to a single file.'
+        },
+        maxChars: {
+          type: 'integer',
+          minimum: 512,
+          description: 'Optional diffPreview character budget for action "diff" (clamped to 512..500000, default 60000).'
+        }
+      },
+      required: ['sessionId', 'action'],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -370,6 +433,9 @@ function buildStillRunningPayload(sessionId, worker = null, job = null, wakeInfo
     role: worker?.role || job?.role || 'External Worker',
     backend,
     ...(target ? { target } : {}),
+    ...(worker?.worktree ? { worktree: worker.worktree } : {}),
+    ...(worker?.requestedCwd ? { requestedCwd: worker.requestedCwd } : {}),
+    ...(worker?.isolationFallbackReason ? { isolationFallbackReason: worker.isolationFallbackReason } : {}),
     ...(worker?.providerName ? { providerName: worker.providerName } : {}),
     model: worker?.model || '',
     phase: worker?.phase || 'running',
@@ -404,7 +470,11 @@ function buildStillRunningPayload(sessionId, worker = null, job = null, wakeInfo
 function normalizeDiskSessionResult(sessionId, session = null, worker = null) {
   const turns = Array.isArray(session?.turns) ? session.turns : [];
   const lastTurn = turns.length > 0 ? turns[turns.length - 1] : null;
-  const status = session?.status || worker?.status || 'completed';
+  const sessionStatus = typeof session?.status === 'string' ? session.status : '';
+  const workerStatus = typeof worker?.status === 'string' ? worker.status : '';
+  const status = (sessionStatus && sessionStatus !== 'running')
+    ? sessionStatus
+    : (workerStatus || sessionStatus || 'completed');
   const ok = status === 'completed';
   const backend = session?.backend
     || worker?.backend
@@ -479,6 +549,11 @@ function normalizeDiskSessionResult(sessionId, session = null, worker = null) {
     permission: session?.permission || worker?.permission || 'read-only',
     role: session?.role || worker?.role || 'External Worker',
     cwd: session?.cwd || worker?.cwd || '',
+    ...((session?.worktree || worker?.worktree) ? { worktree: session?.worktree || worker?.worktree } : {}),
+    ...((session?.requestedCwd || worker?.requestedCwd) ? { requestedCwd: session?.requestedCwd || worker?.requestedCwd } : {}),
+    ...((session?.isolationFallbackReason || worker?.isolationFallbackReason)
+      ? { isolationFallbackReason: session?.isolationFallbackReason || worker?.isolationFallbackReason }
+      : {}),
     text: finalText,
     finalText,
     touchedFiles,
@@ -624,11 +699,12 @@ export function createExternalAgentMcpServer({
     }
   }
 
-  function readDiskDetail(sessionId) {
+  function readDiskDetail(sessionId, worker = null) {
     if (typeof service.getSessionDetail !== 'function') return null;
     try {
       const res = service.getSessionDetail({ sessionId });
-      return res?.ok ? res.session : null;
+      if (!res?.ok || (worker && !isSameWorkerRun(worker, res.session))) return null;
+      return res.session;
     } catch {
       return null;
     }
@@ -677,7 +753,7 @@ export function createExternalAgentMcpServer({
         role: live.role || member.role || 'External Worker'
       };
     }
-    const disk = readDiskDetail(sid);
+    const disk = readDiskDetail(sid, live);
     if (live || disk) {
       const status = live?.status || disk?.status || 'completed';
       return {
@@ -942,7 +1018,7 @@ export function createExternalAgentMcpServer({
 
       latestWorker = statusRes.worker;
       if (latestWorker?.status !== 'running') {
-        const diskDetail = readDiskDetail(sessionId);
+        const diskDetail = readDiskDetail(sessionId, latestWorker);
         try { markBatchAcked({ dataDir, sessionId, runId: diskDetail?.runId || latestWorker?.runId || '', now }); } catch {}
         return normalizeDiskSessionResult(sessionId, diskDetail, latestWorker);
       }
@@ -965,7 +1041,7 @@ export function createExternalAgentMcpServer({
       ? service.getWorkerStatus({ sessionId })
       : null;
     if (finalStatus?.found && finalStatus.worker?.status !== 'running') {
-      const diskDetail = readDiskDetail(sessionId);
+      const diskDetail = readDiskDetail(sessionId, finalStatus.worker);
       try { markBatchAcked({ dataDir, sessionId, runId: diskDetail?.runId || finalStatus.worker?.runId || '', now }); } catch {}
       return normalizeDiskSessionResult(sessionId, diskDetail, finalStatus.worker);
     }
@@ -1015,7 +1091,7 @@ export function createExternalAgentMcpServer({
       }
 
       const live = readLiveWorker(sid);
-      const disk = live?.status === 'running' ? null : readDiskDetail(sid);
+      const disk = live?.status === 'running' ? null : readDiskDetail(sid, live);
       if (!live && !disk) {
         missing.push({
           sessionId: sid,
@@ -1061,7 +1137,7 @@ export function createExternalAgentMcpServer({
         trackedJobs.push(job);
       } else if (!job) {
         const live = readLiveWorker(m.sessionId);
-        const disk = live?.status === 'running' ? null : readDiskDetail(m.sessionId);
+        const disk = live?.status === 'running' ? null : readDiskDetail(m.sessionId, live);
         if ((live?.status || disk?.status) === 'running') {
           hasDiskPending = true;
         }
@@ -1310,6 +1386,88 @@ export function createExternalAgentMcpServer({
     };
   }
 
+  async function handleStopWorker(args, { signal, meta }) {
+    const sessionId = normalizeSafeSessionId(args.sessionId);
+    if (sessionId.length < 4) {
+      return { ok: false, code: 'invalid-session-id', error: 'sessionId must be 4 to 128 letters, digits, dashes, or underscores, starting with a letter or digit' };
+    }
+    const settings = readExternalSubagentSettings(dataDir);
+    if (!settings.enabled || !settings.externalSubagents) {
+      return { ok: false, code: 'disabled', error: 'Powertools external subagents are disabled in Settings.' };
+    }
+
+    const owner = normalizeConversationId(env.ANTIGRAVITY_CONVERSATION_ID) || resolveVerifiedWakeOwner({
+      dataDir,
+      toolName: 'external_stop_worker',
+      toolCallId: meta?.toolCallId ?? meta?.tool_call_id,
+      sessionId,
+      env,
+      now
+    }).conversationId;
+    if (!owner) {
+      return { ok: false, code: 'worker-owner-unverified', error: 'This conversation could not be verified. Use Stop in the Powertools UI.' };
+    }
+
+    const reason = typeof args.reason === 'string'
+      ? args.reason.replace(/[\r\n\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_STOP_REASON_CHARS)
+      : '';
+    const reasonField = reason ? { reason } : {};
+    const getWorker = () => {
+      const worker = readLiveWorker(sessionId) || readDiskDetail(sessionId);
+      if (worker?.sessionId !== sessionId || normalizeConversationId(worker.parentConversationId) !== owner) return null;
+      return worker;
+    };
+    const worker = getWorker();
+    const runId = normalizeSafeSessionId(worker?.runId);
+    const noOp = (status = 'not-running') => ({
+      ok: true,
+      sessionId,
+      aborted: false,
+      status,
+      ...reasonField
+    });
+    if (worker?.status !== 'running') return noOp(worker?.status);
+    if (!runId) {
+      return { ok: false, code: 'worker-run-unverified', error: 'This worker run could not be verified. Use Stop in the Powertools UI.' };
+    }
+    if (signal?.aborted) return { ok: false, code: 'ABORT_ERR', error: 'Stop request cancelled' };
+    if (typeof service.abortWorker !== 'function') {
+      return { ok: false, code: 'abort-unsupported', error: 'This external agent service does not support aborting workers' };
+    }
+
+    const result = service.abortWorker({ sessionId, expectedRunId: runId, ownerConversationId: owner });
+    if (!result?.ok) {
+      return { ok: false, code: result?.code || 'abort-failed', error: result?.error || 'Could not signal the worker' };
+    }
+    const statusForRun = () => {
+      const current = getWorker();
+      return current?.runId === runId ? current.status : 'not-running';
+    };
+    if (!result.signaled) return noOp(result.status || statusForRun());
+
+    try {
+      markBatchAcked({ dataDir, sessionId, runId, ownerConversationId: owner, now });
+    } catch {}
+
+    const deadline = performance.now() + STOP_WORKER_SETTLE_TIMEOUT_MS;
+    let status = statusForRun();
+    while (status === 'running' && !signal?.aborted && performance.now() < deadline) {
+      await sleepWithAbort(STOP_WORKER_POLL_MS, signal);
+      status = statusForRun();
+    }
+    return {
+      ok: true,
+      sessionId,
+      aborted: true,
+      status,
+      ...reasonField,
+      ...(status === 'running' ? { stillRunning: true } : {}),
+      message: status === 'running'
+        ? 'Abort was signalled. Use external_worker_run with waitOnly to wait for shutdown.'
+        : `Worker status after signalling abort: ${status}.`
+    };
+  }
+
   async function handleExternalWorkerRun(args, { signal, onProgress, meta = null }) {
     const waitOnly = args.waitOnly === true;
     const waitMs = normalizeWaitMs(args.waitMs, args.async === true);
@@ -1359,7 +1517,7 @@ export function createExternalAgentMcpServer({
         ? service.getWorkerStatus({ sessionId: cleanSessionId })
         : null;
       const worker = statusRes?.found ? statusRes.worker : null;
-      const diskDetail = worker?.status === 'running' ? null : readDiskDetail(cleanSessionId);
+      const diskDetail = worker?.status === 'running' ? null : readDiskDetail(cleanSessionId, worker);
 
       if (!statusRes?.found && !diskDetail) {
         return {
@@ -1538,6 +1696,7 @@ export function createExternalAgentMcpServer({
       serviceTier: args.serviceTier,
       images: args.images,
       ephemeral: args.ephemeral,
+      ...(args.isolateWorktree === undefined ? {} : { isolateWorktree: args.isolateWorktree }),
       maxSteps: args.maxSteps,
       timeoutMs: workerTimeoutMs,
       ...(args.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: args.idleTimeoutMs }),
@@ -1681,6 +1840,10 @@ export function createExternalAgentMcpServer({
       } else if ((name === 'external_ask' || name === 'external_worker_run')
           && normalizeOptionalEphemeral(args.ephemeral) === null) {
         payload = { ok: false, code: 'invalid-ephemeral', error: 'ephemeral must be a boolean' };
+      } else if (name === 'external_worker_run'
+          && args.isolateWorktree !== undefined && args.isolateWorktree !== null
+          && typeof args.isolateWorktree !== 'boolean') {
+        payload = { ok: false, code: 'invalid-isolate-worktree', error: 'isolateWorktree must be a boolean' };
       } else if ((name === 'external_ask' || name === 'external_worker_run')
           && args.images !== undefined && args.images !== null
           && !normalizeOptionalCodexImages(args.images, { checkExists: false }).ok) {
@@ -1708,6 +1871,35 @@ export function createExternalAgentMcpServer({
         });
       } else if (name === 'external_wait_workers') {
         payload = await handleExternalWaitWorkers(args, { signal });
+      } else if (name === 'external_stop_worker') {
+        payload = await handleStopWorker(args, { signal, meta: params?._meta });
+      } else if (name === 'external_worktree_action') {
+        if (typeof service.worktreeAction !== 'function') {
+          payload = {
+            ok: false,
+            code: 'worktree-action-unavailable',
+            error: 'Isolated Git worktrees are not available in this server build.'
+          };
+        } else {
+          const action = typeof args.action === 'string' ? args.action.trim() : '';
+          const caller = ['merge', 'discard'].includes(action) ? resolveVerifiedWakeOwner({
+            dataDir, toolName: name, sessionId: args.sessionId, role: action, env, now
+          }) : null;
+          payload = caller?.reason === 'owner_ambiguous' ? {
+            ok: false, code: 'worktree-owner-ambiguous', error: 'Could not uniquely identify the conversation requesting this worktree change.'
+          } : await service.worktreeAction({
+            sessionId: args.sessionId,
+            action: args.action,
+            strategy: args.strategy,
+            file: args.file,
+            maxChars: args.maxChars,
+            callerConversationId: caller?.conversationId
+              || normalizeConversationId(params?._meta?.parentConversationId)
+              || normalizeConversationId(params?._meta?.conversationId)
+              || normalizeConversationId(params?._meta?.cascadeId)
+              || normalizeConversationId(env?.AGY_CONVERSATION_ID)
+          });
+        }
       } else {
         return {
           isError: true,

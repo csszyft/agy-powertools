@@ -351,6 +351,15 @@ test('Issue #138: scripts/install.mjs end-to-end CLI installs cleanly into a san
   }
 });
 
+test('package manifest includes and requires all Prompt Library files', () => {
+  const paths = new Set(bundle.files.map(file => file.path));
+  for (const path of ['lib/prompts-helpers.mjs', 'lib/prompts-store.mjs', 'lib/native-prompts.js', 'lib/composer-drafts-store.mjs']) {
+    assert.ok(paths.has(path), path);
+    const incomplete = { ...bundle, files: bundle.files.filter(file => file.path !== path) };
+    assert.throws(() => validatePackage(incomplete), error => error.message.endsWith(path));
+  }
+});
+
 test('PR #196 package manifest includes lib/prompt-enhancer.mjs and validatePackage enforces it as required', () => {
   const paths = new Set(bundle.files.map(f => f.path));
   assert.equal(paths.has('lib/prompt-enhancer.mjs'), true);
@@ -381,6 +390,16 @@ test('PR #164 package manifest includes all 4 Office Preview modules and validat
   }
 });
 
+
+test('opt-in worktree isolation module ships in release archives and is enforced as required', () => {
+  const paths = new Set(bundle.files.map(f => f.path));
+  assert.equal(paths.has('lib/external-worktree.mjs'), true, 'bundle must include lib/external-worktree.mjs');
+  const withoutWorktree = {
+    ...bundle,
+    files: bundle.files.filter(f => f.path !== 'lib/external-worktree.mjs')
+  };
+  assert.throws(() => validatePackage(withoutWorktree), /lib\/external-worktree\.mjs/);
+});
 
 test('WebDAV runtime and locale modules are required in release archives', () => {
   const required = [

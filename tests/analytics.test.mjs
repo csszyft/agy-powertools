@@ -861,6 +861,21 @@ test('native-host manual dashboard refresh picks up recent databases and shared 
     await rpc('settings.reset');
     assert.equal((await rpc('dashboard')).requests.filter(r => r.source === 'cli').length, 1);
     assert.equal((await rpc('quota.observe', quotaPayload)).estimates[0].observedRequests, 3);
+
+    const capturedAtMs = (sec + 30) * 1000;
+    const fullQuota = {
+      accountKey: quotaPayload.accountKey,
+      capturedAtMs,
+      groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 1 }] }]
+    };
+    await rpc('quota.observe', fullQuota);
+    await rpc('settings.set', { settings: { includeExternalAcp: true } });
+    await rpc('quota.observe', fullQuota);
+    const marker = JSON.parse(readFileSync(join(dataDir, 'quota-samples.json'), 'utf8')).find(sample => sample.fullMarker);
+    assert.equal(marker.lastFullAt, capturedAtMs);
+    const afterFull = (await rpc('quota.observe', quotaPayload)).estimates[0];
+    assert.equal(afterFull.cycleStartMs, capturedAtMs);
+    assert.equal(afterFull.observedRequests, 2);
   } finally {
     await stop?.();
     globalThis.fetch = fetchBefore;

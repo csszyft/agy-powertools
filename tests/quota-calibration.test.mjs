@@ -41,6 +41,28 @@ function quotaFixture(t, base = 1_796_300_000_000) {
   return { base, resetTimeMs, path, observe, sample };
 }
 
+test('replaying a full quota capture preserves delayed usage and partial pricing after the reset', t => {
+  const { base, observe, path } = quotaFixture(t);
+  const capture = { capturedAtMs: base };
+  observe(1, [], base + 1_000, RATES, capture);
+  observe(1, [], base + 60_000, RATES, { ...capture, includeOrcaAcp: true });
+  const fullMarker = JSON.parse(readFileSync(path, 'utf8')).find(sample => sample.fullMarker);
+  assert.equal(fullMarker.lastFullAt, base);
+
+  const estimate = observe(0.75, [
+    mkReq('previous-cycle', base - 5_000),
+    mkReq('delayed-1', base + 10_000),
+    mkReq('delayed-2', base + 12_000),
+    mkReq('delayed-3', base + 14_000),
+    { ...mkUnpricedReq('delayed-unpriced', base + 16_000, 100), cacheReadTokens: 0, outputTokens: 100 }
+  ], base + 61_000, RATES, { capturedAtMs: base + 61_000, includeOrcaAcp: true });
+  assert.equal(estimate.cycleStartMs, base);
+  assert.equal(estimate.observedRequests, 4);
+  assert.equal(estimate.unpricedRequests, 1);
+  assert.equal(estimate.partialPricing, true);
+  assert.ok(Math.abs(estimate.estimateUsd - 3 * 2.6 / 0.25) < 1e-9);
+});
+
 test('minor unpriced token usage preserves both whole-cycle and incremental USD estimates', t => {
   const { base, observe, sample } = quotaFixture(t);
   const batch = (offset, prefix) => [

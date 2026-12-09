@@ -13,7 +13,7 @@ import {
   exportSettingsPayload,
   sanitizeImportedSettings
 } from '../lib/settings.mjs';
-import { clearAcpDiscoveryCaches } from '../lib/acp-discovery.mjs';
+import { clearAcpDiscoveryCaches, discoverExternalAcpSources, readOrcaAntigravityEmail } from '../lib/acp-discovery.mjs';
 import {
   flushPendingAnalyticsWrites,
   resolveUsageDataDirs,
@@ -597,4 +597,178 @@ test('Settings extraUsageSources consolidates Orca into External ACP toggle and 
   assert.equal(ui.textOf(orcaPills[0]).trim(), 'Orca');
   assert.equal(orcaPills[0].props.translate, 'no');
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.textOf(eventsTree)), false);
+});
+
+test('readOrcaAntigravityEmail extracts active email safely, isolates command cache keys, and preserves prior email on transient errors', () => {
+  clearAcpDiscoveryCaches();
+  const calls = [];
+  const makeSpawn = handler => (cmd, args) => {
+    calls.push({ cmd, args });
+    return handler(cmd, args);
+  };
+
+  const direct = readOrcaAntigravityEmail({
+    force: true,
+    platform: 'linux',
+    env: {},
+    spawnFn: makeSpawn(() => ({
+      status: 0,
+      stdout: JSON.stringify({
+        ok: true,
+        result: { antigravity: { currentAccount: { email: '  Alice@Example.com  ' } } }
+      })
+    }))
+  });
+  assert.equal(direct, 'alice@example.com');
+  assert.equal(calls[0].cmd, 'orca-ide');
+  assert.deepEqual(calls[0].args, ['account', 'list', '--json']);
+
+  const fallbackActive = readOrcaAntigravityEmail({
+    force: true,
+    platform: 'win32',
+    env: {},
+    spawnFn: makeSpawn(cmd => {
+      if (cmd === 'orca') return { error: { code: 'ENOENT' } };
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          antigravity: {
+            activeAccountId: 'acct-2',
+            accounts: [
+              { id: 'acct-1', email: 'first@example.com' },
+              { id: 'acct-2', email: 'Bob@Example.com' }
+            ]
+          }
+        })
+      };
+    })
+  });
+  assert.equal(fallbackActive, 'bob@example.com');
+
+  const malformed = readOrcaAntigravityEmail({
+    force: true,
+    platform: 'linux',
+    env: {},
+    spawnFn: makeSpawn(() => ({
+      status: 0,
+      stdout: JSON.stringify({ result: { antigravity: { currentAccount: { email: 'bad email\n@example.com' } } } })
+    }))
+  });
+  assert.equal(malformed, '');
+
+  const failed = readOrcaAntigravityEmail({
+    force: true,
+    platform: 'linux',
+    env: {},
+    spawnFn: makeSpawn(() => ({ status: 1, error: { code: 'ETIMEDOUT' }, stdout: '' }))
+  });
+  assert.equal(failed, '');
+});
+
+test('discoverExternalAcpSources honors externalAcpQuotaEmails overrides, isolates tmpdir from host CLI, and reverts cached manual bindings', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-orca-override-'));
+  t.after(async () => {
+    await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+    rmSync(root, { recursive: true, force: true });
+  });
+  const primary = join(root, '.gemini', 'antigravity');
+  const orcaDir = join(root, 'orca-acp');
+  writeSyntheticConversationDb(primary, 'app-conv', { requestId: 'req-app', inTok: 100 });
+  writeSyntheticConversationDb(orcaDir, 'orca-conv', { requestId: 'req-orca', inTok: 400 });
+  const env = { ORCA_ANTIGRAVITY_DATA_DIR: orcaDir };
+
+  // Without host-CLI opt-in or real home primary dir, tmpdir Orca without token email stays unattributed
+  clearAcpDiscoveryCaches();
+  const isolated = discoverExternalAcpSources(primary, { includeExternalAcp: true, env });
+  const srcIsolated = isolated.find(s => s.source === 'orca');
+  assert.ok(srcIsolated);
+  assert.equal(srcIsolated.detectedEmail, '');
+  assert.equal(srcIsolated.accountEmail, '');
+
+  // With injected Orca account detection, __none__ excludes quota attribution and removing it restores detectedEmail
+  const orcaEmailFn = () => 'alice@example.com';
+  const detected = discoverExternalAcpSources(primary, { includeExternalAcp: true, env, orcaEmailFn });
+  const srcId = detected.find(s => s.source === 'orca').id;
+  assert.equal(detected.find(s => s.id === srcId).accountEmail, 'alice@example.com');
+
+  const excluded = discoverExternalAcpSources(primary, {
+    includeExternalAcp: true,
+    env,
+    orcaEmailFn,
+    externalAcpQuotaEmails: { [srcId]: '__none__' }
+  });
+  assert.equal(excluded.find(s => s.id === srcId).detectedEmail, 'alice@example.com');
+  assert.equal(excluded.find(s => s.id === srcId).accountEmail, '');
+  assert.equal(excluded.find(s => s.id === srcId).quotaOverride, '__none__');
+
+  const dashExcluded = usageDashboard(primary, {
+    includeExternalAcp: true,
+    env,
+    orcaEmailFn,
+    externalAcpQuotaEmails: { [srcId]: '__none__' },
+    force: true
+  });
+  const orcaEx = dashExcluded.requests.find(r => r.source === 'orca');
+  assert.equal(orcaEx.accountEmail, undefined);
+  assert.equal(orcaEx.unattributedExternal, true);
+
+  // Manual override on a source with no detected email cleanly reverts when externalAcpQuotaEmails is cleared
+  const boundDash = usageDashboard(primary, {
+    includeExternalAcp: true,
+    env,
+    externalAcpQuotaEmails: { [srcId]: 'bob@example.com' },
+    force: true
+  });
+  const boundReq = boundDash.requests.find(r => r.source === 'orca');
+  assert.equal(boundReq.accountEmail, 'bob@example.com');
+  assert.equal(boundReq.externalEmailOverridden, true);
+
+  const revertedDash = usageDashboard(primary, {
+    includeExternalAcp: true,
+    env,
+    externalAcpQuotaEmails: {}
+  });
+  const revertedReq = revertedDash.requests.find(r => r.source === 'orca');
+  assert.equal(revertedReq.accountEmail, undefined);
+  assert.equal(revertedReq.unattributedExternal, true);
+  assert.equal(revertedReq.externalEmailOverridden, undefined);
+});
+
+test('Orca account switches preserve recorded usage through reparse, archive recovery, and quota overrides', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-orca-history-'));
+  t.after(async () => {
+    await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+    rmSync(root, { recursive: true, force: true });
+  });
+  const primary = join(root, '.gemini', 'antigravity');
+  const orcaDir = join(root, 'orca-acp');
+  const liveDb = writeSyntheticConversationDb(orcaDir, 'live', { requestId: 'live-old' });
+  const archivedDb = writeSyntheticConversationDb(orcaDir, 'archived', { requestId: 'archived-old' });
+  let currentEmail = 'old@example.com';
+  const opts = {
+    includeOrcaAcp: true,
+    env: { ORCA_ANTIGRAVITY_DATA_DIR: orcaDir },
+    orcaEmailFn: () => currentEmail,
+    force: true
+  };
+  const emails = overrides => new Map(usageDashboard(primary, { ...opts, ...overrides }).requests.map(r => [r.id, r.accountEmail]));
+  assert.equal(emails().get('live-old'), 'old@example.com');
+  const source = discoverExternalAcpSources(primary, opts)[0];
+
+  rmSync(archivedDb);
+  writeSyntheticConversationDb(orcaDir, 'live', { requestId: 'live-old', inTok: 222 });
+  writeSyntheticConversationDb(orcaDir, 'new', { requestId: 'new' });
+  currentEmail = 'new@example.com';
+  assert.deepEqual(emails(), new Map([['live-old', 'old@example.com'], ['archived-old', 'old@example.com'], ['new', 'new@example.com']]));
+  assert.equal(emails({ externalAcpQuotaEmails: { [source.id]: '__none__' } }).get('live-old'), undefined);
+  assert.equal(emails({ externalAcpQuotaEmails: { [source.id]: 'mapped@example.com' } }).get('live-old'), 'mapped@example.com');
+  assert.equal(emails().get('live-old'), 'old@example.com');
+
+  const externalDir = join(primary, 'plugin_data', 'agy-powertools', 'external');
+  const cacheDir = join(externalDir, fs.readdirSync(externalDir)[0]);
+  rmSync(join(cacheDir, 'db-events-cache.json'));
+  usageDashboard(primary, { includeOrcaAcp: false, force: true });
+  assert.equal(emails().get('live-old'), 'old@example.com');
+  assert.equal(emails().get('archived-old'), 'old@example.com');
+  assert.ok(existsSync(liveDb));
 });

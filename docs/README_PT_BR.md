@@ -139,6 +139,12 @@ O Powertools mantém dois canais de lançamento, **Estável** e **Beta**, compar
 2. Altere **Canal de atualização** para **Beta** ou **Estável** e clique em **Verificar se há atualizações** para instalar.
 3. Voltar do Beta para o Estável **não força um downgrade**. O plugin permanece na compilação atual até que uma versão Estável mais recente seja publicada. A troca de canal preserva configurações, contas salvas e histórico local de uso.
 
+### Novidades do v2.21 Beta
+
+- A **biblioteca de prompts** vem ativada por padrão. Insira prompts pelo menu `+` do campo de texto ou clique com o botão direito no texto selecionado para salvá-lo.
+- **Ordenação de projetos e prévia da borda**: ordenação natural dos projetos da barra lateral por número inicial (alternância crescente/decrescente em um clique e posicionamento automático), além de prévia ao vivo da borda luminosa nas configurações.
+- **Recursos extras para subagentes externos**: isolamento opcional em Git worktree com diff, mesclagem e limpeza, anexos de imagem locais e pastas locais de habilidades somente leitura para workers Direct-API e interrupção sob demanda.
+
 ### Novidades no v2.20.0 Estável
 
 Os recursos abaixo de `v2.20.0-beta.x` agora fazem parte do `v2.20.0` Estável (novos recursos experimentais chegarão primeiro em `v2.21.0-beta.x`):
@@ -245,7 +251,8 @@ Todas as opções são aplicadas imediatamente nas 6 abas categorizadas de **Pow
 | Configuração | Padrão | Descrição |
 | --- | --- | --- |
 | Mesclar fontes externas de uso | CLI ativado / outros desativados | Mescla o uso da CLI `agy`; o Beta adiciona alternador independente da CLI, T3 Code ACP local e modelos de pré-verificação de segurança |
-| Base de custo / Unidade de token / Moeda | Padrão / `K/M/B` / `USD` | Escolha tarifas padrão/promocionais, unidades compactas/chinesas e 16 moedas com câmbio atualizado |
+| Unidade de token / Moeda | `K/M/B` / `USD` | Estimativas com as tarifas públicas padrão da API, unidades compactas ou chinesas e 16 moedas com câmbio atualizado |
+| Biblioteca de prompts | Ativada | Escolha “Inserir prompt” no menu `+` da campo de texto. Clique com o botão direito no texto selecionado e escolha “Salvar como prompt” |
 | Anel de contexto / Velocidade e estatísticas | Ativado | Detalhamento de contexto e medidor de velocidade nos estilos semântico, discreto ou somente ícone |
 | Indicador de cota no editor | Desativado | Exibe cota `Automático`, `5h`, `Semanal` ou anéis concêntricos `5h + Semanal` ao lado do anel de contexto |
 | Progresso de tarefas / Cota na Visão geral | Ativado / Desativado | Esfera 3D (alternável individualmente), barra de progresso de 20 pontos, lista de etapas e cotas da conta/Codex |
@@ -312,11 +319,43 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **[agy-powertools-mods-windows-tray](https://github.com/Arcueid77/agy-powertools-mods-windows-tray)** (por [`@Arcueid77`](https://github.com/Arcueid77), [Releases](https://github.com/Arcueid77/agy-powertools-mods-windows-tray/releases)): Utilitário opcional de bandeja do sistema para Windows x64 que oculta janelas minimizadas do Antigravity e as restaura sob demanda.
 - **[agy-powertools-mods-agent-commander](https://github.com/buguoshixc/agent-commander)** (por [`@buguoshixc`](https://github.com/buguoshixc), [Releases](https://github.com/buguoshixc/agent-commander/releases)): Conecta agentes de código ACP/CLI locais (DSH, Qoder Desktop/CLI, OpenCode, Gemini CLI) aos subagentes do Powertools e ao MCP oficial.
 
-**Criar uma extensão complementar**: Consulte o [Guia de criação de plugins complementares](COMPANION_PLUGINS.md). Novas extensões devem seguir a convenção de diretório e identificador `agy-powertools-mods-<slug>`, ser instaladas lado a lado em `~/.gemini/config/plugins/` sem modificar arquivos do Powertools, marcar raízes DOM injetadas com `data-agy-ext-root` e ler variáveis CSS de tema compartilhadas e metadados de provedores em modo somente leitura. Abra um pull request adicionando sua entrada em `plugins/registry.json` para aparecer no diretório das Configurações.
+**Criar uma extensão complementar**: Consulte o [Guia de criação de plugins complementares](COMPANION_PLUGINS.md).
 
 ---
 
 ## Registro de alterações
+
+### v2.21.0-beta.2
+
+**Novos recursos**
+- **sidebar** Ordenação natural dos projetos da barra lateral por nome (prefixos numéricos em ordem numérica e projetos de plugins sempre no final), com alternância crescente/decrescente em um clique no menu da barra lateral e nas configurações, e posicionamento automático ao criar ou renomear projetos (#490)
+- **subagents** Isolamento opcional em Git worktree com ferramentas de diff, mesclagem e limpeza para que subagentes externos editem código em paralelo sem sobrescrever a cópia principal (#465, PR #498)
+- **subagents** Suporte a imagens locais e diretórios locais de habilidades somente leitura em workers Direct-API, além de uma ferramenta para interromper workers em execução sob demanda (PR #501, PR #509, PR #510)
+- **ui** Prévia ao vivo da borda luminosa de atividade nas configurações com atualização imediata de paleta, velocidade e espessura (PR #489)
+- **quota** Detecção automática do e-mail da conta externa Orca, chave individual de atribuição de cota por fonte externa e ajuste de ciclos redefinidos em 100% (PR #503)
+
+**Correções**
+- **perf** Encerra o loop de alto uso de CPU em segundo plano ao ativar a tradução automática de novos títulos (#491, PR #506) e acelera o engate inicial e o arranque a frio no Antigravity 2.39 (PR #505)
+- **subagents** Reconcilia workers presos em andamento após queda do host para permitir pará-los ou limpá-los (#496, #515, PR #504), remove o limite padrão de etapas em Direct-API com corte após falhas repetidas (#499), preserva limites de contexto e saída dos modelos carregados e eleva o limite padrão de saída da Anthropic para 16.384 (#512, #514)
+- **progress** Corrige a contagem de tempo de ferramentas paralelas, o rastreamento ativo e os emblemas duplicados na visão geral (PR #513)
+- **proxy** Aumenta o tempo limite do aperto de mão TLS do proxy e repete tentativas após quedas passageiras de conexão (PR #500)
+- **i18n** Traduz o raciocínio e os resumos de etapas nas perguntas paralelas (`/btw`) (#508, PR #511) e conclui os rótulos pendentes em chinês tradicional na tela inicial (#497)
+- **ui** Evita resíduos do anel do compositor, da fixação da visão geral e de alterações de título quando os controles de interface estão desativados (PR #502) e corrige a cópia de arquivos no macOS para caminhos com espaços ou caracteres não ASCII (#507)
+
+### v2.21.0-beta.1
+
+**Novos recursos**
+- **prompts** O menu nativo `+` da campo de texto oferece “Inserir prompt”, com um painel compacto de duas colunas para buscar, agrupar, visualizar, adicionar, editar e excluir prompts no próprio painel e importar ou exportar em JSON. Também é possível clicar com o botão direito em qualquer texto selecionado para salvá-lo como prompt (com base no PR #460)
+- **sidebar** O grupo de monitoramento da barra lateral pode exibir cada item em uma linha. O tom do título, o espaçamento e o comportamento ao expandir e recolher seguem a barra lateral nativa do Antigravity 2.39 (#480)
+- **proxy** Uma opção do proxy independente permite que subagentes externos se conectem sem passar pelo proxy do plugin (#481)
+
+**Correções**
+- **quota** A estimativa de custo da cota semanal continua visível quando algumas solicitações não têm tarifa e volta a ser atualizada após atrasos no registro de uso. Foram adicionadas as tarifas públicas padrão do Gemini 3.5 / 3.7 Flash e retirada a opção da oferta de lançamento expirada
+- **i18n** Os menus de contexto nativos do sistema no Antigravity 2.39 foram traduzidos para os 13 idiomas (PR #486). Foram corrigidos cliques sem resposta e rótulos em idiomas misturados no submenu de monitoramento da barra lateral (PR #484)
+- **subagents** Alterações de permissão em perguntas de acompanhamento valem para a sessão ativa do subagente externo. A reativação automática nativa foi restaurada (#479). A janela de contexto de um milhão de tokens do DeepSeek V4 é reconhecida, e uma falha na compactação antecipada do contexto deixou de travar a sessão (PR #483)
+- **ui** O indicador de carregamento da previsão de intenção aparece na campo de texto sem adicionar uma linha (#480)
+- **update** Foi melhorada a recuperação após atualizações interrompidas e a verificação do estado do aplicativo (#477). Também foram melhoradas a recuperação após falhas na inicialização do Antigravity 2.39 e a proteção dos dados de cota em cache (#478). O aviso mostra o motivo quando a troca de conta falha (PR #482)
+- **sidecar** As consultas em segundo plano são pausadas quando a janela está oculta. Se a porta estiver inacessível, o intervalo entre as tentativas aumenta (PR #485)
 
 ### v2.20.0
 

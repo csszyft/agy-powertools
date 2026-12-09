@@ -702,3 +702,64 @@ test('Settings ExternalAcpSourcesManager, EventTable acp badge, and ExternalSuba
   tree = ui.renderSettings();
   assert.equal(ui.find(tree, 'agy-setting-externalNativeWakeup'), null, 'externalNativeWakeup should stay built-in with no redundant Settings switch');
 });
+
+test('ExternalAcpSourcesManager quota toggle button binds, excludes, and restores account attribution cleanly', async () => {
+  const discovered = [
+    {
+      id: 'acp-111111111111',
+      dataDir: '/srv/orca/acp',
+      source: 'orca',
+      label: 'Orca',
+      origin: 'preset',
+      detectedEmail: 'alice@example.com',
+      accountEmail: 'alice@example.com',
+      quotaOverride: '',
+      enabled: true
+    },
+    {
+      id: 'acp-222222222222',
+      dataDir: '/srv/zed/acp',
+      source: 'acp',
+      label: 'Zed',
+      origin: 'manual',
+      detectedEmail: '',
+      accountEmail: '',
+      quotaOverride: '',
+      enabled: true
+    }
+  ];
+  const ui = createPanelsContext({
+    settings: { includeExternalAcp: true },
+    listAcpSources: async () => ({ sources: discovered })
+  });
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-features').props.onClick();
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-acp-sources-refresh').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+
+  const orcaBtn = ui.find(tree, 'agy-acp-source-quota-toggle-acp-111111111111');
+  assert.equal(orcaBtn.props['data-active'], 'true');
+  assert.equal(ui.textOf(orcaBtn).trim(), '计入额度');
+  assert.match(ui.textOf(ui.find(tree, 'agy-acp-source-email-acp-111111111111')), /一致/);
+
+  // Click to exclude Orca from current account quota
+  orcaBtn.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual({ ...ui.currentOpts.externalAcpQuotaEmails }, { 'acp-111111111111': '__none__' });
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-acp-source-quota-toggle-acp-111111111111').props['data-active'], 'false');
+  assert.equal(ui.textOf(ui.find(tree, 'agy-acp-source-quota-toggle-acp-111111111111')).trim(), '不计入额度');
+  assert.match(ui.textOf(ui.find(tree, 'agy-acp-source-email-acp-111111111111')), /已排除/);
+
+  // Click unattributed Zed to bind to active account email, then click again to unbind cleanly
+  const zedBtn = ui.find(tree, 'agy-acp-source-quota-toggle-acp-222222222222');
+  assert.equal(zedBtn.props['data-active'], 'false');
+  zedBtn.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual({ ...ui.currentOpts.externalAcpQuotaEmails }, { 'acp-111111111111': '__none__', 'acp-222222222222': 'alice@example.com' });
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-acp-source-quota-toggle-acp-222222222222').props['data-active'], 'true');
+  ui.find(tree, 'agy-acp-source-quota-toggle-acp-222222222222').props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual({ ...ui.currentOpts.externalAcpQuotaEmails }, { 'acp-111111111111': '__none__' });
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.textOf(tree)), false);
+});
