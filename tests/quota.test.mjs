@@ -240,7 +240,7 @@ test('requests billed after an unexplained drop cannot clear it or calibrate the
   assert.equal(estimate.estimateTokens, null);
 });
 
-test('the gap locks only when the checkpoint needed to explain it is evicted', t => {
+test('an evicted gap stays locked until requests billed inside it arrive', t => {
   const { observe, sample } = fixture(t);
   const local = [10_000, 20_000, 30_000].map(offset => request(BASE - offset));
   observe(0.9375, local);
@@ -263,12 +263,58 @@ test('the gap locks only when the checkpoint needed to explain it is evicted', t
   assert.equal(sample().checkpoints[0].atMs, BASE + 2 * MINUTE);
   assert.equal(sample().remoteGapLocked, true);
 
-  const delayedPeer = request(BASE + MINUTE + 10_000, true);
-  const estimate = observe(0.875 - 15 / 32, [...local, delayedPeer], BASE + 18 * MINUTE);
+  observe(0.875 - 15 / 32, local, BASE + 18 * MINUTE);
   assert.equal(sample().hasRemoteGap, true);
   assert.equal(sample().remoteGapLocked, true);
+
+  const outsideGap = request(BASE + MINUTE - 10_000, true);
+  observe(0.875 - 15 / 32, [...local, outsideGap], BASE + 19 * MINUTE);
+  assert.equal(sample().remoteGapLocked, true);
+
+  const delayedPeer = request(BASE + MINUTE + 10_000, true);
+  const estimate = observe(0.875 - 15 / 32, [...local, outsideGap, delayedPeer], BASE + 20 * MINUTE);
+  assert.equal(sample().hasRemoteGap, undefined);
+  assert.equal(sample().remoteGapLocked, undefined);
   assert.equal(estimate.observedRequests, 15);
   assert.ok(Math.abs(estimate.estimateUsd - 83.2) < 1e-9);
+});
+
+test('backfill after checkpoint eviction restores the full cycle estimate when recent burn is below one percent', t => {
+  const { observe, sample } = fixture(t);
+  const local = [10_000, 20_000, 30_000].map(offset => request(BASE - offset));
+  observe(0.9428, local);
+  observe(0.9468, local, BASE + MINUTE);
+  observe(0.9559, local, BASE + 2 * MINUTE);
+  observe(0.935, local, BASE + 3 * MINUTE);
+  assert.equal(sample().hasRemoteGap, true);
+
+  let estimate;
+  for (let i = 1; i <= 17; i++) {
+    const now = BASE + (3 + i) * MINUTE;
+    local.push(request(now - 10_000));
+    estimate = observe(0.935 - i * 0.0005, local, now);
+  }
+  assert.equal(sample().hasRemoteGap, true);
+  assert.equal(sample().remoteGapLocked, true);
+  assert.equal(estimate.estimateUsd, null);
+
+  const late = request(BASE + 2 * MINUTE + 10_000);
+  estimate = observe(0.9265, [...local, late], BASE + 21 * MINUTE);
+  assert.equal(sample().hasRemoteGap, undefined);
+  assert.equal(sample().remoteGapLocked, undefined);
+  assert.equal(estimate.observedRequests, 21);
+  assert.ok(Math.abs(estimate.estimateUsd - 21 * 2.6 / (1 - 0.9265)) < 1e-9);
+});
+
+test('a return to the last measured quota after a rise does not create a gap', t => {
+  const { observe, sample } = fixture(t);
+  const local = [10_000, 20_000, 30_000].map(offset => request(BASE - offset));
+  observe(0.875, local);
+  observe(0.901, local, BASE + MINUTE);
+  const estimate = observe(0.875, local, BASE + 2 * MINUTE);
+  assert.equal(sample().hasRemoteGap, undefined);
+  assert.equal(sample().checkpoints.length, 1);
+  assert.ok(Math.abs(estimate.estimateUsd - 7.8 * 8) < 1e-9);
 });
 
 test('sharedQuotaPool pools multi-email and unattributed SSH peer requests while default false isolates by email (#237)', t => {

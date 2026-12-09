@@ -68,6 +68,30 @@ test('already-loaded injection initializes without waiting and disposes cleanly'
   assert.ok(p.nodes.every(n => !n.isConnected));
 });
 
+test('native panels read boot pricing before the dashboard loads and refreshed rates afterwards', async t => {
+  const p = page(true);
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-native-pricing-rates-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const origin = 'https://127.0.0.1:5000';
+  const boot = nativeSource(origin, [], { dataDir });
+  const bootRates = boot.match(/^globalThis\.__agyInitialPricingRates=(.+);$/m)?.[1];
+  p.context.__agyInitialPricingRates = JSON.parse(bootRates);
+  const refreshedRates = [{ model: 'gemini-4-carbon', input: 5, cache: 0.25, output: 25 }];
+  let env;
+  p.context.__agyPanels = value => { env = value; return { dispose() {} }; };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPowertoolsHost = raw => {
+    const { id, method } = JSON.parse(raw);
+    const reply = method === 'dashboard' ? { pricing: { rates: refreshedRates }, requests: [], errors: [] } : {};
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(id, reply));
+  };
+  vm.runInContext(source, p.context);
+  t.after(() => p.context.__agyPowertools.dispose());
+  assert.equal(env.rates().find(rate => rate.model === 'gemini-4-carbon').input, 4);
+  await env.loadDashboard(false, { refreshQuota: false });
+  assert.deepEqual(env.rates(), refreshedRates);
+});
+
 test('closed-scope boot finishes with runtime diagnostics for failed required hooks', async t => {
   const origin = 'https://127.0.0.1:5039';
   const dataDir = mkdtempSync(join(tmpdir(), 'agy-scope-health-'));

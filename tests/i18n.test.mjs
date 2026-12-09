@@ -702,6 +702,29 @@ import { nativeSource, swarmI18nSource } from '../lib/native-host.mjs';
 
 const packLanguages = SUPPORTED_LANGUAGES.filter(language => getLocalePack(language));
 
+test('the standard API cost tooltip is localized in all 13 languages without middle dots', () => {
+  const zh = '按官方公开 API 标准单价估算等效费用。订阅账单独立计算。';
+  const en = 'Estimated API-equivalent cost using official public API list rates. Subscription billing is separate.';
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({
+    document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const source = readFileSync('lib/native-panels.js', 'utf8');
+  assert.ok(source.includes(`text('${zh}','${en}')`));
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = getLocalePack(language);
+    context.__agyLocalePack = pack;
+    const translated = context.__agyI18n.uiText(zh, en, language);
+    const expected = pack ? pack.uiEntries[en] : { 'zh-CN': zh, 'zh-TW': '按官方公開 API 標準單價估算等效費用。訂閱帳單獨立計算。', en }[language];
+    assert.ok(expected, language);
+    assert.equal(translated, expected, language);
+    assert.doesNotMatch(translated, /[\u00b7\u2022\u2027\u30fb]/u, language);
+  }
+});
+
 test('Issue #405: current-account recovery copy and quarantine guidance render in all 13 languages without middle dots', () => {
   const messages = [
     ['恢复当前账号', 'Use current account'],

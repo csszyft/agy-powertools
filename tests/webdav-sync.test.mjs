@@ -156,6 +156,10 @@ test('portable allowlist rejects nested values and never exports WebDAV, proxy, 
   assert.throws(() => portableSettings({ composerWorkingBeamThickness: 10 }, { strict: true }), { code: 'webdavSnapshot' });
   assert.equal(portableSettings({ composerWorkingBeamThickness: 60 }, { strict: true }).composerWorkingBeamThickness, 60);
   assert.equal(portable.compact, DEFAULT_SETTINGS.compact);
+  for (const pricingMode of ['promo', 'standard']) {
+    const { bytes, fingerprint } = encodeWebdavSnapshot({ settings: { pricingMode } });
+    assert.equal(decodeWebdavSnapshot(bytes, fingerprint).settings.pricingMode, pricingMode);
+  }
 });
 
 test('possible leaked credentials abort snapshot upload before contacting the server', async t => {

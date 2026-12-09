@@ -24,20 +24,157 @@ function mkUnpricedReq(id, ts, inputTokens) {
   return { ...mkReq(id, ts, inputTokens), model: 'Gemini 4 Xenon', cacheReadTokens: 200_000 };
 }
 
-function quotaFixture(t) {
+function quotaFixture(t, base = 1_796_300_000_000) {
   const dir = mkdtempSync(join(tmpdir(), 'agy-quota-unpriced-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const base = 1_796_300_000_000;
   const resetTimeMs = base + 6 * 86400_000;
   const path = join(dir, 'quota-samples.json');
-  const observe = (fraction, requests, now = base, rates = RATES) => createQuotaTracker(dir).observe(
+  const observe = (fraction, requests, now = base, rates = RATES, options = {}) => createQuotaTracker(dir).observe(
     [{ buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: fraction, resetTimeMs }] }],
     requests,
     rates,
-    now
+    now,
+    '',
+    options
   ).estimates[0];
   const sample = () => JSON.parse(readFileSync(path, 'utf8'))[0];
   return { base, resetTimeMs, path, observe, sample };
+}
+
+test('minor unpriced token usage preserves both whole-cycle and incremental USD estimates', t => {
+  const { base, observe, sample } = quotaFixture(t);
+  const batch = (offset, prefix) => [
+    ...Array.from({ length: 105 }, (_, i) => mkReq(`${prefix}-${i}`, base + offset + i * 20)),
+    ...['Gemini 3.5 Flash (High)', 'Gemini 3.7 Flash'].map((model, i) => ({
+      ...mkReq(`${prefix}-unknown-${i}`, base + offset + i, 1000), model, outputTokens: 100
+    }))
+  ];
+  const first = batch(-10_000, 'first');
+  const second = batch(10_000, 'second');
+  const initial = observe(0.9375, first);
+  const incremental = observe(0.875, [...first, ...second], base + 60_000);
+  for (const estimate of [initial, incremental]) {
+    assert.equal(estimate.observedRequests, 107);
+    assert.equal(estimate.unpricedRequests, 2);
+    assert.equal(estimate.partialPricing, true);
+    assert.ok(Math.abs(estimate.estimateUsd - 105 * 2.6 * 16) < 1e-9);
+    assert.equal(estimate.estimateTokens, (105 * 1_050_000 + 2200) * 16);
+  }
+  assert.deepEqual(sample().checkpoints.map(cp => cp.unpricedTokens), [2200, 4400]);
+});
+
+test('minor request share cannot hide material unpriced token usage', t => {
+  const { base, observe } = quotaFixture(t);
+  const batch = (offset, prefix) => [
+    ...Array.from({ length: 100 }, (_, i) => mkReq(`${prefix}-${i}`, base + offset + i * 20)),
+    mkUnpricedReq(`${prefix}-large`, base + offset, 15_000_000)
+  ];
+  const first = batch(-10_000, 'first');
+  const initial = observe(0.9375, first);
+  const incremental = observe(0.875, [...first, ...batch(10_000, 'second')], base + 60_000);
+  for (const estimate of [initial, incremental]) {
+    assert.equal(estimate.unpricedRequests, 1);
+    assert.equal(estimate.estimateUsd, null);
+    assert.equal(estimate.partialPricing, undefined);
+    assert.ok(estimate.estimateTokens > 0);
+  }
+});
+
+test('zero-token and explicitly free requests do not count as unpriced', t => {
+  const { base, observe, sample } = quotaFixture(t);
+  const requests = [1, 2, 3].map(i => mkReq(`priced-${i}`, base - 10_000 - i));
+  const free = ts => [
+    { ...mkUnpricedReq('zero-tokens', ts, 0), outputTokens: 0, cacheReadTokens: 0 },
+    { ...mkUnpricedReq('safety-monitor', ts, 2_000_000), safetyMonitor: true },
+    { ...mkUnpricedReq('zero-cost-unknown-model', ts, 2_000_000), costUsd: 0 },
+    { ...mkReq('zero-cost-priced-model', ts), costUsd: 0 }
+  ];
+  const first = observe(0.9375, [...requests, ...free(base - 5000)]);
+  const second = observe(0.875, [
+    ...requests, ...free(base - 5000), ...free(base + 2000),
+    ...[1, 2, 3].map(i => mkReq(`added-${i}`, base + 3000 + i))
+  ], base + 60_000);
+  for (const estimate of [first, second]) {
+    assert.equal(estimate.unpricedRequests, 0);
+    assert.equal(estimate.partialPricing, undefined);
+    assert.ok(Math.abs(estimate.estimateUsd - 7.8 * 16) < 1e-9);
+  }
+  assert.deepEqual(sample().checkpoints.map(cp => [cp.unpricedRequests, cp.unpricedTokens]), [[0, 0], [0, 0]]);
+});
+
+for (const [pricedCount, usable] of [[39, true], [38, false]]) {
+  test(`legacy checkpoint uses the request ratio at ${pricedCount - 1} priced and 2 unpriced incremental requests`, t => {
+    const { base, observe, sample, path } = quotaFixture(t);
+    const prefix = [
+      mkReq('prefix-priced', base - 9000),
+      mkUnpricedReq('prefix-unpriced', base - 8000, 1000),
+      { ...mkReq('prefix-zero-tokens', base - 7000, 0), outputTokens: 0 }
+    ];
+    observe(0.9375, prefix);
+    const legacy = sample();
+    delete legacy.checkpoints[0].unpricedTokens;
+    writeFileSync(path, JSON.stringify([legacy]));
+
+    // One historical request is unavailable, so the anchor cannot be upgraded from the rescan.
+    const estimate = observe(0.875, [
+      ...prefix.slice(0, 2),
+      ...Array.from({ length: pricedCount }, (_, i) => mkReq(`priced-${i}`, base + 2000 + i)),
+      mkUnpricedReq('new-unpriced-1', base + 3000, 1000),
+      mkUnpricedReq('new-unpriced-2', base + 4000, 1000)
+    ], base + 60_000);
+    assert.equal(sample().checkpoints[0].unpricedTokens, undefined);
+    assert.equal(estimate.observedRequests, pricedCount + 1);
+    assert.equal(estimate.unpricedRequests, 2);
+    if (usable) {
+      assert.equal(estimate.partialPricing, true);
+      assert.ok(Math.abs(estimate.estimateUsd - pricedCount * 2.6 * 16) < 1e-9);
+    } else {
+      assert.equal(estimate.estimateUsd, null);
+    }
+  });
+}
+
+test('an expired promotion keeps checkpoints and gap recovery across a pricing mode switch', t => {
+  const { base, observe, sample } = quotaFixture(t);
+  const rates = [{ ...RATES[0], until: '2026-12-01', next: { input: 4, output: 12, cache: 0.2 } }];
+  const prefix = [1, 2, 3].map(i => mkReq(`prefix-${i}`, base - 10_000 - i));
+  observe(0.9375, prefix, base, rates);
+  observe(0.875, prefix, base + 60_000, rates);
+  assert.equal(sample().hasRemoteGap, true);
+  const options = { pricingMode: 'standard' };
+
+  // The weekly cycle began before the promotion expired. Its saved requests used standard rates.
+  observe(0.875, prefix, base + 120_000, rates, options);
+  assert.deepEqual(sample().checkpoints.map(cp => cp.atMs), [base, base + 60_000]);
+  assert.deepEqual(sample().checkpoints.map(cp => cp.pricingMode), ['standard', 'standard']);
+  assert.equal(sample().hasRemoteGap, true);
+  assert.equal(sample().remoteGapLocked, undefined);
+
+  const late = [1, 2, 3].map(i => mkReq(`late-${i}`, base + 10_000 + i));
+  const estimate = observe(0.875, [...prefix, ...late], base + 180_000, rates, options);
+  assert.equal(sample().hasRemoteGap, undefined);
+  assert.equal(sample().remoteGapLocked, undefined);
+  assert.ok(Math.abs(estimate.estimateUsd - 3 * 4.6 * 16) < 1e-9);
+});
+
+for (const [label, until, expected] of [['active', '2026-12-31', null], ['expired', '2026-12-01', 3 * 4.6 * 16]]) {
+  test(`switching an ${label} pricing mode preserves quota checkpoints even when past requests are unavailable`, t => {
+    const { base, observe, sample } = quotaFixture(t, Date.UTC(2026, 11, 9));
+    const rates = [{ ...RATES[0], until, next: { input: 4, output: 12, cache: 0.2 } }];
+    const prefix = [1, 2, 3].map(i => mkReq(`prefix-${i}`, base - 10_000 - i));
+    observe(0.9375, prefix, base, rates);
+    observe(0.875, prefix, base + 60_000, rates);
+
+    // New requests replace the missing prefix in the scan, but cannot be used to reprice the anchor.
+    const later = Array.from({ length: 6 }, (_, i) => mkReq(`later-${i}`, base + 61_000 + i));
+    const estimate = observe(0.8125, later, base + 120_000, rates, { pricingMode: 'standard' });
+    assert.deepEqual(sample().checkpoints.map(cp => cp.pricingMode), ['promo', 'promo', 'standard']);
+    assert.equal(sample().hasRemoteGap, true);
+    assert.equal(sample().remoteGapLocked, undefined);
+    assert.ok(estimate.estimateTokens > 0);
+    if (expected == null) assert.equal(estimate.estimateUsd, null);
+    else assert.ok(Math.abs(estimate.estimateUsd - expected) < 1e-9);
+  });
 }
 
 test('mixed quota usage counts all requests and tokens and resumes dollar estimates after pricing refresh', t => {

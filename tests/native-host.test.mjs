@@ -155,22 +155,25 @@ test('local state revises cached pricing at UTC midnight and sends settings chan
     }
   });
   const state = knownRev => rpc('state', undefined, { conversationId, knownRev });
+  writeFileSync(join(dataDir, 'pricing.json'), JSON.stringify({
+    rates: [{ model: 'gemini-4-argon', input: 2, cache: 0.1, output: 10, until: '2026-12-01', next: { input: 4, cache: 0.2, output: 20 } }]
+  }));
   const first = await state();
-  assert.equal(first.costUsd, 4);
+  assert.equal(first.costUsd, 8);
   assert.equal(parses, 1);
   assert.equal((await state(first.stateRev)).unchanged, true);
 
   settings = { ...settings, language: 'zh-CN' };
   const updated = await state(first.stateRev);
   assert.equal(updated.settings.language, 'zh-CN');
-  assert.equal(updated.costUsd, 4);
+  assert.equal(updated.costUsd, 8);
   assert.notEqual(updated.stateRev, first.stateRev);
   assert.equal(parses, 1);
   assert.equal((await state(updated.stateRev)).unchanged, true);
 
   t.mock.timers.tick(1000);
   const nextDay = await state(updated.stateRev);
-  assert.equal(nextDay.costUsd, 6);
+  assert.equal(nextDay.costUsd, 8);
   assert.notEqual(nextDay.stateRev, updated.stateRev);
   assert.equal(parses, 2);
 

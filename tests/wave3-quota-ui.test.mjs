@@ -45,6 +45,7 @@ function createQuotaPanelHarness({
   account = null,
   quotaSnapshots = {},
   quotaHistory = {},
+  estimates = [],
   opts = {},
   onSetAccountNote
 } = {}) {
@@ -88,10 +89,12 @@ function createQuotaPanelHarness({
     URL,
     innerWidth: 1280,
     innerHeight: 800,
+    __agyLocalePack: getLocalePack(currentOpts.language),
     __agyToZhTw: toZhTw,
     window: { addEventListener() {}, removeEventListener() {} },
     location: { pathname: '/' },
     document: { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} }, querySelector: () => null },
+    MutationObserver: class { observe() {} disconnect() {} },
     setInterval: () => 1,
     clearInterval() {},
     setTimeout: () => 1,
@@ -102,6 +105,7 @@ function createQuotaPanelHarness({
     kT: 'select', lT: 'select-trigger', mT: 'select-menu', nT: 'select-item'
   });
   vm.runInContext(`(() => { ${dashboardCode}\n${helperCode}\nglobalThis.__agyDashboard = { modelIdentity, timestampToMs, resolveWeeklyQuotaWindow, dateRange, summarizeRequests, subscriptionIdentity, distributionModels, summarizeDevices, distributionDevices, projectIdentity, summarizeProjects, distributionProjects }; globalThis.__agyAccounts = { resolveCurrentAccount, quotaGroupMeta, resolveModelQuotaGroup, accountBucketStatus, summarizeAccountQuota, formatRelativeTime, formatResetCountdown, formatCompactCountdown, accountInitials, selectAutoSwitchCandidate, buildBurnCurveSparkline, formatBurnSpan }; })();`, context);
+  vm.runInContext(readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8'), context);
   vm.runInContext(panelsCode, context);
   const panels = context.__agyPanels({
     version: '2.38.0',
@@ -119,7 +123,7 @@ function createQuotaPanelHarness({
     setAccountNote: (id, note) => (onSetAccountNote ? onSetAccountNote(id, note) : Promise.resolve({ ok: true })),
     dashboard: () => null,
     capabilities: () => ({ plan: 'Google AI Pro', email: 'alice@example.com', name: 'Alice' }),
-    estimates: () => [],
+    estimates: () => estimates,
     subscribe: () => () => {},
     revision: () => 0,
     request: async () => ({}),
@@ -566,6 +570,36 @@ test('Issue #375 UI: card view shows offline likely-reset badge, inline note edi
   assert.ok(singleUi.find(offlineSection, 'agy-offline-snapshot-offline@example.com'));
   assert.equal(singleUi.find(offlineSection, 'agy-offline-snapshot-alice@example.com'), null, 'Active account should not be duplicated in offline list');
   assert.equal(FORBIDDEN_DOTS.test(singleUi.textOf(offlineSection)), false);
+});
+
+test('the quota amount tooltip explains partial pricing in all 13 languages', () => {
+  const en = 'The estimate excludes a few unpriced requests.';
+  const builtin = {
+    en,
+    'zh-CN': '金额估算已排除少量未定价的请求。',
+    'zh-TW': '金額估算已排除少量未定價的請求。'
+  };
+  const account = {
+    groups: [{
+      displayName: 'Gemini Models',
+      buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.8 }]
+    }]
+  };
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const estimate = { bucketId: 'gemini-5h', estimateUsd: 130, estimateTokens: 500_000, partialPricing: true };
+    const ui = createQuotaPanelHarness({ account, estimates: [estimate], opts: { language, multiAccount: false, currency: 'USD' } });
+    const expected = builtin[language] ?? getLocalePack(language)?.uiEntries?.[en];
+    assert.ok(expected, language);
+    if (language !== 'en') assert.notEqual(expected, en, language);
+    assert.doesNotMatch(expected, FORBIDDEN_DOTS);
+
+    const tooltips = () => ui.findAll(ui.renderQuotas(), node => node.type === 'tooltip').map(ui.textOf);
+    const label = tooltips().find(value => value.includes(expected));
+    assert.ok(label?.includes('$130.00'), language);
+    estimate.partialPricing = false;
+    assert.ok(tooltips().some(value => value.includes('$130.00') && !value.includes(expected)), language);
+  }
 });
 
 test('Wave 3 13-language locales cover every new string with zero forbidden middle dots', () => {
