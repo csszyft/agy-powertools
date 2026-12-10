@@ -516,7 +516,6 @@ function patchNativePanelsJs(text) {
       .pt-price-custom-tag{display:inline-flex;align-items:center;font-size:10.5px;line-height:16px;padding:0 6px;border-radius:4px;font-weight:var(--agy-fw-semibold,600);white-space:nowrap;border:1px solid color-mix(in srgb,var(--primary) 36%,var(--border));background:color-mix(in srgb,var(--primary) 14%,transparent);color:var(--primary)}
       .pt-price-orig{display:block;font-size:10.5px;line-height:1.2;margin-top:1px;color:var(--muted-foreground);text-decoration:line-through;opacity:.78}
       .pt-price-actions{display:inline-flex;align-items:center;justify-content:flex-end;gap:2px}
-      .pt-price-preset-active{border-color:color-mix(in srgb,var(--primary) 45%,var(--border))!important;background:color-mix(in srgb,var(--primary) 14%,transparent)!important;color:var(--primary)!important}
       .pt-price-edit-row,.pt-price-edit-row td{height:auto!important}
       .pt-price-edit-row td{padding:10px 11px!important;background:color-mix(in srgb,var(--secondary) 36%,transparent)}
       .pt-price-edit-box{display:flex;flex-direction:column;gap:8px}
