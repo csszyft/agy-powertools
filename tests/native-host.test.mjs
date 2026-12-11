@@ -103,6 +103,61 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
   };
 }
 
+test('General and Motion settings written through RPC survive a native host restart', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-settings-restart-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dataDir = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+  const pluginDir = join(home, '.gemini', 'config', 'plugins', 'agy-powertools');
+  const settingsFile = join(dataDir, 'settings.json');
+  const saved = { compact: false, userBubbleTint: true, animationFps: 24, composerWorkingBeam: true };
+  mkdirSync(pluginDir, { recursive: true });
+  writeFileSync(join(pluginDir, '.agy-install.json'), JSON.stringify({ files: [], optionalFiles: [] }));
+  const opts = {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    options: { home, dataDir, pluginDir, settings: undefined }
+  };
+  await t.test('save settings', async t => {
+    const { rpc } = await startHost(t, opts);
+    const reply = await rpc('settings.set', undefined, { settings: saved });
+    const disk = JSON.parse(readFileSync(settingsFile, 'utf8'));
+    for (const [key, value] of Object.entries(saved)) {
+      assert.equal(reply[key], value, `${key} returned by settings.set`);
+      assert.equal(disk[key], value, `${key} written before shutdown`);
+    }
+  });
+  await t.test('read from a new host', async t => {
+    const { rpc } = await startHost(t, opts);
+    const reply = await rpc('settings.get');
+    for (const [key, value] of Object.entries(saved)) {
+      assert.equal(reply[key], value, `${key} read after restart`);
+    }
+  });
+});
+
+test('Cloud usage RPC updates the dashboard and ignores a replayed request', async t => {
+  const appDataDir = mkdtempSync(join(tmpdir(), 'agy-host-cloud-'));
+  t.after(() => rmSync(appDataDir, { recursive: true, force: true }));
+  const { rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    env: { ANTIGRAVITY_APP_DATA_DIR: appDataDir }
+  });
+  const empty = await rpc('dashboard');
+  assert.deepEqual(empty.requests, []);
+  const batch = {
+    conversationId: 'cloud-conversation', accountEmail: 'alice@example.com', projectName: 'Test project',
+    rows: [{ timestampMs: Date.now() - 2000, modelEnum: 1535, stepIndex: 1, providerRequestId: 'request-1', inputTokens: 18, outputTokens: 5 }]
+  };
+  assert.equal((await rpc('usage.recordCloud', undefined, { batch })).added, 1);
+  const captured = await rpc('dashboard', undefined, { knownDataVersion: empty.dataVersion });
+  assert.equal(captured.requests.length, 1);
+  assert.equal(captured.requests[0].source, 'cloud');
+  assert.equal(captured.requests[0].accountEmail, batch.accountEmail);
+  assert.equal(captured.days[0].tokens, 23);
+  assert.equal((await rpc('usage.recordCloud', undefined, { batch })).added, 0);
+  const unchanged = await rpc('dashboard');
+  assert.equal(unchanged.dataVersion, captured.dataVersion);
+});
+
 test('Thinking RPC forwards the cache opt-out and native shutdown flushes the translator', async t => {
   const options = [];
   let flushes = 0;

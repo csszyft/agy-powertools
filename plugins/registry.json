@@ -77,6 +77,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-nooa-context",
+      "name": "agy-powertools-mods-nooa-context",
+      "author": "luw2007",
+      "repoUrl": "https://github.com/luw2007/nooa-context",
+      "releasesUrl": "https://github.com/luw2007/nooa-context/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "零依赖、缓存安全的模型驱动上下文治理与量化遥测插件（动态 TTL 估算、SQLite FTS5 归档、零 token 斜杠命令与无损接力）。",
+        "en": "Zero-dependency, cache-safe model-driven context governance and telemetry plugin (dynamic TTL estimation, SQLite FTS5 archiving, zero-token slash commands, and clean relay)."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。注册 PreInvocation Hook、本地 MCP 与右侧遥测 Sidecar；读取对话日志、全局/工作区规则与技能文件，显式日志路径未做沙箱限制。状态存放于数据库旁（可自定义路径）；checkpoint/export 可在调用者指定的 artifact 目录写入 scratch/nooa-context-checkpoint.md 或 scratch/nooa-context-export.md，卸载需单独清理，并可能复制文本到剪贴板。语言服务请求强制回环地址且拒绝重定向，无插件自身外网请求；接力后的宿主模型调用不在此范围。不修改 app.asar、Powertools 文件或读取系统钥匙串/OAuth 凭据。",
+        "en": "Independently maintained. Registers a PreInvocation hook, local MCP server, and right-pane Sidecar; reads transcripts, global/workspace rules and skill files; explicit transcript paths are not sandboxed. State lives beside the DB (path configurable); checkpoint/export may write scratch/nooa-context-checkpoint.md or scratch/nooa-context-export.md in caller-supplied artifact directories, requiring separate uninstall cleanup, and may copy text to the clipboard. Language-server requests enforce loopback addresses and reject redirects; the plugin makes no internet requests, excluding subsequent host model calls after relay. Never modifies app.asar or Powertools files, or reads OS keyrings/OAuth credentials."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }

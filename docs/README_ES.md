@@ -325,6 +325,35 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.21.0-beta.4
+
+**Nuevas funciones**
+- **composer** Con la predicción de intención activada, cada conversación en primer o segundo plano genera y guarda una sugerencia al terminar una respuesta, y se muestra al volver sin hacer clic (#536)
+
+**Correcciones**
+- **subagents** Corregido que la conversación principal no recibiera el aviso cuando falla el primer intento tras terminar un subagente externo; ahora se conserva el error real (#540)
+- **sidebar** El nombre del proyecto ya no se repite en los títulos con fecha de creación cuando Antigravity 2.39 agrupa por proyecto (#537)
+- **edit** Enter y Esc vuelven a funcionar al editar mensajes en su sitio, y el cuadro de entrada ya no queda dentro de un mensaje anterior (PR #538)
+
+### v2.21.0-beta.3
+
+**Nuevas funciones**
+- **usage** Las solicitudes de las sesiones de Antigravity Cloud que abras se registran en las estadísticas de uso con el origen Cloud, se pueden filtrar y cuentan en la estimación de cuota de la cuenta actual (#517)
+- **pricing** Edita el precio o el multiplicador de cada modelo en la página de precios; los cambios se mantienen al volver a obtener precios y al reiniciar, y se pueden restablecer por fila. Carbon usa por defecto 3 veces el precio oficial de la API para estimar la cuota (#520, PR #529)
+- **ui** Nuevo ajuste de fuente para código; si se deja vacío, usa la fuente de la interfaz (PR #519)
+- **files** Atajo opcional de tecla modificadora y clic para mostrar archivos en su carpeta desde los enlaces del chat y el árbol de archivos, desactivado por defecto (PR #526)
+- **composer** Haz clic en la indicación `[Tab]` de las predicciones del cuadro de entrada para insertar la sugerencia (PR #535)
+- **composer** Los borradores del cuadro de entrada se guardan de forma continua, así el texto sin enviar se conserva tras reinicios, actualizaciones y bloqueos (#516)
+- **providers** Las solicitudes a OpenCode Go como proveedor personalizado se mantienen en la misma sesión automáticamente, sin configuración adicional (#527)
+- **plugins** Se añade el plugin complementario NOOA Context al directorio seleccionado (PR #532)
+
+**Correcciones**
+- **settings** La configuración guardada ya no vuelve a los valores predeterminados cuando no se puede leer el archivo de configuración al iniciar (#534)
+- **stats** La velocidad media ya no puede aparecer más alta que la velocidad máxima (#534)
+- **translate** La traducción con IA personalizada ya no responde a los resúmenes de pasos y comandos como si fueran instrucciones, ya no marca como correctas las traducciones vacías del razonamiento y también traduce los bloques de razonamiento que cargan tarde (#523, #524, #525)
+- **ui** Corregidas las descripciones emergentes desalineadas de los puntos del índice cuando el índice de la conversación se muestra siempre (#530, PR #533)
+- **wsl** Corregido el aviso repetido de reinicio en WSL2 cuando appendWindowsPath está en false (#518)
+
 ### v2.21.0-beta.2
 
 **Nuevas funciones**

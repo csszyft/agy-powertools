@@ -4488,3 +4488,41 @@ test('Antigravity 2.39+ Electron native OS context menu hook localizes link and 
   ctx.__agyPowertools.dispose();
   assert.equal(ctx.__agyScopeHooks.trb, origTrb, 'dispose must restore original trb hook');
 });
+
+test('fileRevealClickModifier UI labels and descriptions cover all 13 languages without forbidden dots', () => {
+  const source = readFileSync('lib/native-i18n.js', 'utf8');
+  const ctx = vm.createContext({
+    document: { nodeType: 9, body: null, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] },
+    localStorage: { getItem: () => 'en', setItem() {} },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    __agyInitialSettings: { enabled: true, language: 'en' },
+    __agyToZhTw: toZhTw
+  });
+  vm.runInContext(source, ctx);
+  const { uiText } = ctx.__agyI18n;
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+  const pairs = [
+    ['快捷键点击打开所在文件夹', 'Click shortcut to reveal folder'],
+    ['按住修饰键点击对话中的文件链接或文件树条目时，直接在系统文件管理器中定位该文件（默认关闭）。', 'Hold a modifier key and click a chat file link or Files tree entry to reveal it directly in your file manager (off by default).'],
+    ['Option + 点击', 'Option + Click'],
+    ['Alt + 点击', 'Alt + Click'],
+    ['Shift + 点击', 'Shift + Click'],
+    ['Option + Shift + 点击', 'Option + Shift + Click'],
+    ['Alt + Shift + 点击', 'Alt + Shift + Click'],
+    ['Cmd + Shift + 点击', 'Cmd + Shift + Click'],
+    ['Ctrl + Shift + 点击', 'Ctrl + Shift + Click']
+  ];
+  for (const lang of SUPPORTED_LANGUAGES) {
+    ctx.__agyLocalePack = getLocalePack(lang);
+    for (const [zh, en] of pairs) {
+      const out = uiText(zh, en, lang);
+      assert.doesNotMatch(out, forbiddenDot, `${lang}: forbidden dot in ${en}`);
+      if (lang === 'en') assert.equal(out, en);
+      else if (lang === 'zh-CN') assert.equal(out, zh);
+      else if (lang === 'zh-TW') assert.equal(out, toZhTw(zh));
+      else assert.notEqual(out, en, `${lang}: missing translation for ${en}`);
+    }
+  }
+  ctx.__agyLocalization.dispose();
+});

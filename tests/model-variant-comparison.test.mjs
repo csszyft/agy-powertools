@@ -63,10 +63,11 @@ test('summarizeModelVariants aggregates multi-variant models accurately, sorts u
   assert.deepEqual(hydro.variants.map(v => v.label).sort(), ['gemini-4-hydrogen (#1525)', 'gemini-4-hydrogen (#1530)']);
 });
 
-test('summarizeModelVariants keeps stream avg TPS isolated from <500ms whole-request samples', () => {
+test('summarizeModelVariants uses sustained streams for average and peak, and falls back to whole-request timing', () => {
   const rows = [
-    { id: 's1', model: 'Gemini 3.8 Flash (High)', responseModel: 'gemini-3.8-flash', status: 'success', outputTokens: 400, ttftMs: 1000, streamingMs: 2000, durationMs: 3000, tpsDurationMs: 2000, tps: 200, tpsMode: 'stream', timestampMs: 1000 },
+    { id: 's1', model: 'Gemini 3.8 Flash (High)', responseModel: 'gemini-3.8-flash', status: 'success', outputTokens: 800, ttftMs: 1000, streamingMs: 4000, durationMs: 5000, tpsDurationMs: 4000, tps: 200, tpsMode: 'stream', timestampMs: 1000 },
     { id: 's2', model: 'Gemini 3.8 Flash (High)', responseModel: 'gemini-3.8-flash', status: 'success', outputTokens: 100, ttftMs: 1800, streamingMs: 200, durationMs: 2000, tpsDurationMs: 2000, tps: 50, tpsMode: 'whole', timestampMs: 2000 },
+    { id: 's3', model: 'Gemini 3.8 Flash (High)', responseModel: 'gemini-3.8-flash', status: 'success', outputTokens: 500, ttftMs: 1000, streamingMs: 1000, durationMs: 2000, tpsDurationMs: 1000, tps: 500, tpsMode: 'stream', timestampMs: 2500 },
     { id: 'n1', model: 'Gemini 3.8 Flash (High)', responseModel: 'gemini-3.8-flash-n', status: 'success', outputTokens: 200, ttftMs: 4200, streamingMs: 100, durationMs: 4300, tpsDurationMs: 4300, tps: 46.5, tpsMode: 'whole', timestampMs: 3000 }
   ];
   const flash = summarizeModelVariants(rows).get('gemini-3.8-flash');
@@ -75,11 +76,13 @@ test('summarizeModelVariants keeps stream avg TPS isolated from <500ms whole-req
   const fastN = flash.variants.find(v => v.responseModel === 'gemini-3.8-flash-n');
   assert.equal(base.streamAvgTps, 200);
   assert.equal(base.avgTps, 200);
+  assert.equal(base.peakTps, 200);
   assert.equal(base.avgTpsMode, 'stream');
   assert.equal(base.streamCount, 1);
   assert.equal(base.wholeCount, 1);
   assert.equal(fastN.streamAvgTps, null);
   assert.equal(fastN.avgTpsMode, 'whole');
+  assert.equal(fastN.avgTps, fastN.peakTps);
   assert.equal(fastN.wholeCount, 1);
 });
 

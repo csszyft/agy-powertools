@@ -18,7 +18,7 @@ body:
     id: agy_version
     attributes:
       label: Antigravity 客户端版本
-      placeholder: 例如 2.32.1
+      placeholder: 例如 2.39.0
     validations:
       required: true
 
@@ -26,7 +26,19 @@ body:
     id: plugin_version
     attributes:
       label: Agy Powertools 插件版本
-      placeholder: 例如 2.12.1
+      placeholder: 例如 2.20.0 或 2.21.0-beta.3
+    validations:
+      required: true
+
+  - type: dropdown
+    id: channel
+    attributes:
+      label: 更新渠道
+      description: 在 Powertools -> 设置 -> 关于 -> 更新渠道 中查看
+      options:
+        - 稳定版 (Stable)
+        - 测试版 (Beta)
+        - 不确定
     validations:
       required: true
 

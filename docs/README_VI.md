@@ -325,6 +325,35 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.4
+
+**Tính năng mới**
+- **composer** Khi bật dự đoán ý định, mỗi cuộc trò chuyện ở tiền cảnh hoặc nền sẽ dự đoán và lưu sẵn gợi ý sau mỗi câu trả lời, hiển thị ngay khi bạn quay lại mà không cần nhấp (#536)
+
+**Sửa lỗi**
+- **subagents** Sửa lỗi cuộc trò chuyện chính không nhận được thông báo khi lần gửi đầu tiên thất bại sau khi tác tử phụ bên ngoài hoàn tất; lỗi thật được giữ lại (#540)
+- **sidebar** Tên dự án không còn bị lặp trong tiêu đề có ngày tạo khi Antigravity 2.39 nhóm theo dự án (#537)
+- **edit** Sửa lỗi Enter và Esc đôi khi không hoạt động khi sửa tin nhắn tại chỗ, khiến ô nhập bị kẹt trong tin nhắn cũ (PR #538)
+
+### v2.21.0-beta.3
+
+**Tính năng mới**
+- **usage** Các yêu cầu từ phiên Antigravity Cloud bạn mở được ghi vào thống kê sử dụng với nguồn Cloud, có thể lọc riêng và được tính vào ước tính hạn mức của tài khoản hiện tại (#517)
+- **pricing** Chỉnh giá hoặc hệ số của từng mô hình trên trang Giá; thay đổi được giữ lại sau khi lấy lại giá và khởi động lại, có thể khôi phục mặc định theo từng dòng. Carbon mặc định dùng gấp 3 lần giá API chính thức để ước tính hạn mức (#520, PR #529)
+- **ui** Thêm thiết lập phông chữ riêng cho mã; để trống sẽ dùng phông chữ giao diện (PR #519)
+- **files** Thêm phím tắt tùy chọn phím bổ trợ + nhấp để hiện tệp trong thư mục từ liên kết tệp trong cuộc trò chuyện và cây tệp, mặc định tắt (PR #526)
+- **composer** Nhấp vào gợi ý `[Tab]` của dự đoán trong ô nhập để chèn đề xuất (PR #535)
+- **composer** Bản nháp trong ô nhập được lưu liên tục, văn bản chưa gửi không bị mất sau khi khởi động lại, cập nhật hoặc ứng dụng bị lỗi (#516)
+- **providers** Yêu cầu tới OpenCode Go dùng làm nhà cung cấp tùy chỉnh tự động giữ trong cùng một phiên, không cần thiết lập thêm (#527)
+- **plugins** Thêm plugin đi kèm NOOA Context vào danh mục chọn lọc (PR #532)
+
+**Sửa lỗi**
+- **settings** Cài đặt đã lưu không còn bị đặt lại về mặc định khi không đọc được tệp cài đặt lúc khởi động (#534)
+- **stats** Sửa lỗi tốc độ trung bình có thể hiển thị cao hơn tốc độ đỉnh (#534)
+- **translate** Dịch AI tùy chỉnh không còn trả lời bản tóm tắt bước và lệnh như chỉ dẫn, không còn ghi nhận bản dịch suy nghĩ rỗng là thành công, và dịch cả các khối suy nghĩ tải muộn (#523, #524, #525)
+- **ui** Sửa chú thích bị lệch của các chấm mục lục khi mục lục cuộc trò chuyện luôn hiển thị (#530, PR #533)
+- **wsl** Sửa lời nhắc khởi động lại lặp lại trên WSL2 khi appendWindowsPath đặt là false (#518)
+
 ### v2.21.0-beta.2
 
 **Tính năng mới**

@@ -1331,6 +1331,79 @@ test('createProjectsFromDroppedEntries creates git and plain folder projects, de
   assert.equal(createdCalls.length, 0);
 });
 
+test('inline edit ignores empty popup portals but leaves visible menus and IME keys alone', async t => {
+  const { JSDOM } = await import('jsdom');
+  const { window } = new JSDOM(`
+    <div data-testid="conversation-view">
+      <div data-testid="user-input-step"></div>
+      <footer><div data-testid="agent-input-box"><div contenteditable="true"></div></div></footer>
+    </div>
+    <div role="listbox"></div><div role="listbox"></div>`);
+  t.after(() => window.close());
+  const { document } = window;
+  const user = document.querySelector('[data-testid="user-input-step"]');
+  const input = document.querySelector('[data-testid="agent-input-box"]');
+  const editorRoot = input.firstElementChild;
+  const dock = input.parentNode;
+  const calls = [];
+  const editor = {
+    getEditorState: () => ({ toJSON: () => ({ root: { children: [{ text: editorRoot.textContent }] } }) }),
+    setEditorState: state => { editorRoot.textContent = state.root.children[0].text; }
+  };
+  const chat = {
+    stepHandler: { revertToIndex: async (_, index) => calls.push(['revert', index]) },
+    sendMessage: async payload => calls.push(['send', payload.items[0].chunk.value, payload.resend]),
+    inputBoxRef: { current: { lexicalRef: { current: editor } } }
+  };
+  user.__reactFiber$test = {
+    memoizedProps: { cascadeId: 'conversation', metadata: { index: 5 }, step: { items: [{ chunk: { case: 'text', value: 'old' } }] } },
+    return: { tag: 10, memoizedProps: { value: chat } }
+  };
+  const context = vm.createContext({
+    document, HU: metadata => metadata.index,
+    LN: items => JSON.stringify({ root: { children: [{ text: items[0].chunk.value }] } }),
+    IJ: (_, json) => JSON.parse(json)
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  const press = (key, init) => !editorRoot.dispatchEvent(new window.KeyboardEvent('keydown', {
+    bubbles: true, cancelable: true, key, ...init
+  }));
+
+  editorRoot.textContent = 'bottom draft';
+  const edit = await adapter.beginEdit(user);
+  const menu = document.body.appendChild(document.createElement('div'));
+  menu.setAttribute('role', 'menu');
+  menu.getBoundingClientRect = () => ({ width: 120, height: 40 });
+  assert.equal(press('Enter'), false);
+  assert.equal(press('Escape'), false);
+  menu.hidden = true;
+  const option = document.querySelector('[role="listbox"]').appendChild(document.createElement('div'));
+  option.setAttribute('role', 'option');
+  option.getBoundingClientRect = () => ({ width: 100, height: 24 });
+  assert.equal(press('Enter'), false, 'a positioned option can extend outside a zero-sized listbox');
+  option.remove();
+  assert.equal(press('Enter', { isComposing: true }), false);
+  assert.equal(press('Escape', { keyCode: 229 }), false);
+  assert.equal(adapter.pendingEdit, edit);
+  assert.equal(press('Escape'), true);
+  assert.equal(adapter.pendingEdit, null);
+  assert.equal(input.parentNode, dock);
+  assert.equal(editorRoot.textContent, 'bottom draft');
+  assert.deepEqual(calls, []);
+
+  menu.remove();
+  await adapter.beginEdit(user);
+  editorRoot.textContent = 'updated';
+  assert.equal(press('Enter'), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [['revert', 4], ['send', 'updated', 'edit']]);
+  assert.equal(adapter.pendingEdit, null);
+  assert.equal(input.parentNode, dock);
+  assert.equal(document.querySelector('[data-agy-editor-slot]'), null);
+  assert.equal(editorRoot.textContent, 'bottom draft');
+});
+
 test('inline edit capture-phase Enter and Send click revert and resend directly even when sendUserCascadeMessage was never hooked, and authService exposes loginSession helpers (Issues #58 & #56)', async () => {
   const events = [];
   const hostListeners = new Map();

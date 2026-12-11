@@ -5,8 +5,52 @@ import vm from 'node:vm';
 import { getLocalePack, SUPPORTED_LANGUAGES } from '../lib/locales/index.mjs';
 import { toZhTw } from '../lib/zh-tw.mjs';
 import { summarizeRequests } from '../lib/dashboard.mjs';
+import { resolveRate } from '../lib/pricing.mjs';
 
 const FORBIDDEN_DOTS = /[\u00b7\u2022\u2027\u30fb]/;
+
+test('Pricing saves a single edited rate, previews Carbon defaults, and resets only that model', async () => {
+  const model = 'gemini-4-carbon';
+  const defaultRate = { model, input: 12, output: 60, cache: 0.6, official: { input: 4, output: 20, cache: 0.2 }, multiplier: 3, defaultMultiplier: 3, quotaDefault: true };
+  let rate = defaultRate, repriced = 0, focused = 0;
+  const calls = [];
+  const ui = createOverviewHarness(null, { language: 'en' }, {
+    dashboard: () => ({ pricing: { rates: [rate] } }),
+    request: async (method, params) => {
+      calls.push([method, JSON.parse(JSON.stringify(params))]);
+      rate = method === 'pricing.setOverride'
+        ? { ...defaultRate, ...params.override, custom: true, quotaDefault: undefined, override: params.override }
+        : defaultRate;
+    },
+    repriceQuota: async () => { repriced++; }
+  });
+  ui.find(ui.renderPage(), 'agy-tab-pricing').props.onClick();
+  let tree = ui.renderPage();
+  assert.equal(ui.find(tree, 'agy-price-quota-note'), null);
+  assert.match(ui.collectText(ui.find(tree, `agy-price-custom-badge-${model}`)), /3×/);
+  ui.find(tree, `agy-price-edit-${model}`).props.onClick({ currentTarget: { focus() { focused++; } } });
+  tree = ui.renderPage();
+  const input = ui.find(tree, 'agy-price-edit-input');
+  assert.equal(input.props.placeholder, 12);
+  assert.equal(input.props.value, '');
+  assert.equal(ui.find(tree, 'agy-price-edit-multiplier').props.autoFocus, true);
+  input.props.onChange({ target: { value: '9' } });
+  tree = ui.renderPage();
+  ui.findAll(tree, node => node.type === 'form')[0].props.onSubmit({ preventDefault() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  tree = ui.renderPage();
+  assert.deepEqual(calls, [['pricing.setOverride', { model, override: { input: 9 } }]]);
+  assert.equal(repriced, 1);
+  assert.equal(focused, 1);
+  assert.match(ui.collectText(ui.find(tree, 'agy-price-table')), /\$9\s+\$4/);
+  ui.find(tree, `agy-price-reset-${model}`).props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  tree = ui.renderPage();
+  assert.deepEqual(calls[1], ['pricing.clearOverride', { model }]);
+  assert.equal(repriced, 2);
+  assert.equal(ui.find(tree, `agy-price-reset-${model}`), null);
+  assert.match(ui.collectText(ui.find(tree, 'agy-price-table')), /\$12\s+\$4/);
+});
 
 function createOverviewHarness(accountsData = null, opts = {}, hooks = {}) {
   const panelsCode = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
@@ -99,6 +143,7 @@ function createOverviewHarness(accountsData = null, opts = {}, hooks = {}) {
     NodeFilter: { SHOW_TEXT: 4 },
     MutationObserver: class { observe() {} disconnect() {} },
     __agyToZhTw: toZhTw,
+    __agyResolveRate: resolveRate,
     __agyLocalePack: pack || undefined,
     __agyInitialSettings: { language: lang },
     location: { pathname: '/' },
@@ -155,7 +200,8 @@ function createOverviewHarness(accountsData = null, opts = {}, hooks = {}) {
     estimates: () => hooks.estimates ?? [],
     subscribe: () => () => {},
     revision: () => 0,
-    request: () => Promise.resolve({ status: 'idle' }),
+    request: hooks.request ?? (() => Promise.resolve({ status: 'idle' })),
+    repriceQuota: hooks.repriceQuota,
     change: patch => { Object.assign(currentOpts, patch); hooks.onChange?.(patch); return Promise.resolve(); },
     loadDashboard: () => Promise.resolve(typeof hooks.dashboard === 'function' ? hooks.dashboard() : hooks.dashboard),
     loadAccounts: () => Promise.resolve(accountsData),

@@ -325,6 +325,35 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.21.0-beta.4
+
+**Novos recursos**
+- **composer** Com a previsão de intenção ativada, cada conversa em primeiro ou segundo plano gera e guarda uma sugestão ao terminar uma resposta, exibida ao voltar sem precisar clicar (#536)
+
+**Correções**
+- **subagents** Corrigida a falta de aviso na conversa principal quando a primeira tentativa falha após um subagente externo terminar; o erro real é mantido (#540)
+- **sidebar** O nome do projeto não se repete mais nos títulos com data de criação quando o Antigravity 2.39 agrupa por projeto (#537)
+- **edit** Enter e Esc voltam a funcionar ao editar mensagens no lugar, e a caixa de entrada não fica mais presa em uma mensagem antiga (PR #538)
+
+### v2.21.0-beta.3
+
+**Novos recursos**
+- **usage** As solicitações das sessões do Antigravity Cloud que você abre entram nas estatísticas de uso com a origem Cloud, podem ser filtradas e contam na estimativa de cota da conta atual (#517)
+- **pricing** Edite o preço ou o multiplicador de cada modelo na página de preços; as edições continuam após buscar os preços de novo e reiniciar, e podem ser restauradas por linha. O Carbon usa por padrão 3 vezes o preço oficial da API para estimar a cota (#520, PR #529)
+- **ui** Nova configuração de fonte para código; em branco, segue a fonte da interface (PR #519)
+- **files** Atalho opcional de tecla modificadora + clique para mostrar arquivos na pasta a partir dos links do chat e da árvore de arquivos, desativado por padrão (PR #526)
+- **composer** Clique na indicação `[Tab]` das previsões da caixa de entrada para inserir a sugestão (PR #535)
+- **composer** Os rascunhos da caixa de entrada são salvos continuamente, então o texto não enviado sobrevive a reinícios, atualizações e falhas (#516)
+- **providers** As solicitações ao OpenCode Go como provedor personalizado ficam na mesma sessão automaticamente, sem configuração extra (#527)
+- **plugins** O plugin complementar NOOA Context foi adicionado ao diretório selecionado (PR #532)
+
+**Correções**
+- **settings** As configurações salvas não voltam mais ao padrão quando o arquivo de configurações não pode ser lido na inicialização (#534)
+- **stats** A velocidade média não aparece mais maior que a velocidade máxima (#534)
+- **translate** A tradução por IA personalizada não responde mais a resumos de etapas e comandos como se fossem instruções, não registra mais traduções vazias do raciocínio como bem-sucedidas e também traduz blocos de raciocínio carregados depois (#523, #524, #525)
+- **ui** Corrigidas as dicas desalinhadas dos pontos do sumário quando o sumário da conversa fica sempre visível (#530, PR #533)
+- **wsl** Corrigido o aviso repetido de reinício no WSL2 quando appendWindowsPath está como false (#518)
+
 ### v2.21.0-beta.2
 
 **Novos recursos**

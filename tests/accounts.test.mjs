@@ -9669,3 +9669,57 @@ test('Issue #496: Overview and SubagentWorkspace demote non-running entries from
   assert.equal(ui.find(ws, 'agy-subws-live-status'), null, 'live running indicator must not render for stale worker');
   assert.ok(ui.find(ws, 'agy-ext-subagent-send'), 'Send button must stay available when selected worker is stale');
 });
+
+test('fileRevealClickModifier renders subordinate selector under fileContextMenu with platform-specific labels and section reset', () => {
+  const changes = [];
+  let opts = {
+    enabled: true,
+    language: 'zh-CN',
+    fileContextMenu: false,
+    fileRevealClickModifier: 'off'
+  };
+  const macUi = createPanelHarness(null, opts, {
+    platform: 'darwin',
+    defaults: { fileContextMenu: true, fileRevealClickModifier: 'off' },
+    onChange: patch => {
+      changes.push(patch);
+      opts = { ...opts, ...patch };
+    }
+  });
+
+  let tree = macUi.renderSettings();
+  macUi.find(tree, 'agy-settings-cat-features').props.onClick();
+  tree = macUi.renderSettings();
+  assert.ok(macUi.find(tree, 'agy-setting-row-fileContextMenu'));
+  assert.equal(macUi.find(tree, 'agy-setting-row-fileRevealClickModifier'), null, 'hidden when fileContextMenu is OFF');
+
+  macUi.find(tree, 'agy-setting-fileContextMenu').props.onCheckedChange(true);
+  tree = macUi.renderSettings();
+  assert.ok(macUi.find(tree, 'agy-setting-row-fileRevealClickModifier'), 'visible when fileContextMenu is ON');
+  assert.equal(macUi.collectText(macUi.find(tree, 'agy-setting-fileRevealClickModifier-alt')).trim(), 'Option + 点击');
+  assert.equal(macUi.collectText(macUi.find(tree, 'agy-setting-fileRevealClickModifier-alt+shift')).trim(), 'Option + Shift + 点击');
+  assert.equal(macUi.collectText(macUi.find(tree, 'agy-setting-fileRevealClickModifier-mod+shift')).trim(), 'Cmd + Shift + 点击');
+
+  macUi.find(tree, 'agy-setting-fileRevealClickModifier-alt').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { fileRevealClickModifier: 'alt' });
+
+  // Section reset resets fileRevealClickModifier back to 'off'
+  changes.length = 0;
+  macUi.setOptions({ fileContextMenu: true, fileRevealClickModifier: 'alt' });
+  tree = macUi.renderSettings();
+  const resetBtn = macUi.find(tree, 'agy-section-reset-features-chat');
+  assert.ok(resetBtn, 'features-chat reset button should detect dirty fileRevealClickModifier');
+  resetBtn.props.onClick();
+  assert.ok(changes.some(c => c.fileRevealClickModifier === 'off'));
+
+  // Windows/Linux renders Alt / Ctrl labels
+  const winUi = createPanelHarness(null, { enabled: true, language: 'en', fileContextMenu: true, fileRevealClickModifier: 'off' }, {
+    platform: 'win32'
+  });
+  let winTree = winUi.renderSettings();
+  winUi.find(winTree, 'agy-settings-cat-features').props.onClick();
+  winTree = winUi.renderSettings();
+  assert.equal(winUi.collectText(winUi.find(winTree, 'agy-setting-fileRevealClickModifier-alt')).trim(), 'Alt + Click');
+  assert.equal(winUi.collectText(winUi.find(winTree, 'agy-setting-fileRevealClickModifier-alt+shift')).trim(), 'Alt + Shift + Click');
+  assert.equal(winUi.collectText(winUi.find(winTree, 'agy-setting-fileRevealClickModifier-mod+shift')).trim(), 'Ctrl + Shift + Click');
+});

@@ -531,7 +531,7 @@ test('robustPeakTps filters short-stream inflation and isolated buffered spikes 
   ];
   assert.equal(robustPeakTps(shortOnly), 100);
 
-  // 6. summarizeRequests uses robustPeakTps and defensively normalizes stale buffered-tail rows in avgTps and peakTps
+  // 6. The dashboard uses the same sustained, filtered samples for both speeds.
   const staleTail = {
     model: 'Gemini 4 Neon (High)',
     timestampMs: 5000,
@@ -548,16 +548,16 @@ test('robustPeakTps filters short-stream inflation and isolated buffered spikes 
   };
   assert.equal(isBufferedTailFlush(1707, 865, 18492), true);
   assert.equal(resolveRequestSpeed({ outputTokens: 1707, ttftMs: 17627, streamingMs: 865 }).tps, 92.3);
-  const summary = summarizeRequests([
+  const rows = [
     ...neonRows.map((r, idx) => ({ ...r, model: 'Gemini 4 Neon (High)', timestampMs: 1000 + idx * 100, inputTokens: 100, status: 'success' })),
     staleTail
-  ], { start: 0, end: 10000 });
+  ];
+  const summary = summarizeRequests(rows, { start: 0, end: 10000 });
   const neon = summary.models.find(m => m.id === 'gemini-4-neon');
-  assert.equal(neon.peakTps, 165);
-  // The stale buffered tail counts as whole-request timing and is excluded when genuine streams exist.
-  const expectedOut = neonRows.reduce((s, r) => s + r.outputTokens, 0);
-  const expectedDur = neonRows.reduce((s, r) => s + r.tpsDurationMs, 0);
-  assert.ok(Math.abs(neon.avgTps - expectedOut * 1000 / expectedDur) < 1e-9);
+  for (const stats of [neon, summarizeDevices(rows)[0]]) {
+    assert.equal(stats.peakTps, 165);
+    assert.equal(stats.avgTps, 140);
+  }
   const fallback = summarizeRequests([staleTail], { start: 0, end: 10000 });
   assert.equal(fallback.models[0].avgTps, 1707 * 1000 / 18492);
 });

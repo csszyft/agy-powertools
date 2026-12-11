@@ -300,27 +300,9 @@ export function summarizeRequests(requests,range,catalog=[],{ source = 'all' } =
     if (cached) return cached;
   }`],
     ['dashboard-memo-summarize-requests-return',
-      `  return{
-    requests:selected,tokens,inputTokens,cacheReadTokens,outputTokens,thinkingTokens,cacheHitPercent,
-    ...summarizeTtftBucket(overallTtfts),
-    cost:priced?cost:selected.length?null:0,priced,success,errors,recorded,retryErrorCount,points,
-    models:[...models.values()].map(m=>{
-      const mIn=m.inputTokens+m.cacheReadTokens;
-      const rows=modelRows.get(m.id);
-      return{...m,...summarizeAverageSpeed(rows),...summarizeTtftBucket(modelTtfts.get(m.id)),peakTps:rows?robustPeakTps(rows):null,cacheHitPercent:mIn>0?Number((m.cacheReadTokens/mIn*100).toFixed(1)):null,cost:m.priced?m.cost:null};
-    }).sort((a,b)=>b.tokens-a.tokens||a.id.localeCompare(b.id))
-  };
-}`,
-      `  const _res = {
-    requests:selected,tokens,inputTokens,cacheReadTokens,outputTokens,thinkingTokens,cacheHitPercent,
-    ...summarizeTtftBucket(overallTtfts),
-    cost:priced?cost:selected.length?null:0,priced,success,errors,recorded,retryErrorCount,points,
-    models:[...models.values()].map(m=>{
-      const mIn=m.inputTokens+m.cacheReadTokens;
-      const rows=modelRows.get(m.id);
-      return{...m,...summarizeAverageSpeed(rows),...summarizeTtftBucket(modelTtfts.get(m.id)),peakTps:rows?robustPeakTps(rows):null,cacheHitPercent:mIn>0?Number((m.cacheReadTokens/mIn*100).toFixed(1)):null,cost:m.priced?m.cost:null};
-    }).sort((a,b)=>b.tokens-a.tokens||a.id.localeCompare(b.id))
-  };
+      /^  return\{\r?\n(    requests:selected,tokens,inputTokens,cacheReadTokens,outputTokens,thinkingTokens,cacheHitPercent,\r?\n[\s\S]*?^  \};)\r?\n\}/m,
+      (_hit, fields) => `  const _res = {
+${fields}
   if (_memoMap && _memoKey) {
     if (_memoMap.size >= 8) _memoMap.delete(_memoMap.keys().next().value);
     _memoMap.set(_memoKey, _res);
@@ -340,29 +322,8 @@ export function summarizeDevices(requests = [], devices = []) {
     if (hit) return hit;
   }`],
     ['dashboard-memo-summarize-devices-return',
-      `  return [...byDevice.values()].map(d => {
-    const totalIn = d.inputTokens + d.cacheReadTokens;
-    const rows = deviceRows.get(d.id);
-    return {
-      ...d,
-      ...summarizeAverageSpeed(rows),
-      peakTps: rows ? robustPeakTps(rows) : null,
-      cacheHitPercent: totalIn > 0 ? Number((d.cacheReadTokens / totalIn * 100).toFixed(1)) : null,
-      cost: d.priced ? d.cost : null
-    };
-  }).sort((a, b) => b.tokens - a.tokens || b.requests - a.requests || a.name.localeCompare(b.name));
-}`,
-      `  const _devOut = [...byDevice.values()].map(d => {
-    const totalIn = d.inputTokens + d.cacheReadTokens;
-    const rows = deviceRows.get(d.id);
-    return {
-      ...d,
-      ...summarizeAverageSpeed(rows),
-      peakTps: rows ? robustPeakTps(rows) : null,
-      cacheHitPercent: totalIn > 0 ? Number((d.cacheReadTokens / totalIn * 100).toFixed(1)) : null,
-      cost: d.priced ? d.cost : null
-    };
-  }).sort((a, b) => b.tokens - a.tokens || b.requests - a.requests || a.name.localeCompare(b.name));
+      /^  return (\[\.\.\.byDevice\.values\(\)\]\.map\(d => \{\r?\n[\s\S]*?^  \}\)\.sort\([^\r\n]+\);)\r?\n\}/m,
+      (_hit, summary) => `  const _devOut = ${summary}
   if (_devMap) {
     if (_devMap.size >= 4) _devMap.delete(_devMap.keys().next().value);
     _devMap.set(_devKey, _devOut);

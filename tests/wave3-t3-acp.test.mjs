@@ -189,7 +189,7 @@ function createPanelsContext({ dashboard, settings = {}, language = 'zh-CN', lis
     patches,
     renderSettings: () => { activeKey = 'settings'; hookIdx = 0; return expand(panels.Settings(), 'settings'); },
     renderEvents: () => { activeKey = 'events'; hookIdx = 0; return expand(panels.EventTable({ dashboard }), 'events'); },
-    renderOverview: () => { activeKey = 'overview'; hookIdx = 0; return expand(panels.Overview(), 'overview'); },
+    renderOverview: () => { activeKey = 'overview'; hookIdx = 0; return expand(panels.Overview({ dashboard }), 'overview'); },
     find,
     findAll,
     textOf
@@ -629,6 +629,27 @@ test('Settings unified extraUsageSources group and EventTable T3 pill/filter wor
   const safetyPills = safetyUi.findAll(safetyEventsTree, n => n?.props?.className === 'pt-source-tag' && n?.props?.['data-source'] === 'safety');
   assert.equal(safetyPills.length, 1);
   assert.equal(safetyUi.textOf(safetyPills[0]).trim(), '权限审核');
+});
+
+test('Cloud has its own request badge and source filters in Requests and Overview', () => {
+  const timestampMs = Date.now() - 60_000;
+  const requests = [
+    { id: 'app-1', conversationId: 'app-session', model: 'Gemini 4 Carbon (High)', source: 'app' },
+    { id: 'cloud-1', conversationId: 'cloud-session', model: 'Gemini 4 Neon (High)', source: 'cloud' }
+  ].map(row => ({ ...row, timestampMs, inputTokens: 100, outputTokens: 10, retryErrors: [], status: 'success' }));
+  const ui = createPanelsContext({ dashboard: { requests }, language: 'zh-TW' });
+  const events = ui.renderEvents();
+  const badges = tree => ui.findAll(tree, node => node.props?.['data-testid'] === 'agy-request-source-badge');
+  const badge = badges(events).find(node => node.props['data-source'] === 'cloud');
+  assert.equal(ui.textOf(badge).trim(), 'Cloud');
+  assert.equal(badge.props.translate, 'no');
+  assert.equal(badge.props['data-pt-tip'], 'Antigravity 雲端工作階段');
+  const option = ui.find(events, 'agy-source-filter-cloud');
+  assert.equal(ui.textOf(option).trim(), 'Cloud');
+  option.props.onClick();
+  assert.deepEqual(badges(ui.renderEvents()).map(node => node.props['data-source']), ['cloud']);
+  const overviewOption = ui.find(ui.renderOverview(), 'agy-overview-source-filter-cloud');
+  assert.equal(ui.textOf(overviewOption).trim(), 'Cloud');
 });
 
 test('Settings ExternalAcpSourcesManager, EventTable acp badge, and ExternalSubagents without redundant native wakeup toggle work cleanly', async () => {

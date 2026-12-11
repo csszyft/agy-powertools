@@ -501,7 +501,12 @@ function patchNativeHostMjs(text) {
 // 4. lib/native-panels.js: Pricing 面板显示 Antigravity 实际扣额度单价说明、额度倍率标签、行内倍率与 USD 单价编辑
 function patchNativePanelsJs(text) {
   if (text.includes(marker)) return { status: 'already-present' };
-  if (text.includes('agy-price-quota-note')) {
+  if (text.includes('agy-price-quota-note') || (
+    text.includes('agy-price-edit-save') &&
+    text.includes("env.request(method,params)") &&
+    text.includes("updatePricing('pricing.setOverride'") &&
+    text.includes("updatePricing('pricing.clearOverride'")
+  )) {
     return superseded('Upstream Pricing panel already includes custom price editing');
   }
 

@@ -84,17 +84,8 @@ function externalAgent(text) {
     'When finished, respond clearly and concisely with findings, changes made, and verification notes.',
     ...(extraPromptText ? ['', extraPromptText] : [])
   ].join('\\n');`],
-      ['direct-session-record', `    const sessionRecord = {
-      version: 2,
-      backend: 'api',
-      sessionId: activeSessionId,
-      ...(effectiveParentConversationId ? { parentConversationId: effectiveParentConversationId } : {}),`,
-        `    const sessionRecord = {
-      version: 2,
-      backend: 'api',
-      sessionId: activeSessionId,
-      ...(effectiveParentConversationId ? { parentConversationId: effectiveParentConversationId } : {}),
-      ...(effectiveSwarmMeta ? { swarmMeta: effectiveSwarmMeta } : {}),`],
+      ['direct-session-record', /    const sessionRecord = \{\r?\n      version: 2,\r?\n      backend: 'api',\r?\n      sessionId: activeSessionId,(?:\r?\n      \.\.\.\(openCodeSessionId \? \{ openCodeSessionId \} : \{\}\),)?\r?\n      \.\.\.\(effectiveParentConversationId \? \{ parentConversationId: effectiveParentConversationId \} : \{\}\),/,
+        hit => `${hit}\n      ...(effectiveSwarmMeta ? { swarmMeta: effectiveSwarmMeta } : {}),`],
       ['direct-tool-exec', /      const toolResult = await executeWorkspaceTool\(\{(\r?\n[\s\S]*?\r?\n)      \}\);/,
         (_m, argsBlock) => `      const toolResult = (extraToolNames.has(tc.name) && typeof extraTools?.execute === 'function')
         ? await extraTools.execute(tc.name, tc.arguments, {
@@ -1007,7 +998,7 @@ import { createExternalSwarmService } from './external-swarm.mjs';`],
                 }
               }
             }`],
-    ['host-stop-timer', /    stopped = true;(?: clearInterval\(timer\);|\r?\n    if \(timer !== null\) \{ clearTimeout\(timer\); timer = null; \})/,
+    ['host-stop-timer', /    stopped = true;(?: clearInterval\(timer\);|(?:\r?\n    completedIntentPredictions\.clear\(\);)?\r?\n    if \(timer !== null\) \{ clearTimeout\(timer\); timer = null; \})/,
       hit => `${hit}\n    if (externalSwarmTimer) { clearInterval(externalSwarmTimer); externalSwarmTimer = null; }\n    try { externalSwarm.dispose?.(); } catch {}`],
     ['host-stop-swarm-dispose',
       `await swarmClient.send('Runtime.evaluate', { expression: "globalThis.__agyApplyCustomCss?.('',false);globalThis.__agyLocalization?.dispose()" });`,

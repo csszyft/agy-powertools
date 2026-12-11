@@ -381,6 +381,68 @@ test('sidebar title context deduplicates native project context in grouped and s
   assert.equal(ungroupedTitle.hasAttribute(attr), false);
 });
 
+test('sidebar title context follows the committed Antigravity 2.39.0 row grouping', t => {
+  const { window } = new JSDOM(`
+    <div data-sidebar-row-id="example" class="pl-5">
+      <div data-testid="conversation-row-sidebar" data-cascade-id="example" class="agy-sidebar-row pl-2.5">
+        <span class="truncate">Fix build</span>
+      </div>
+    </div>
+  `);
+  const { document } = window;
+  const row = document.querySelector('[data-testid="conversation-row-sidebar"]');
+  const title = row.querySelector('span');
+  const rowComponent = (isIndented, groupBy) => ({
+    memoizedProps: { cascadeId: 'example', isIndented, subtitleContext: { setting: 'off', groupBy } }
+  });
+  const wrap = component => Array.from({ length: 8 }).reduce(parent => ({ return: parent }), component);
+  const updatedComponent = rowComponent(false, 'none');
+  const grouped = {
+    memoizedProps: { className: row.className },
+    return: wrap(rowComponent(true, 'project'))
+  };
+  const updated = {
+    memoizedProps: { className: 'agy-sidebar-row px-2' },
+    return: wrap(updatedComponent)
+  };
+  grouped.alternate = updated;
+  updated.alternate = grouped;
+  row.__reactProps$test = grouped.memoizedProps;
+
+  const context = vm.createContext({ document, setTimeout, clearTimeout });
+  vm.runInContext(monitorSrc, context);
+  const monitor = context.__agySidebarMonitor({
+    document,
+    options: () => ({ enabled: true, sidebarTitleContext: true }),
+    adapter: {
+      fiber: () => grouped,
+      sidebarTitlePrefixes: () => new Map([['example', { date: '12-10', project: 'CoreApp' }]])
+    }
+  });
+  t.after(() => {
+    monitor.dispose();
+    window.close();
+  });
+
+  const attribute = 'data-agy-sidebar-title-prefix';
+  monitor.sync();
+  assert.equal(title.getAttribute(attribute), '12-10');
+
+  row.__reactProps$test = updated.memoizedProps;
+  row.className = updated.memoizedProps.className;
+  monitor.sync();
+  assert.equal(title.getAttribute(attribute), '12-10 CoreApp');
+
+  updatedComponent.memoizedProps = rowComponent(false, 'project').memoizedProps;
+  monitor.sync();
+  assert.equal(title.getAttribute(attribute), '12-10 CoreApp', 'flat rows in a grouped sidebar keep the project');
+
+  updatedComponent.memoizedProps = rowComponent(true, 'status').memoizedProps;
+  row.className = 'agy-sidebar-row pl-[30px]';
+  monitor.sync();
+  assert.equal(title.getAttribute(attribute), '12-10 CoreApp', 'status grouping does not provide project context');
+});
+
 test('sidebar title context subscribes to Redux store even when beam and running group are OFF', () => {
   const attrs = new Map();
   const label = {

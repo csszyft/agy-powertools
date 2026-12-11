@@ -325,6 +325,35 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.4
+
+**Features**
+- **composer** With composer intent prediction on, predict and cache a suggestion when any foreground or background conversation finishes a reply, and show it as soon as you return, with no extra click (#536)
+
+**Bug Fixes**
+- **subagents** Fix missing parent wake-ups after external subagents finish when the first wake attempt fails, and keep the real error instead of a later conflict (#540)
+- **sidebar** Stop repeating the project name in sidebar titles with creation dates when Antigravity 2.39 groups conversations by project (#537)
+- **edit** Fix Enter and Esc occasionally not working during inline message editing, which could leave the composer inside an old message (PR #538)
+
+### v2.21.0-beta.3
+
+**Features**
+- **usage** Count requests from Antigravity Cloud sessions you open, shown under a Cloud source that can be filtered and counted toward the current account quota estimate (#517)
+- **pricing** Edit per-model prices or multipliers on the Pricing page; edits survive price refreshes and restarts and can be reset per row. Carbon defaults to 3x the official API price for quota estimates (#520, PR #529)
+- **ui** Add a separate code font setting that follows the UI font when left empty (PR #519)
+- **files** Add an optional modifier-click shortcut to reveal files in their folder from chat file links and the file tree, off by default (PR #526)
+- **composer** Click the `[Tab]` hint on composer predictions to insert the suggestion (PR #535)
+- **composer** Save composer drafts continuously so unsent text survives restarts, updates, and crashes (#516)
+- **providers** Keep OpenCode Go custom provider requests in the same session automatically, with no extra setup (#527)
+- **plugins** Add the NOOA Context companion plugin to the curated directory (PR #532)
+
+**Bug Fixes**
+- **settings** Stop saved settings from being reset to defaults after the settings file could not be read at startup (#534)
+- **stats** Fix average speed sometimes showing higher than peak speed (#534)
+- **translate** Stop custom AI translation from answering step and command summaries as instructions, stop recording empty thinking translations as successful, and translate thinking blocks that load late (#523, #524, #525)
+- **ui** Fix misaligned outline dot tooltips when the conversation outline is always shown (#530, PR #533)
+- **wsl** Fix the repeated restart prompt under WSL2 when appendWindowsPath is set to false (#518)
+
 ### v2.21.0-beta.2
 
 **Features**

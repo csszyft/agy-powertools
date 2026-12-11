@@ -325,6 +325,35 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.4
+
+**Neue Funktionen**
+- **composer** Mit aktivierter Absichtsvorhersage wird nach jeder Antwort in Vordergrund- und Hintergrund-Gesprächen ein Vorschlag erstellt und zwischengespeichert, der beim Zurückkehren ohne weiteren Klick erscheint (#536)
+
+**Fehlerbehebungen**
+- **subagents** Fehlende Benachrichtigungen des Hauptgesprächs behoben, wenn der erste Weckversuch nach Abschluss externer Subagenten fehlschlägt; der eigentliche Fehler bleibt erhalten (#540)
+- **sidebar** Projektname wird in Seitenleistentiteln mit Erstellungsdatum nicht mehr doppelt angezeigt, wenn Antigravity 2.39 nach Projekt gruppiert (#537)
+- **edit** Enter und Esc funktionieren beim direkten Bearbeiten von Nachrichten wieder zuverlässig, das Eingabefeld bleibt nicht mehr in einer alten Nachricht hängen (PR #538)
+
+### v2.21.0-beta.3
+
+**Neue Funktionen**
+- **usage** Anfragen aus geöffneten Antigravity-Cloud-Sitzungen werden in der Nutzungsstatistik mit der Quelle Cloud erfasst, lassen sich filtern und fließen in die Kontingentschätzung des aktuellen Kontos ein (#517)
+- **pricing** Preise oder Multiplikatoren pro Modell lassen sich auf der Seite „Preise“ bearbeiten; Änderungen bleiben nach dem Neuladen der Preise und nach Neustarts erhalten und lassen sich pro Zeile zurücksetzen. Carbon wird für die Kontingentschätzung standardmäßig mit dem 3-fachen offiziellen API-Preis berechnet (#520, PR #529)
+- **ui** Eigene Einstellung für die Code-Schriftart; leer gelassen gilt die UI-Schriftart (PR #519)
+- **files** Optionale Tastenkombination mit Klick, um Dateien aus Chat-Dateilinks und dem Dateibaum im Ordner anzuzeigen, standardmäßig aus (PR #526)
+- **composer** Der Hinweis `[Tab]` bei Vorschlägen im Eingabefeld lässt sich anklicken, um den Vorschlag einzufügen (PR #535)
+- **composer** Entwürfe im Eingabefeld werden laufend gespeichert, sodass nicht gesendeter Text Neustarts, Updates und Abstürze übersteht (#516)
+- **providers** Anfragen an OpenCode Go als eigener Anbieter bleiben automatisch in derselben Sitzung, ohne zusätzliche Einrichtung (#527)
+- **plugins** Das Begleit-Plugin NOOA Context wurde in das kuratierte Verzeichnis aufgenommen (PR #532)
+
+**Fehlerbehebungen**
+- **settings** Gespeicherte Einstellungen werden nicht mehr auf Standardwerte zurückgesetzt, wenn die Einstellungsdatei beim Start nicht gelesen werden konnte (#534)
+- **stats** Die Durchschnittsgeschwindigkeit wird nicht mehr höher als die Spitzengeschwindigkeit angezeigt (#534)
+- **translate** Eigene KI-Übersetzung beantwortet Schritt- und Befehlszusammenfassungen nicht mehr als Anweisungen, leere Übersetzungen von Denkprozessen gelten nicht mehr als erfolgreich, und spät geladene Denkblöcke werden ebenfalls übersetzt (#523, #524, #525)
+- **ui** Verschobene Tooltips der Gliederungspunkte behoben, wenn die Gesprächsgliederung immer angezeigt wird (#530, PR #533)
+- **wsl** Wiederholte Aufforderung zum Neustart unter WSL2 behoben, wenn appendWindowsPath auf false gesetzt ist (#518)
+
 ### v2.21.0-beta.2
 
 **Neue Funktionen**

@@ -135,6 +135,9 @@ function patchCompanionModsMjs(text) {
 }
 
 function patchLifecycleMjs(text) {
+  const removeDir = path => text.includes('function removeTreeEntries(')
+    ? `removeTreeEntries(${path})`
+    : `rmSync(${path}, { recursive: true, force: true })`;
   return applyAnchorEdits(text, {
     marker: lifeMarker,
     edits: [
@@ -159,7 +162,7 @@ function patchLifecycleMjs(text) {
           mkdirSync(dstPatches, { recursive: true });
           for (const sub of ['lib', 'patches', 'support']) {
             const s = join(bundledPatches, sub), d = join(dstPatches, sub);
-            if (existsSync(s)) { rmSync(d, { recursive: true, force: true }); copyPlainTree(s, d); }
+            if (existsSync(s)) { ${removeDir('d')}; copyPlainTree(s, d); }
           }
           for (const f of ['apply-custom-patches.mjs', 'README.md']) {
             if (existsSync(join(bundledPatches, f))) writeFileSync(join(dstPatches, f), readFileSync(join(bundledPatches, f)));
@@ -188,7 +191,7 @@ function patchLifecycleMjs(text) {
                 if (existsSync(modDst)) {
                   for (const subDir of ['lib', 'sidecars', 'scripts', 'assets']) {
                     const dstSub = join(modDst, subDir);
-                    if (existsSync(dstSub)) rmSync(dstSub, { recursive: true, force: true });
+                    if (existsSync(dstSub)) ${removeDir('dstSub')};
                   }
                   copyPlainTree(modTmp, modDst);
                 } else {
@@ -196,7 +199,7 @@ function patchLifecycleMjs(text) {
                 }
                 installedModIds.push(modName);
               } finally {
-                if (existsSync(modTmp)) rmSync(modTmp, { recursive: true, force: true });
+                if (existsSync(modTmp)) ${removeDir('modTmp')};
               }
             }
             if (installedModIds.length > 0) {

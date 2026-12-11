@@ -325,6 +325,35 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.21.0-beta.4
+
+**Yeni özellikler**
+- **composer** Niyet tahmini açıkken ön plandaki veya arka plandaki her sohbet yanıtı bittiğinde öneri hazırlanıp önbelleğe alınır ve sohbete dönünce tıklamadan gösterilir (#536)
+
+**Düzeltmeler**
+- **subagents** Harici alt ajan bittikten sonra ilk uyandırma denemesi başarısız olduğunda ana sohbete bildirim gelmemesi düzeltildi; gerçek hata korunur (#540)
+- **sidebar** Antigravity 2.39 projeye göre gruplarken oluşturma tarihli başlıklarda proje adı artık tekrarlanmıyor (#537)
+- **edit** Mesajı yerinde düzenlerken Enter ve Esc tuşlarının bazen çalışmaması ve giriş kutusunun eski mesajda kalması düzeltildi (PR #538)
+
+### v2.21.0-beta.3
+
+**Yeni özellikler**
+- **usage** Açtığınız Antigravity Cloud oturumlarındaki istekler Cloud kaynağıyla kullanım istatistiklerine eklenir, ayrıca filtrelenebilir ve geçerli hesabın kota tahminine dahil edilir (#517)
+- **pricing** Fiyatlar sayfasında her modelin fiyatı veya çarpanı düzenlenebilir; değişiklikler fiyatlar yeniden çekildiğinde ve yeniden başlatmadan sonra korunur, satır bazında varsayılana döndürülebilir. Carbon, kota tahmininde varsayılan olarak resmi API fiyatının 3 katını kullanır (#520, PR #529)
+- **ui** Kod için ayrı yazı tipi ayarı eklendi; boş bırakılırsa arayüz yazı tipi kullanılır (PR #519)
+- **files** Sohbetteki dosya bağlantılarından ve dosya ağacından dosyayı klasöründe göstermek için isteğe bağlı değiştirici tuş + tıklama kısayolu eklendi, varsayılan olarak kapalı (PR #526)
+- **composer** Giriş kutusundaki tahminlerin `[Tab]` ipucuna tıklayarak öneri eklenebilir (PR #535)
+- **composer** Giriş kutusu taslakları sürekli kaydedilir; gönderilmemiş metin yeniden başlatma, güncelleme ve çökmelerden sonra kaybolmaz (#516)
+- **providers** Özel sağlayıcı olarak OpenCode Go kullanıldığında istekler ek ayar gerekmeden otomatik olarak aynı oturumda kalır (#527)
+- **plugins** NOOA Context yardımcı eklentisi seçkin dizine eklendi (PR #532)
+
+**Düzeltmeler**
+- **settings** Başlangıçta ayar dosyası okunamadığında kayıtlı ayarlar artık varsayılanlara sıfırlanmıyor (#534)
+- **stats** Ortalama hızın en yüksek hızdan yüksek görünebilmesi düzeltildi (#534)
+- **translate** Özel yapay zekâ çevirisi artık adım ve komut özetlerini talimat gibi yanıtlamıyor, boş düşünce çevirilerini başarılı saymıyor ve geç yüklenen düşünce bloklarını da çeviriyor (#523, #524, #525)
+- **ui** Sohbet ana hattı sürekli gösterilirken ana hat noktalarının ipuçlarının kayması düzeltildi (#530, PR #533)
+- **wsl** WSL2 altında appendWindowsPath false olduğunda tekrar tekrar yeniden başlatma istenmesi düzeltildi (#518)
+
 ### v2.21.0-beta.2
 
 **Yeni özellikler**

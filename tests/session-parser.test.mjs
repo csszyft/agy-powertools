@@ -345,8 +345,22 @@ test('session model time includes non-streamed generations and checkpoints, with
   })();
   const { modelTimeMs, generationTimeMs, timedOutputTokens, tps, avgTtftMs } = parsed.telemetry;
   assert.deepEqual({ modelTimeMs, generationTimeMs, timedOutputTokens, tps, avgTtftMs }, {
-    modelTimeMs: 28000, generationTimeMs: 6000, timedOutputTokens: 300, tps: 50, avgTtftMs: 2000
+    modelTimeMs: 28000, generationTimeMs: 4000, timedOutputTokens: 200, tps: 50, avgTtftMs: 2000
   });
+});
+
+test('session average and peak speed use the same samples when a short stream is faster', t => {
+  const parsed = fixture(t, [
+    [0, 'USER_INPUT', 'prompt'],
+    [1, 'PLANNER_RESPONSE', 'reply']
+  ], ({ contextGen }) => {
+    contextGen(1, { refs: [1], usage: [uint(3, 400)], ttft: 2, stream: 4 });
+    contextGen(2, { usage: [uint(3, 400)], ttft: 2, stream: 1 });
+  })();
+  assert.deepEqual(parsed.requests.map(r => r.tps), [100, 400]);
+  assert.equal(parsed.telemetry.latestTps, 400);
+  assert.equal(parsed.telemetry.peakTps, 100);
+  assert.equal(parsed.telemetry.tps, 100);
 });
 
 test('pure /compact owns multiple checkpoint requests at inclusive bounds and keeps its fee after the next turn', t => {

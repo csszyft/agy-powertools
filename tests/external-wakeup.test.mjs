@@ -10,6 +10,7 @@ import {
   buildSafeWakeupEnvelope,
   consumeOwnerClaim,
   createOrUpdateBatch,
+  dispatchWakeViaSidecarOrLocal,
   evaluateBatchWakeup,
   handleSidecarExternalWake,
   hashPrompt,
@@ -774,6 +775,171 @@ test('Shutdown suppression: MCP shutdown({ abortActive: true }) suppresses armed
 
   assert.equal(wakes.length, 0, 'Shutdown abort must NEVER dispatch wake notifications');
   assert.equal(readBatch({ dataDir, batchId: launch.payload.batchId }).state, 'suppressed');
+});
+
+async function dispatchThroughTwoRuntimes(t, { execFileFn, fetchFn = fetch }) {
+  const tmp = makeTempDir();
+  t.after(() => tmp.clean());
+  const dataDir = tmp.dir;
+  const runtimeDir = join(dataDir, 'runtime');
+  const env = {
+    ANTIGRAVITY_AGENTAPI_EXE: process.execPath,
+    ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41238'
+  };
+  for (let index = 0; index < 2; index++) {
+    const closeRuntime = await serveRuntime({
+      directory: runtimeDir,
+      version: '2.21.0',
+      onExternalWake: request => handleSidecarExternalWake({
+        ...request,
+        dataDir,
+        env,
+        execFileFn
+      })
+    });
+    t.after(closeRuntime);
+  }
+
+  const batch = createOrUpdateBatch({
+    dataDir,
+    members: [{ sessionId: 'ext_sidecar_failure' }],
+    ownerConversationId: 'conv-sidecar-failure',
+    ownerVerified: true
+  });
+  const wake = evaluateBatchWakeup({
+    dataDir,
+    batchId: batch.batchId,
+    memberStatuses: { ext_sidecar_failure: { status: 'completed' } }
+  });
+  assert.equal(wake.shouldDispatch, true);
+  assert.equal(runtimeRecords(runtimeDir).length, 2);
+
+  const requests = [];
+  const result = await dispatchWakeViaSidecarOrLocal({
+    ...wake,
+    dataDir,
+    runtimeDir,
+    env: {},
+    fetchFn: async (...args) => {
+      const response = await fetchFn(...args);
+      requests.push(response.status);
+      return response;
+    }
+  });
+  return { result, requests, saved: readBatch({ dataDir, batchId: batch.batchId }) };
+}
+
+test('A failed Sidecar send preserves the agentapi error across multiple runtime records', async t => {
+  const error = 'agentapi send-message failed (1): Language server reply timed out; token=[REDACTED]';
+  const { result, requests, saved } = await dispatchThroughTwoRuntimes(t, {
+    execFileFn: (_exe, _args, _opts, callback) => callback(
+      Object.assign(new Error('Command failed with the complete argument list'), { code: 1 }),
+      '',
+      'Language server reply timed out; token=private-fixture-value'
+    )
+  });
+  assert.deepEqual(requests, [502]);
+  assert.equal(saved.lastError, error);
+  assert.equal(saved.state, 'delivery_unknown');
+  assert.equal(saved.sentAt, null);
+  assert.deepEqual(result, { ok: false, via: 'sidecar', status: 502, code: 'agentapi-failed', error });
+});
+
+test('A second Sidecar can deliver when the first agentapi command could not start', async t => {
+  let attempts = 0;
+  const { result, requests, saved } = await dispatchThroughTwoRuntimes(t, {
+    execFileFn: async exe => {
+      if (++attempts === 1) {
+        throw Object.assign(new Error('Executable missing'), { code: 'ENOENT', syscall: `spawn ${exe}` });
+      }
+      return { stdout: '', stderr: '' };
+    }
+  });
+  assert.deepEqual(requests, [503, 200]);
+  assert.equal(attempts, 2);
+  assert.equal(result.ok, true);
+  assert.equal(saved.state, 'sent');
+  assert.ok(saved.sentAt);
+  assert.equal(saved.lastError, '');
+});
+
+test('Exhausted agentapi launch failures preserve the first error without recording a send', async t => {
+  let attempts = 0;
+  const { result, requests, saved } = await dispatchThroughTwoRuntimes(t, {
+    execFileFn: async exe => {
+      const code = ++attempts === 1 ? 'ENOENT' : 'EACCES';
+      throw Object.assign(new Error(code), { code, syscall: `spawn ${exe}` });
+    }
+  });
+  assert.deepEqual(requests, [503, 503]);
+  assert.equal(result.code, 'agentapi-not-started');
+  assert.equal(result.error, 'agentapi send-message failed (ENOENT)');
+  assert.equal(saved.lastError, result.error);
+  assert.equal(saved.state, 'fallback');
+  assert.equal(saved.sentAt, null);
+});
+
+test('A lost Sidecar response does not retry or overwrite the recorded agentapi error', async t => {
+  let requestsMade = 0;
+  const error = 'agentapi did not confirm delivery';
+  const { result, saved } = await dispatchThroughTwoRuntimes(t, {
+    execFileFn: async () => { throw new Error(error); },
+    fetchFn: async (...args) => {
+      requestsMade++;
+      const response = await fetch(...args);
+      await response.body.cancel();
+      throw new DOMException('Response lost', 'TimeoutError');
+    }
+  });
+  assert.equal(requestsMade, 1);
+  assert.equal(result.error, error);
+  assert.equal(saved.state, 'delivery_unknown');
+  assert.equal(saved.lastError, error);
+});
+
+test('A second request cannot start agentapi while a Sidecar send is in flight', async t => {
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  let attempts = 0;
+  const { result, saved } = await dispatchThroughTwoRuntimes(t, {
+    execFileFn: async () => {
+      attempts++;
+      started.resolve();
+      await finish.promise;
+    },
+    fetchFn: async (url, options) => {
+      const firstResponse = fetch(url, options);
+      try {
+        await started.promise;
+        const secondResponse = await fetch(url, options);
+        assert.equal(secondResponse.status, 409);
+        assert.equal((await secondResponse.json()).code, 'batch-send-conflict');
+      } finally {
+        finish.resolve();
+      }
+      return firstResponse;
+    }
+  });
+  assert.equal(attempts, 1);
+  assert.equal(result.ok, true);
+  assert.equal(saved.state, 'sent');
+});
+
+test('A stale Sidecar bearer cannot block a healthy runtime from sending', async t => {
+  let firstRequest = true;
+  const { result, requests, saved } = await dispatchThroughTwoRuntimes(t, {
+    execFileFn: async () => {},
+    fetchFn: (url, options) => {
+      if (firstRequest) {
+        options.headers.authorization = 'Bearer ' + '0'.repeat(48);
+        firstRequest = false;
+      }
+      return fetch(url, options);
+    }
+  });
+  assert.deepEqual(requests, [403, 200]);
+  assert.equal(result.ok, true);
+  assert.equal(saved.state, 'sent');
 });
 
 test('Sidecar /external-worker/wake security: rejects bad bearer, unknown batch, wrong wakeToken, oversized body, and ignores attacker recipient/content', async t => {

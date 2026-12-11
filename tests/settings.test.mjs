@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -17,6 +17,7 @@ import {
   exportSettingsPayload,
   EXTERNAL_PERMISSIONS,
   EXTERNAL_WORKER_EFFORTS,
+  FILE_REVEAL_CLICK_MODIFIERS,
   formatPromptEnhanceHotkey,
   isValidPromptEnhanceHotkey,
   matchPromptEnhanceHotkey,
@@ -93,6 +94,14 @@ test('settings persist, merge safely, and reject unknown options without changin
     }
     store.set({ customFont: '' });
     assert.equal(store.get().customFont, '');
+    assert.equal(store.get().customCodeFont, '');
+    store.set({ customCodeFont: '  Ricty Diminished Discord  ' });
+    assert.equal(createSettingsStore(directory).get().customCodeFont, 'Ricty Diminished Discord');
+    for (const customCodeFont of [null, true, 123, 'x'.repeat(129), 'Ricty\nMono', 'Ricty\u0000Mono', ...[';', '{', '}', '\\', '<', '>', '\u0085'].map(c => 'Font' + c)]) {
+      assert.throws(() => store.set({ customCodeFont }), /设置/);
+    }
+    store.set({ customCodeFont: '' });
+    assert.equal(store.get().customCodeFont, '');
     store.set({ compact: false, timing: false });
     assert.equal(createSettingsStore(directory).get().compact, false);
     assert.equal(store.get().userBubbleTint, false);
@@ -2343,4 +2352,89 @@ test('externalAcpQuotaEmails defaults frozen empty, rejects prototype keys and i
   assert.equal(imported.skippedKeys.includes('externalAcpQuotaEmails'), true);
 
   assert.deepEqual(store.reset().externalAcpQuotaEmails, {});
+});
+
+test('fileRevealClickModifier defaults off, validates modifiers, and stays portable across export/import', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-reveal-click-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.deepEqual([...FILE_REVEAL_CLICK_MODIFIERS], ['off', 'alt', 'shift', 'alt+shift', 'mod+shift']);
+  assert.equal(DEFAULT_SETTINGS.fileRevealClickModifier, 'off');
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('fileRevealClickModifier'), false);
+  assert.equal(store.get().fileRevealClickModifier, 'off');
+
+  for (const mod of FILE_REVEAL_CLICK_MODIFIERS) {
+    assert.equal(store.set({ fileRevealClickModifier: mod }).fileRevealClickModifier, mod);
+    assert.equal(createSettingsStore(dir).get().fileRevealClickModifier, mod);
+  }
+  store.set({ fileRevealClickModifier: 'alt' });
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  for (const bad of ['', 'ctrl', 'meta', 'cmd', 'option', true, false, 1, null, {}]) {
+    assert.throws(() => store.set({ fileRevealClickModifier: bad }), /设置/);
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+
+  const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.38.0' });
+  assert.equal(exported.settings.fileRevealClickModifier, 'alt');
+  const imported = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { fileRevealClickModifier: 'alt+shift' }
+  });
+  assert.deepEqual(imported.patch, { fileRevealClickModifier: 'alt+shift' });
+  const badImport = sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { compact: true, fileRevealClickModifier: 'ctrl' }
+  });
+  assert.deepEqual(badImport.patch, { compact: true });
+  assert.deepEqual(badImport.skippedKeys, ['fileRevealClickModifier']);
+  assert.equal(store.reset().fileRevealClickModifier, 'off');
+});
+
+test('Issue #534: a BOM-prefixed settings file is read instead of being reset to defaults', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-534-bom-'));
+  try {
+    writeFileSync(join(directory, 'settings.json'), '﻿' + JSON.stringify({ promptManager: false, localHtmlPreview: true }), 'utf8');
+    const settings = createSettingsStore(directory);
+    assert.equal(settings.get().promptManager, false);
+    settings.set({ localHtmlPreview: false });
+    const saved = JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'));
+    assert.equal(saved.promptManager, false, 'unrelated saved values must survive the next save');
+    assert.equal(saved.localHtmlPreview, false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Issue #534: a corrupt settings file falls back to the last backup and is preserved before overwrite', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-534-corrupt-'));
+  try {
+    const first = createSettingsStore(directory);
+    first.set({ promptManager: false });
+    writeFileSync(join(directory, 'settings.json'), '{"promptManager": fal', 'utf8');
+    const settings = createSettingsStore(directory);
+    assert.equal(settings.get().promptManager, false, 'backup copy is used while the main file is corrupt');
+    settings.set({ localHtmlPreview: true });
+    const saved = JSON.parse(readFileSync(join(directory, 'settings.json'), 'utf8'));
+    assert.equal(saved.promptManager, false);
+    assert.equal(saved.localHtmlPreview, true);
+    const preserved = readdirSync(directory).filter(name => name.startsWith('settings.json.corrupt-'));
+    assert.equal(preserved.length, 1);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Issue #534: an unreadable settings file never gets overwritten with defaults', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-settings-534-unreadable-'));
+  try {
+    // A directory at the settings path makes every read fail with a non-ENOENT error.
+    mkdirSync(join(directory, 'settings.json'));
+    const settings = createSettingsStore(directory);
+    assert.equal(settings.get().enabled, DEFAULT_SETTINGS.enabled);
+    assert.throws(() => settings.set({ promptManager: false }));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

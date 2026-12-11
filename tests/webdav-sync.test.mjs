@@ -160,9 +160,9 @@ test('WebDAV uploads and restores the portable Prompt Library toggle', async t =
 });
 
 test('portable allowlist rejects nested values and never exports WebDAV, proxy, paths or AI keys', () => {
-  const raw = { ...DEFAULT_SETTINGS, webdavUrl: origin, customFont: '/local/fonts', proxyUrl: 'http://account:private@proxy:8000', syncDir: '/private/data', apiKey: 'sk-super-secret', nested: { password: 'secret' }, updateChannel: 'beta' };
+  const raw = { ...DEFAULT_SETTINGS, webdavUrl: origin, customFont: '/local/fonts', customCodeFont: '/local/code-fonts', proxyUrl: 'http://account:private@proxy:8000', syncDir: '/private/data', apiKey: 'sk-super-secret', nested: { password: 'secret' }, updateChannel: 'beta' };
   const portable = portableSettings(raw);
-  for (const key of ['customFont', 'proxyUrl', 'proxyExternalSubagents', 'syncDir', 'apiKey', 'nested', 'updateChannel', ...Object.keys(WEBDAV_DEFAULTS)]) assert(!Object.hasOwn(portable, key), key);
+  for (const key of ['customFont', 'customCodeFont', 'proxyUrl', 'proxyExternalSubagents', 'syncDir', 'apiKey', 'nested', 'updateChannel', ...Object.keys(WEBDAV_DEFAULTS)]) assert(!Object.hasOwn(portable, key), key);
   for (const key of Object.keys(WEBDAV_DEFAULTS)) {
     assert(NON_PORTABLE_SETTING_KEYS.has(key));
     assert(!Object.hasOwn(exportSettingsPayload(raw).settings, key));
@@ -173,6 +173,11 @@ test('portable allowlist rejects nested values and never exports WebDAV, proxy, 
   assert.throws(() => portableSettings({ composerWorkingBeamThickness: 10 }, { strict: true }), { code: 'webdavSnapshot' });
   assert.equal(portableSettings({ composerWorkingBeamThickness: 60 }, { strict: true }).composerWorkingBeamThickness, 60);
   assert.equal(portable.compact, DEFAULT_SETTINGS.compact);
+  for (const font of ['', 'Maple Mono']) {
+    const { bytes, fingerprint } = encodeWebdavSnapshot({ settings: { customCodeFont: font } });
+    assert.equal(decodeWebdavSnapshot(bytes, fingerprint).settings.customCodeFont, font);
+  }
+  assert.throws(() => portableSettings({ customCodeFont: 'Inter;serif' }, { strict: true }), { code: 'webdavSnapshot' });
   for (const pricingMode of ['promo', 'standard']) {
     const { bytes, fingerprint } = encodeWebdavSnapshot({ settings: { pricingMode } });
     assert.equal(decodeWebdavSnapshot(bytes, fingerprint).settings.pricingMode, pricingMode);
@@ -362,4 +367,12 @@ test('compact sidebar monitor setting syncs through WebDAV and survives snapshot
   await service.dispatch('apply', { file: legacyFile, previewToken: legacy.previewToken, mode: 'merge' });
   assert.equal(settings.get().compact, false);
   assert.equal(settings.get()[key], true);
+});
+
+test('fileRevealClickModifier round-trips through WebDAV portable settings and strict validation', () => {
+  const portable = portableSettings({ ...DEFAULT_SETTINGS, fileRevealClickModifier: 'alt' });
+  assert.equal(portable.fileRevealClickModifier, 'alt');
+  assert.deepEqual(portableSettings({ fileRevealClickModifier: 'mod+shift' }, { strict: true }), { fileRevealClickModifier: 'mod+shift' });
+  assert.throws(() => portableSettings({ fileRevealClickModifier: 'ctrl' }, { strict: true }), { code: 'webdavSnapshot' });
+  assert.throws(() => portableSettings({ fileRevealClickModifier: true }, { strict: true }), { code: 'webdavSnapshot' });
 });
