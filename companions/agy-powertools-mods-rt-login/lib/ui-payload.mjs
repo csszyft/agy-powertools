@@ -772,8 +772,9 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision, pluginVersio
     if (dialog.querySelector('[data-testid="agy-add-account-mode-tabs"]:not([data-ptmod-rt-tabs="1"])')) return;
     if (dialog.querySelector('[data-ptmod-rt-tabs="1"]')) return;
 
-    const form = dialog.querySelector('form');
-    if (!form) return;
+    // OAuth and native import replace each other's form without replacing the dialog.
+    const form = dialog.querySelector('[data-testid="agy-add-account-submit"]')?.closest('form');
+    if (!form || !dialog.contains(form) || form.querySelector('[data-testid="agy-account-import-input"]')) return;
 
     const tabsWrap = document.createElement('div');
     tabsWrap.className = 'ptmod-rt-mode-tabs';
@@ -1787,13 +1788,14 @@ function ptmodRtLoginRunner(expectedOrigin, initialState, revision, pluginVersio
           const tid = n.getAttribute?.('data-testid') || '';
           if (
             tid === 'agy-add-account-dialog' ||
+            tid === 'agy-add-account-submit' ||
             tid === 'agy-account-switch-dialog' ||
             tid === 'agy-account-popover' ||
             tid === 'agy-accounts-overview' ||
             tid === 'agy-popover-privacy-toggle' ||
             tid === 'agy-account-privacy-toggle' ||
             n.classList?.contains('pt-acct-plan-mini') ||
-            n.querySelector?.('.pt-acct-plan-mini, [data-testid="agy-account-popover"], [data-testid="agy-account-switch-dialog"], [data-testid="agy-popover-privacy-toggle"], [data-testid="agy-account-privacy-toggle"], [data-testid="agy-add-account-dialog"], [data-testid="agy-accounts-overview"]')
+            n.querySelector?.('.pt-acct-plan-mini, [data-testid="agy-account-popover"], [data-testid="agy-account-switch-dialog"], [data-testid="agy-popover-privacy-toggle"], [data-testid="agy-account-privacy-toggle"], [data-testid="agy-add-account-dialog"], [data-testid="agy-add-account-submit"], [data-testid="agy-accounts-overview"]')
           ) {
             relevant = true;
             break;
