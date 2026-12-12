@@ -1360,6 +1360,22 @@ test('provider model metadata survives reload and is scoped to model IDs and end
   }
 });
 
+test('provider web search defaults on for legacy records and preserves an explicit false across edits', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-provider-search-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const storeFile = join(dir, 'ai-providers.json');
+  const legacy = { id: 'relay', name: 'Relay', protocol: 'anthropic', apiKey: 'test-key', models: ['model'] };
+  writeFileSync(storeFile, JSON.stringify({ version: 1, providers: [legacy] }));
+  const store = createAiProvidersStore(dir);
+  assert.equal(store.list()[0].enableProviderWebSearch, true);
+
+  assert.equal(store.upsert({ ...legacy, enableProviderWebSearch: false }).provider.enableProviderWebSearch, false);
+  assert.equal(store.upsert({ ...legacy, name: 'Renamed relay' }).provider.enableProviderWebSearch, false);
+  assert.equal(store.upsert({ ...legacy, enableProviderWebSearch: 'false' }).code, 'invalid-provider-web-search');
+  assert.equal(JSON.parse(readFileSync(storeFile, 'utf8')).providers[0].enableProviderWebSearch, false);
+  assert.equal(createAiProvidersStore(dir).resolveModel('relay::model').provider.enableProviderWebSearch, false);
+});
+
 test('createAiProvidersStore.resolveModelAsync resolves API-key providers, rejects chatgpt-siwc, and strips legacy SIWC records on load', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-providers-async-'));
   try {
@@ -1415,7 +1431,7 @@ test('createAiProvidersStore.resolveModelAsync resolves API-key providers, rejec
 // ============================================================================
 
 test('mapTargetLang maps all 13 Powertools languages accurately for Google and Edge', () => {
-  assert.deepEqual(TRANSLATE_ENGINES, ['free', 'ai']);
+  assert.deepEqual(TRANSLATE_ENGINES, ['auto', 'google', 'microsoft', 'ai']);
   assert.deepEqual(mapTargetLang('zh-CN'), { lang: 'zh-CN', google: 'zh-CN', edge: 'zh-Hans', label: 'Simplified Chinese' });
   assert.deepEqual(mapTargetLang('zh-TW'), { lang: 'zh-TW', google: 'zh-TW', edge: 'zh-Hant', label: 'Traditional Chinese' });
   assert.deepEqual(mapTargetLang('pt-BR'), { lang: 'pt-BR', google: 'pt', edge: 'pt', label: 'Brazilian Portuguese' });
@@ -1674,7 +1690,7 @@ test('createThinkingTranslator handles free fallback chain, sticky winning trans
     const res1 = await translator.translate({
       text: input,
       targetLang: 'zh-CN',
-      engine: 'free',
+      engine: 'auto',
       onDelta: chunk => deltas.push(chunk)
     });
 
@@ -1694,7 +1710,7 @@ test('createThinkingTranslator handles free fallback chain, sticky winning trans
     }
 
     const callCountBeforeHit = calledUrls.length;
-    const resHit = await translator.translate({ text: input, targetLang: 'zh-CN', engine: 'free' });
+    const resHit = await translator.translate({ text: input, targetLang: 'zh-CN', engine: 'auto' });
     assert.equal(resHit.cached, true);
     assert.equal(resHit.text, res1.text);
     assert.equal(calledUrls.length, callCountBeforeHit);
@@ -1705,7 +1721,7 @@ test('createThinkingTranslator handles free fallback chain, sticky winning trans
       fetcher: fallbackFetcher,
       now: () => fakeNow
     });
-    const resReloaded = await reloaded.translate({ text: input, targetLang: 'zh-CN', engine: 'free' });
+    const resReloaded = await reloaded.translate({ text: input, targetLang: 'zh-CN', engine: 'auto' });
     assert.equal(resReloaded.cached, true);
     assert.equal(resReloaded.text, res1.text);
 
@@ -1716,7 +1732,7 @@ test('createThinkingTranslator handles free fallback chain, sticky winning trans
       now: () => fakeNow
     });
     assert.equal(expiredReload.cacheSize(), 0);
-    const resAfterExpiry = await reloaded.translate({ text: input, targetLang: 'zh-CN', engine: 'free' });
+    const resAfterExpiry = await reloaded.translate({ text: input, targetLang: 'zh-CN', engine: 'auto' });
     assert.equal(resAfterExpiry.cached, false);
 
     // AI streaming engine test with Anthropic protocol
@@ -1891,7 +1907,7 @@ test('translateBatch handles dedup, Google HTML / Edge batch fallback, token fal
         'Updating `config.json` safely'
       ],
       targetLang: 'zh-CN',
-      engine: 'free'
+      engine: 'auto'
     });
 
     assert.equal(batchRes.ok, true);
@@ -1907,7 +1923,7 @@ test('translateBatch handles dedup, Google HTML / Edge batch fallback, token fal
     const cachedRes = await translator.translateBatch({
       items: ['Inspecting parser state', 'Updating `config.json` safely'],
       targetLang: 'zh-CN',
-      engine: 'free'
+      engine: 'auto'
     });
     assert.equal(calls.length, prevCalls);
     assert.equal(cachedRes.results[0].cached, true);
@@ -2183,7 +2199,7 @@ test('translateGoogleHtmlBatch / translateMicrosoftEdgeBatch propagate TIMEOUT i
   const timeoutRes = await translator.translateBatch({
     items: ['Checking timeout fallback', 'Verifying edge rescue'],
     targetLang: 'zh-CN',
-    engine: 'free'
+    engine: 'auto'
   });
   assert.equal(timeoutRes.ok, true);
   assert.equal(timeoutRes.transport, 'edge');
@@ -2425,7 +2441,7 @@ test('multi-paragraph batching uses the configured timeout and switches transpor
     }
   });
   const paragraphs = Array.from({ length: 5 }, (_, i) => `Paragraph ${i} has enough content.`);
-  const result = await translator.translate({ text: paragraphs.join('\n\n'), targetLang: 'zh-CN', engine: 'free' });
+  const result = await translator.translate({ text: paragraphs.join('\n\n'), targetLang: 'zh-CN', engine: 'auto' });
   assert.deepEqual(order, ['html:1', 'html:2', 'gtx', 'edge:1', 'edge:1', 'edge:2']);
   assert.equal(result.text, paragraphs.map((p, i) => `${i === 0 ? '[HTML]' : '[EDGE]'} ${p}`).join('\n\n'));
 });

@@ -234,6 +234,7 @@ test('createRemoteTelemetryBridge runs in-memory worker over child stdio, tolera
     assert.deepEqual(args.slice(-3), ['homelab', 'sh', '-s']);
 
     const expected = parseSessionData('conv-main', { includeSessions: false, strict: true, appDataDir });
+    assert.equal(remoteState.sqlite, true);
     assert.deepEqual(remoteState.contextWindow, expected.contextWindow);
     assert.deepEqual(remoteState.telemetry, expected.telemetry);
     assert.deepEqual(remoteState.turns, expected.turns);
@@ -345,6 +346,36 @@ test('createRemoteTelemetryBridge runs in-memory worker over child stdio, tolera
   }
 });
 
+test('remote worker reports missing SQLite and still reads transcript statistics', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-no-sqlite-'));
+  try {
+    const conversationId = 'conv-transcript';
+    seedConversationFixture(dir, conversationId, 'Inspect fallback statistics');
+    const workerPath = join(dir, 'worker.cjs');
+    writeFileSync(workerPath, buildRemoteWorkerCode());
+    const output = execFileSync(process.execPath, [
+      '--no-experimental-sqlite', '-e',
+      'new Function("require", require("node:fs").readFileSync(process.argv[1], "utf8"))(require)',
+      workerPath
+    ], {
+      env: { ...process.env, ANTIGRAVITY_APP_DATA_DIR: dir },
+      input: JSON.stringify({ id: 1, method: 'state', params: { conversationId } }) + '\n',
+      encoding: 'utf8'
+    });
+    const prefix = '__AGY_PT__:';
+    const [ready, reply] = output.trim().split('\n').map(line => JSON.parse(line.slice(prefix.length)));
+    assert.equal(ready.type, 'ready');
+    assert.equal(ready.sqlite, false);
+    assert.equal(reply.type, 'res');
+    assert.equal(reply.error, undefined);
+    assert.equal(reply.result.sqlite, false);
+    assert.equal(reply.result.conversationId, conversationId);
+    assert.equal(reply.result.telemetry.outputTokens, 120);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('startNativeIntegration routes SSH windows to remoteTelemetry, isolates discovery cache, and reports per-window health', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-native-ssh-'));
   const portFile = join(dir, 'port');
@@ -387,6 +418,7 @@ test('startNativeIntegration routes SSH windows to remoteTelemetry, isolates dis
           remoteCalls.push({ method: 'state', host, params });
           return {
             conversationId: params.conversationId,
+            sqlite: false,
             modelName: 'remote-model',
             contextWindow: { usedTokens: 2000, maxTokens: 100000, models: [] },
             telemetry: { stepCount: 3, requestCount: 2, totalTokens: 2000, inputTokens: 500, cacheReadTokens: 1500, outputTokens: 200 },
@@ -509,8 +541,10 @@ test('startNativeIntegration routes SSH windows to remoteTelemetry, isolates dis
     assert.equal(localCalls.length, 1);
     assert.equal(localCalls[0].id, 'c-local');
     assert.equal(localClient.replies.find(r => r.id === 1).payload.modelName, 'local-model');
+    assert.equal(Object.hasOwn(localClient.replies.find(r => r.id === 1).payload, 'sqlite'), false);
 
     assert.equal(sshClient.replies.find(r => r.id === 2).payload.modelName, 'remote-model');
+    assert.equal(sshClient.replies.find(r => r.id === 2).payload.sqlite, false);
     assert.equal(sshClient.replies.find(r => r.id === 3).payload.items['sub-r1'].shortModel, 'Hydrogen');
     assert.equal(sshClient.replies.find(r => r.id === 4).payload.totalRequests, 1);
     assert.equal(sshClient.replies.find(r => r.id === 5).payload.path, '/data/projects/foo bar.gd');
@@ -746,6 +780,9 @@ test('buildShellBootstrap emits a single-line hardened POSIX script without dupl
   assert.match(bootstrap, /exec "\$NODE" --no-warnings -e '[^']+'/);
   assert.equal(bootstrap.split('.gemini/antigravity/bin/agy-node').length - 1, 1, 'agy-node must only be probed in loop 1');
   assert.equal(bootstrap.split('.antigravity-hub-server/bin/agy-node').length - 1, 1, 'hub-server agy-node must only be probed in loop 1');
+  assert.ok(bootstrap.includes('"$HOME"/.antigravity-server/bin/*/node'));
+  assert.ok(bootstrap.includes('"$HOME"/.antigravity-hub-server/bin/*/node'));
+  assert.ok(bootstrap.includes('"$HOME"/.antigravity-hub-server/bin/node'));
   assert.match(bootstrap, /\[ -f "\$p" \] && \[ -x "\$p" \]/);
   assert.match(bootstrap, /if \[ -z "\$FALLBACK" \]; then FALLBACK="\$p"; fi/);
   assert.doesNotMatch(bootstrap, /\[ -z "\$FALLBACK" \] && FALLBACK="\$p"/);
@@ -753,7 +790,7 @@ test('buildShellBootstrap emits a single-line hardened POSIX script without dupl
 
 test('buildShellBootstrap prefers highest node:sqlite-capable Node over older PATH node, handles /v2.dev/ HOME, guards dirs, and falls back cleanly', { skip: !POSIX_SHELL }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-boot-'));
-  const home = join(dir, 'home');
+  const home = join(dir, "user's home");
   const sysBin = join(dir, 'usr-bin');
   const probeLog = join(dir, 'probes.log');
   mkdirSync(sysBin, { recursive: true });
@@ -831,13 +868,30 @@ test('buildShellBootstrap prefers highest node:sqlite-capable Node over older PA
     assert.equal(devHomeRes.code, 0, devHomeRes.err);
     assert.match(devHomeRes.out, /SELECTED:dev-fnm-v22\.23\.3/);
 
-    // 4. PATH node already supports node:sqlite -> fast-paths immediately without scanning candidates
+    // Server releases can use commit directory names or put node next to language_server in bin.
+    makeMockNode(join(home, '.antigravity-server/bin/abc/node'), { label: 'server-v24', sqlite: true, rank: 24001000 });
+    makeMockNode(join(home, '.antigravity-hub-server/bin/def/node'), { label: 'hub-v25', sqlite: true, rank: 25001000 });
+    makeMockNode(join(home, '.antigravity-hub-server/bin/node'), { label: 'hub-v23', sqlite: true, rank: 23001000 });
+    const bundledRes = await runBootstrap();
+    assert.equal(bundledRes.code, 0, bundledRes.err);
+    assert.match(bundledRes.out, /SELECTED:hub-v25/);
+    rmSync(join(home, '.antigravity-hub-server/bin/def/node'));
+    const serverRes = await runBootstrap();
+    assert.equal(serverRes.code, 0, serverRes.err);
+    assert.match(serverRes.out, /SELECTED:server-v24/);
+    rmSync(join(home, '.antigravity-server/bin/abc/node'));
+    const flatRes = await runBootstrap();
+    assert.equal(flatRes.code, 0, flatRes.err);
+    assert.match(flatRes.out, /SELECTED:hub-v23/);
+
+    // A compatible PATH node skips the ranked candidates.
+    makeMockNode(join(home, '.antigravity-server/bin/abc/node'), { label: 'server-v24', sqlite: true, rank: 24001000 });
     rmSync(join(home, '.gemini'), { recursive: true, force: true });
     rmSync(join(home, '.antigravity-hub-server'), { recursive: true, force: true });
-    makeMockNode(join(sysBin, 'node'), { label: 'path-v24', sqlite: true, rank: 24001000 });
+    makeMockNode(join(sysBin, 'node'), { label: 'path-v22', sqlite: true, rank: 22014000 });
     const fastRes = await runBootstrap();
     assert.equal(fastRes.code, 0, fastRes.err);
-    assert.match(fastRes.out, /SELECTED:path-v24/);
+    assert.match(fastRes.out, /SELECTED:path-v22/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

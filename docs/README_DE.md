@@ -325,6 +325,58 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.7
+
+**Neue Funktionen**
+- **translation** Google, Microsoft oder ein eigenes KI-Modell auswählen. Nur der kostenlose Automatikmodus wechselt zwischen Google und Microsoft (#444)
+- **subagents** Die integrierte Websuche lässt sich pro benutzerdefiniertem Anbieter abschalten (#595)
+- **plugins** Pi CLI zur Liste der Community-Erweiterungen hinzugefügt (#493)
+
+**Fehlerbehebungen**
+- **accounts** Gespeicherte Konten und Notizen bleiben bei Lesefehlern erhalten (#581, #600)
+- **native** Wiederholte Verbindungsabbrüche bei lange geöffneten Fenstern behoben (#572)
+- **macOS / Linux** Probleme mit dem Hintergrundstart und unerwartet geöffneten Fenstern nach Updates unter macOS und Linux behoben (#584)
+- **update** Das Abschalten der Updateprüfung stoppt ausstehende automatische Installationen. Einstellungen werden zwischen Fenstern abgeglichen und Fehlmeldungen reduziert (#582)
+- **composer** Geänderte Dateiverweise und Zeilenumbrüche bleiben erhalten. Fehlgeschlagene Sendeversuche überschreiben keine Entwürfe mehr (#579)
+- **progress** Parallel laufende Werkzeuge bleiben sichtbar, Fehler und Aufgaben der vorigen Runde verschwinden (#576)
+- **usage** Sitzungen neuer Orca-Versionen werden erfasst. Frühere Modellnamen und Nutzungsdetails werden korrekt angezeigt (#583, #598, #599)
+- **translation** Laufende Übersetzungen füllen den geleerten Cache nicht mehr auf (#578)
+- **ui** Stabile Zahlenbreiten in der Fußleiste, korrekte Akzentfarbe in der Seitenleiste und Menüschriftgröße für Statistiken (#569, #596, #601)
+- **drafts** Alte Entwürfe überschreiben keine neueren und kehren nach dem Löschen nicht zurück. Bei zu langen Eingaben bleibt der letzte Stand erhalten, bei unklarem Versand ist eine manuelle Wiederherstellung möglich (#580)
+- **prompts** Schutz vor dem Überschreiben unlesbarer Prompt-Sammlungen, keine versehentliche Bestätigung bei der Texteingabe und korrekte Importanzahl (#577)
+
+### v2.21.0-beta.6
+
+**Fehlerbehebungen**
+- **native** Unterstützung für Antigravity 2.40.0. Nach dem Update erscheint die Plugin-Oberfläche wieder, statt beim Warten auf das Antigravity-Fenster hängen zu bleiben (#573, PR #591)
+
+### v2.21.0-beta.5
+
+**Neue Funktionen**
+- **accounts** Schließt der Browser die Anmeldung beim Hinzufügen eines Kontos nicht selbst ab, kann der localhost-Rückruflink aus der Adressleiste eingefügt werden
+- **accounts** Konten dieses Computers lassen sich in eine Datei exportieren und auf einem anderen Computer importieren, jeweils mit Auswahl der Konten. Importierte Konten werden beim ersten Wechsel geprüft; ist eines ungültig, wird zum vorherigen Konto zurückgekehrt (Windows)
+- **accounts** Der Dialog zum Hinzufügen von Konten ist überarbeitet und zeigt nach Auswahl einer Datei die darin enthaltenen Konten
+- **subagents** Laufenden externen Subagenten lassen sich zusätzliche Anweisungen schicken, ohne sie anzuhalten, und Subagenten können im übergeordneten Chat nachfragen, wenn sie eine Entscheidung brauchen (PR #555)
+- **ui** Neue Schaltfläche zum Neustart von Antigravity im Schnellpanel und auf der Vollseite (PR #558)
+- **plugins** Agent Team und Follow-up Suggestion Cards sind neu in der Liste der Community-Plugins (PR #557, PR #563)
+
+**Fehlerbehebungen**
+- **composer** Bereits gesendete Nachrichten erscheinen beim Zurückkehren in einen Chat nicht mehr erneut im Eingabefeld (#516, #564, #565, PR #550)
+- **codex** Codex aus dem Microsoft Store wird nicht mehr als nicht installiert gemeldet, wenn die Erkennung zu lange dauert (#568)
+- **update** In-App-Updates scheitern nicht mehr dauerhaft mit der Meldung, dass bereits ein Update läuft (#475)
+- **accounts** Die Bestätigung beim Einschalten des Kontowechsels weist jetzt darauf hin, dass das Wechseln zwischen Konten zum Umgehen von Nutzungslimits gegen die Nutzungsbedingungen von Google verstoßen kann (#567)
+- **macos** Nach der Installation unter macOS werden MCP-Werkzeugaufrufe nicht mehr alle blockiert (#554, PR #562)
+- **ui** Die Sprachmodus-Schaltfläche bleibt nicht mehr sichtbar, wenn die Option zum Ausblenden aktiviert ist (#559, PR #560)
+- **subagents** Der eckige blaue Fokusrahmen im Eingabefeld der Subagenten-Seitenleiste ist entfernt (#553)
+- **launcher** Der Startdialog nennt jetzt den tatsächlichen Grund, dass Powertools diesmal nicht mit Antigravity geladen wurde, statt ein Update zu melden (#547)
+- **ssh** Per SSH wird ein entferntes Node mit Statistikunterstützung bevorzugt; ist es zu alt, empfiehlt die Sitzungsstatistik Node.js 22.13 oder neuer (#539)
+- **outline** Navigationspunkte in der Übersicht und der Seitenleiste sitzen bei Chats mit Inline-Bearbeitungen oder Zurücksetzungen wieder richtig (#561)
+- **quota** Die Schätzung für 100 % des Wochenkontingents fällt bei vielen Messpunkten nicht mehr viel zu niedrig aus (#548)
+- **subagents** Externe Subagenten wiederholen Kontextverdichtung und fehlerhafte Werkzeugaufrufe nur noch begrenzt, und der übergeordnete Chat wird auch nach einem unerwarteten Ende des MCP-Hosts geweckt (PR #543, PR #556)
+
+<details>
+<summary>v2.21.0-beta.4 / v2.20.0</summary>
+
 ### v2.21.0-beta.4
 
 **Neue Funktionen**
@@ -402,6 +454,8 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **ui** Richtet `[Tab]`-Badge und Refresh-Symbol aus (PR #451), gleicht die Schriftgröße für „Tatsächliches Modell“ an und verbessert den Markdown-Kontextabgleich (#458)
 - **sidecar** Zeitstempel für Statusprotokolle (#453), keine Launcher-Änderung im deaktivierten Zustand und FAQ-Risikohinweis beim automatischen Kontowechsel (#444)
 - **ssh** Verlängert die Wartezeit nach SSH-Anmeldefehlern auf 5 Minuten mit klarem Hinweis zur schlüsselbasierten Anmeldung (#463)
+
+</details>
 
 <details>
 <summary>v2.20.0 Beta-Verlauf (v2.20.0-beta.1 - v2.20.0-beta.23)</summary>

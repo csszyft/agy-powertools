@@ -404,6 +404,7 @@ test('About displays localized release notes, falls back to English section, and
 function createUpdateBannerHarness({ settings, onHost, pathname = '/c/conv-upd-test', onWindowOpen, onNavigate }) {
   const source = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
   const intervals = [];
+  const timeouts = [];
   const openedUrls = [];
   const navigated = [];
   const makeEl = tag => ({
@@ -488,7 +489,8 @@ function createUpdateBannerHarness({ settings, onHost, pathname = '/c/conv-upd-t
     MutationObserver: class { observe() {} disconnect() {} },
     setInterval: (fn, ms) => { const item = { fn, ms, cleared: false }; intervals.push(item); return intervals.length; },
     clearInterval: id => { if (intervals[id - 1]) intervals[id - 1].cleared = true; },
-    setTimeout: () => 1, clearTimeout() {}
+    setTimeout: (fn, ms) => timeouts.push({ fn, ms, cleared: false }),
+    clearTimeout: id => { if (timeouts[id - 1]) timeouts[id - 1].cleared = true; }
   });
   vm.runInContext(source, ctx);
   const walk = (node, pred) => {
@@ -500,8 +502,221 @@ function createUpdateBannerHarness({ settings, onHost, pathname = '/c/conv-upd-t
   const collectText = node => !node ? '' : (node.textContent || '') + (node.children || []).map(collectText).join(' ');
   const activeBanner = () => body.children.filter(c => c.dataset?.testid === 'agy-update-prompt-banner' && c.isConnected).at(-1) || null;
   const activeProxyBanner = () => body.children.filter(c => c.dataset?.testid === 'agy-proxy-prompt-banner' && c.isConnected).at(-1) || null;
-  return { ctx, head, body, intervals, openedUrls, navigated, walk, collectText, activeBanner, activeProxyBanner, env: () => capturedEnv };
+  return { ctx, head, body, intervals, timeouts, openedUrls, navigated, walk, collectText, activeBanner, activeProxyBanner, env: () => capturedEnv };
 }
+
+async function automaticUpdateHarness(t, { pathname, running = false, respond } = {}) {
+  const settings = { enabled: true, autoCheckUpdates: true, autoInstallUpdates: true, updateChannel: 'stable' };
+  const release = { status: 'available', version: '2.99.0', canInstall: true, channel: 'stable', releaseUrl: 'https://github.com/test/repo/releases/latest' };
+  const calls = [];
+  const ui = createUpdateBannerHarness({
+    settings, pathname,
+    onHost(msg, reply) {
+      calls.push(msg);
+      if (respond?.(msg, reply)) return;
+      if (msg.method === 'settings.set') Object.assign(settings, msg.settings);
+      if (msg.method === 'settings.get' || msg.method === 'settings.set') reply({ ...settings });
+      else if (msg.method === 'update.autoCheck') reply({ ...release });
+      else if (msg.method === 'update.install') reply({ status: 'preparing', version: msg.version });
+      else reply({});
+    }
+  });
+  t.after(() => ui.ctx.__agyPowertools?.dispose());
+  ui.ctx.__agyNativeAdapter.runningConversationIds = () => running ? ['running'] : [];
+  await tick();
+  return {
+    ...ui, release, settings,
+    installs: () => calls.filter(msg => msg.method === 'update.install'),
+    polls: () => ui.intervals.filter(timer => timer.ms === 900 && !timer.cleared),
+    action: name => ui.walk(ui.activeBanner(), node => node.dataset?.testid === `agy-update-banner-${name}`),
+    async idle() {
+      running = false;
+      ui.intervals.find(timer => timer.ms === 2000 && !timer.cleared).fn();
+      await tick();
+    },
+    async expire(ms) {
+      const timer = ui.timeouts.find(item => item.ms === ms && !item.cleared);
+      assert.ok(timer, `expected active ${ms} ms timeout`);
+      timer.cleared = true;
+      timer.fn();
+      await tick();
+    }
+  };
+}
+
+test('#582 disabling automatic checks cancels a queued update but keeps manual installation available', async t => {
+  const ui = await automaticUpdateHarness(t, { running: true });
+  await ui.env().checkForUpdateNotice();
+  assert.ok(ui.action('install'));
+  await ui.env().change({ autoCheckUpdates: false });
+  await ui.idle();
+  assert.equal(ui.ctx.__agyPowertools.settings.autoInstallUpdates, true);
+  assert.equal(ui.installs().length, 0);
+  ui.action('install').listeners.get('click')[0]();
+  await tick();
+  assert.equal(ui.installs().length, 1);
+  assert.equal(ui.installs()[0].automatic, undefined);
+  assert.equal(ui.installs()[0].attemptId, undefined);
+  assert.ok(ui.action('close'));
+});
+
+test('#582 a home window accepts remote preferences even when an older settings reply arrives later', async t => {
+  let initial;
+  const ui = await automaticUpdateHarness(t, { pathname: '/', running: true, respond(msg, reply) {
+    if (msg.method === 'settings.get') { initial = reply; return true; }
+  } });
+  await ui.env().checkForUpdateNotice();
+  await ui.ctx.__agyPowertools.syncSettings({ autoInstallUpdates: false });
+  initial({ ...ui.settings });
+  await tick();
+  await ui.idle();
+  assert.equal(ui.ctx.__agyPowertools.settings.autoInstallUpdates, false);
+  assert.equal(ui.installs().length, 0);
+  assert.ok(ui.action('install'));
+  await ui.ctx.__agyPowertools.syncSettings({ updateChannel: 'beta', autoCheckUpdates: false });
+  assert.equal(ui.activeBanner(), null);
+  assert.equal(ui.env().updateNotice(), null);
+});
+
+test('#582 idle refresh applies the latest session settings before starting a queued update', async t => {
+  let disable = false;
+  const ui = await automaticUpdateHarness(t, { running: true, respond(msg, reply) {
+    if (disable && msg.method === 'state') {
+      reply({ conversationId: msg.conversationId, settings: { ...ui.settings, autoCheckUpdates: false } });
+      return true;
+    }
+  } });
+  await ui.env().checkForUpdateNotice();
+  disable = true;
+  await ui.idle();
+  assert.equal(ui.ctx.__agyPowertools.settings.autoCheckUpdates, false);
+  assert.equal(ui.installs().length, 0);
+  assert.ok(ui.action('install'));
+});
+
+test('#582 cross-major and unverifiable releases retain the appropriate manual action', async t => {
+  const ui = await automaticUpdateHarness(t);
+  ui.release.version = '3.0.0';
+  await ui.env().checkForUpdateNotice();
+  assert.ok(ui.action('install'));
+  Object.assign(ui.release, { version: '2.99.0', canInstall: false });
+  await ui.env().checkForUpdateNotice();
+  assert.equal(ui.action('install'), null);
+  assert.ok(ui.action('release'));
+  assert.doesNotMatch(ui.collectText(ui.activeBanner()), /支持热更新/);
+  assert.equal(ui.installs().length, 0);
+});
+
+test('#582 switching off during preflight returns to the manual action without stopping an accepted job', async t => {
+  let acknowledge;
+  const ui = await automaticUpdateHarness(t, { respond(msg, reply) {
+    if (msg.method === 'update.install') { acknowledge = reply; return true; }
+  } });
+  await ui.env().checkForUpdateNotice();
+  await ui.ctx.__agyPowertools.syncSettings({ autoCheckUpdates: false });
+  acknowledge({ status: 'skipped' });
+  await ui.idle();
+  assert.equal(ui.polls().length, 0);
+  assert.equal(ui.installs().length, 1);
+  assert.ok(ui.action('install'));
+  await ui.ctx.__agyPowertools.syncSettings({ autoCheckUpdates: true });
+  await tick();
+  assert.equal(ui.installs().length, 2);
+  assert.notEqual(ui.installs()[0].attemptId, ui.installs()[1].attemptId);
+  acknowledge({ status: 'preparing' });
+  await tick();
+  await ui.ctx.__agyPowertools.syncSettings({ autoInstallUpdates: false });
+  assert.equal(ui.polls().length, 1);
+  assert.ok(ui.action('close'));
+  assert.equal(ui.action('install'), null);
+});
+
+test('#582 a late acceptance after 18 seconds starts just one poll and never resubmits the installation', async t => {
+  let acknowledge;
+  const probes = [];
+  const ui = await automaticUpdateHarness(t, { respond(msg, reply) {
+    if (msg.method === 'update.install') { acknowledge = reply; return true; }
+    if (msg.method === 'update.status') {
+      probes.push(msg.attemptId);
+      reply({ status: 'completed', version: '2.99.0', attemptId: 'another-window' });
+      return true;
+    }
+  } });
+  await ui.env().checkForUpdateNotice();
+  const [install] = ui.installs();
+  assert.equal(install.automatic, true);
+  assert.equal(install.channel, 'stable');
+  assert.match(install.attemptId, /^[a-z0-9-]{1,64}$/);
+  await ui.expire(18000);
+  assert.deepEqual(probes, [install.attemptId]);
+  assert.equal(ui.polls().length, 0);
+  assert.equal(ui.env().updateInstallState().status, 'preparing');
+  assert.equal(await ui.env().installAvailableUpdate(install.version), null);
+  acknowledge({ status: 'preparing' });
+  await tick();
+  await ui.idle();
+  assert.equal(ui.polls().length, 1);
+  ui.polls()[0].fn();
+  await tick();
+  assert.equal(ui.env().updateInstallState().status, 'preparing', 'ignore completion from another window');
+  assert.equal(ui.polls().length, 1);
+  assert.equal(ui.installs().length, 1);
+  assert.equal(ui.timeouts.some(timer => timer.ms === 30000 && !timer.cleared), false);
+});
+
+test('#582 matching status recovers a missing acknowledgement and a late reply cannot rewind progress', async t => {
+  let acknowledge, status = 'downloading';
+  const probes = [];
+  const ui = await automaticUpdateHarness(t, { respond(msg, reply) {
+    if (msg.method === 'update.install') { acknowledge = reply; return true; }
+    if (msg.method === 'update.status') {
+      probes.push(msg.attemptId);
+      reply({ status, version: '2.99.0', attemptId: msg.attemptId });
+      return true;
+    }
+  } });
+  await ui.env().checkForUpdateNotice();
+  await ui.expire(18000);
+  assert.equal(ui.env().updateInstallState().status, 'downloading');
+  acknowledge({ status: 'preparing' });
+  await tick();
+  assert.equal(ui.env().updateInstallState().status, 'downloading');
+  assert.equal(ui.polls().length, 1);
+  status = 'completed';
+  ui.polls()[0].fn();
+  await tick();
+  assert.equal(ui.env().updateNotice().status, 'current');
+  assert.equal(ui.polls().length, 0);
+  assert.equal(ui.installs().length, 1);
+  assert.deepEqual(probes, Array(2).fill(ui.installs()[0].attemptId));
+  ui.release.version = '3.0.0';
+  await ui.env().checkForUpdateNotice();
+  assert.ok(ui.action('install'), 'an earlier completion must not hide the next manual update');
+  assert.match(ui.action('version').textContent, /3\.0\.0/);
+  assert.equal(ui.installs().length, 1);
+});
+
+test('#582 missing acceptance fails only after the last check rejects stale or unscoped status', async t => {
+  let probes = 0;
+  const ui = await automaticUpdateHarness(t, { respond(msg, reply) {
+    if (msg.method === 'update.install') return true;
+    if (msg.method === 'update.status') {
+      reply(++probes === 1 ? { status: 'completed', version: '2.99.0' }
+        : { status: 'completed', version: '2.98.0', attemptId: msg.attemptId });
+      return true;
+    }
+  } });
+  await ui.env().checkForUpdateNotice();
+  await ui.expire(18000);
+  assert.equal(ui.env().updateInstallState().status, 'preparing');
+  await ui.expire(30000);
+  await ui.idle();
+  assert.equal(probes, 2);
+  assert.equal(ui.env().updateInstallState().status, 'failed');
+  assert.ok(ui.action('install'));
+  assert.equal(ui.installs().length, 1);
+  assert.equal(ui.polls().length, 0);
+});
 
 test('update.status failure does not stall on Preparing and autoInstallUpdates still surfaces failure banner (Issue #177)', async () => {
   const settings = { enabled: true, autoCheckUpdates: true, autoInstallUpdates: true, language: 'zh-CN' };
@@ -512,7 +727,7 @@ test('update.status failure does not stall on Preparing and autoInstallUpdates s
       if (msg.method === 'settings.get') reply({ ...settings });
       else if (msg.method === 'update.autoCheck') reply({ status: 'available', version: '2.99.0', canInstall: true, dismissedVersion: '', releaseUrl: 'https://github.com/test/repo/releases/tag/v2.99.0' });
       else if (msg.method === 'update.install') reply({ status: 'preparing', version: msg.version });
-      else if (msg.method === 'update.status') reply(statusReply);
+      else if (msg.method === 'update.status') reply({ ...statusReply, attemptId: msg.attemptId });
       else if (msg.method === 'update.dismiss') reply({ status: 'available', version: '2.99.0', dismissedVersion: msg.version });
       else reply({});
     }

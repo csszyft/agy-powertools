@@ -1,10 +1,10 @@
 import { PLUGIN_VERSION, sanitizeModConfig } from './config.mjs';
 
-function ptmodGreetingRunner(expectedOrigin, rawModConfig, revision) {
+function ptmodGreetingRunner(expectedOrigin, rawModConfig, revision, pluginVersion) {
   if (typeof window !== 'object' || window !== window.top) return;
   if (expectedOrigin && location.origin !== expectedOrigin) return;
 
-  const BUILD_ID = '1.0.2-r1';
+  const BUILD_ID = pluginVersion;
   // 若已有同构建实例在运行，优先走无损热更新分支，避免闪烁销毁已挂载的设置输入框焦点
   if (globalThis.__ptmodGreeting?.buildId === BUILD_ID && typeof globalThis.__ptmodGreeting.applyConfig === 'function') {
     globalThis.__ptmodGreeting.applyConfig(rawModConfig, revision);
@@ -560,7 +560,7 @@ function ptmodGreetingRunner(expectedOrigin, rawModConfig, revision) {
   }
 
   globalThis.__ptmodGreeting = {
-    version: '1.0.2',
+    version: pluginVersion,
     buildId: BUILD_ID,
     get revision() { return currentRev; },
     get active() { return !disposed && currentEnabled; },
@@ -609,7 +609,7 @@ function ptmodGreetingRunner(expectedOrigin, rawModConfig, revision) {
 
 export function buildGreetingPayload({ origin = '', config = {}, revision = 1 } = {}) {
   const safeCfg = sanitizeModConfig(config);
-  return `(${ptmodGreetingRunner.toString()})(${JSON.stringify(String(origin || ''))},${JSON.stringify(safeCfg)},${Number(revision) || 1});\n//# sourceURL=agy-powertools-mods-greeting-v${PLUGIN_VERSION}.js`;
+  return `(${ptmodGreetingRunner.toString()})(${JSON.stringify(String(origin || ''))},${JSON.stringify(safeCfg)},${Number(revision) || 1},${JSON.stringify(PLUGIN_VERSION)});\n//# sourceURL=agy-powertools-mods-greeting-v${PLUGIN_VERSION}.js`;
 }
 
 export function buildDisposePayload() {

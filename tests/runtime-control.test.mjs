@@ -259,6 +259,16 @@ test('runtime identity must still match after the renderer probe', async t => {
   assert.equal(verifyRenderer.mock.callCount(), 1);
 });
 
+test('2.40 renderer readiness checks the exact HTTP origin, including the scheme', async t => {
+  const { directory } = runtimeFixture(t);
+  const renderer = await rendererFixture(t, directory);
+  const httpOrigin = origin.replace('https:', 'http:');
+  renderer.page.url = httpOrigin + '/powertools';
+  assert.equal(await renderer.verify(), null);
+  renderer.location.origin = httpOrigin;
+  assert.deepEqual(await renderer.verify(), rendererReady);
+});
+
 test('renderer verification requires the installed version, fingerprint, adapter, origin and strict health', async t => {
   const { directory } = runtimeFixture(t);
   const renderer = await rendererFixture(t, directory);

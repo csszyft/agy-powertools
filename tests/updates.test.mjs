@@ -1049,6 +1049,95 @@ test('createUpdateCheckStore clears localized release-notes miss cache when reco
 });
 
 
+function automaticUpdateFixture(t) {
+  const home = mkdtempSync(join(tmpdir(), 'agy-auto-update-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const paths = maintenancePaths(home);
+  const version = '2.99.0';
+  const options = {
+    currentVersion: '2.21.0', expectedVersion: version, home, attemptId: 'window-1', canStart: () => true,
+    project: { githubUrl: 'https://github.com/owner/repo' },
+    fetcher: async () => Response.json({
+      tag_name: 'v' + version,
+      assets: [{ name: releaseName(version), state: 'uploaded', digest: 'sha256:' + 'b'.repeat(64) }]
+    }),
+    launch: async () => assert.fail('unexpected worker launch')
+  };
+  const ready = planPath => {
+    const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+    atomicJson(join(plan.job, 'worker-ready.json'), { nonce: plan.lockNonce, pid: process.pid });
+    return plan;
+  };
+  return { home, paths, options, version, ready };
+}
+
+test('#582 cancelling during release verification unlocks without launching or publishing a job', async t => {
+  const { home, paths, options } = automaticUpdateFixture(t);
+  let enabled = true;
+  const result = await startUpdate({
+    ...options, canStart: () => enabled,
+    fetcher: async () => {
+      assert.equal(existsSync(join(paths.data, 'update.lock')), true);
+      assert.equal((await startUpdate({ ...options, attemptId: 'window-2' })).status, 'skipped');
+      enabled = false;
+      return options.fetcher();
+    }
+  });
+  assert.equal(enabled, false);
+  assert.equal(result.status, 'skipped');
+  assert.equal(existsSync(join(paths.data, 'update.lock')), false);
+  assert.equal(existsSync(join(paths.data, 'jobs')), false);
+  assert.equal((await updateStatus(home)).status, 'idle');
+});
+
+test('#582 Windows cancellation during handoff never grants permission to install', { skip: process.platform !== 'win32' }, async t => {
+  const { home, paths, options, ready } = automaticUpdateFixture(t);
+  let enabled = true, plan;
+  const result = await startUpdate({
+    ...options, canStart: () => enabled,
+    launch: async (_script, planPath) => {
+      plan = ready(planPath);
+      enabled = false;
+      return process.pid;
+    }
+  });
+  assert.equal(result.status, 'skipped');
+  assert.equal(existsSync(join(plan.job, 'worker-grant.json')), false);
+  assert.equal(existsSync(plan.job), false);
+  assert.equal(existsSync(join(paths.data, 'update.lock')), false);
+  assert.equal((await updateStatus(home, '', options.attemptId)).status, 'skipped');
+});
+
+test('#582 only matching attempts see preparation, worker failure, timeout and completion', async t => {
+  const { home, paths, options, version, ready } = automaticUpdateFixture(t);
+  const { attemptId } = options;
+  const scopedStatus = () => updateStatus(home, options.currentVersion, attemptId);
+  let plan;
+  const accepted = await startUpdate({ ...options, launch: async (_script, planPath) => {
+    plan = ready(planPath);
+    assert.equal(plan.attemptId, attemptId);
+    assert.equal((await scopedStatus()).status, 'preparing');
+    assert.equal((await updateStatus(home, '', 'window-2')).status, 'idle');
+    return process.pid;
+  } });
+  assert.deepEqual(accepted, { status: 'preparing', version, attemptId });
+  assert.equal((await startUpdate({ ...options, attemptId: 'window-2' })).status, 'skipped');
+  await assert.rejects(runUpdateJob(plan, { fetcher: async () => {
+    assert.equal((await scopedStatus()).status, 'downloading');
+    return new Response('invalid bundle');
+  } }), /安装包校验失败/);
+  assert.equal((await scopedStatus()).status, 'failed');
+  assert.equal((await updateStatus(home, '', 'window-2')).status, 'idle');
+  const statePath = join(paths.data, 'update-state.json');
+  atomicJson(statePath, { version, attemptId, status: 'installing', at: 0 });
+  assert.deepEqual(await scopedStatus(), { version, attemptId, status: 'failed', error: '更新超时' });
+  atomicJson(statePath, { version, attemptId, status: 'completed', at: Date.now() });
+  assert.equal((await updateStatus(home, version, 'window-2')).status, 'idle');
+  assert.equal((await updateStatus(home, version, attemptId)).status, 'completed');
+  assert.equal((await startUpdate({ ...options, attemptId: 'window-2' })).status, 'skipped');
+  assert.equal((await updateStatus(home, version)).status, 'idle');
+});
+
 function workerFixture(t) {
   const home = mkdtempSync(join(tmpdir(), 'agy-update-worker-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));

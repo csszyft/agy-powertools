@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -771,4 +771,107 @@ test('Orca account switches preserve recorded usage through reparse, archive rec
   assert.equal(emails().get('live-old'), 'old@example.com');
   assert.equal(emails().get('archived-old'), 'old@example.com');
   assert.ok(existsSync(liveDb));
+});
+
+test('Orca scans more than 32 sessions without assigning the current CLI account to historical sessions', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-orca-sessions-'));
+  t.after(async () => {
+    clearAcpDiscoveryCaches();
+    await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+    rmSync(root, { recursive: true, force: true });
+  });
+  const primary = join(root, '.gemini', 'antigravity');
+  const osBase = process.platform === 'win32'
+    ? join(root, 'AppData', 'Roaming')
+    : process.platform === 'darwin'
+      ? join(root, 'Library', 'Application Support')
+      : join(root, '.config');
+  const orcaBase = join(osBase, 'orca');
+  const legacyDir = join(orcaBase, 'antigravity-chat', 'antigravity-acp');
+  const sessionsRoot = join(orcaBase, 'agy-sessions');
+  const extraOtherDir = join(root, 'other', 'orca', 'agy-sessions', 'deadbeef000011112222333344445555');
+  const symlinkTarget = join(root, 'symlink-target');
+
+  writeSyntheticConversationDb(primary, 'app-conv', { requestId: 'req-app', inTok: 100 });
+  writeSyntheticConversationDb(legacyDir, 'legacy-conv', { requestId: 'req-legacy', inTok: 150 });
+  writeSyntheticConversationDb(extraOtherDir, 'other-conv', { requestId: 'req-other', inTok: 120 });
+  mkdirSync(join(symlinkTarget, 'conversations'), { recursive: true });
+
+  // Create 35 agy-sessions subdirs (exceeding MAX_REGISTRY_ENTRIES = 32), plus non-session entries to ignore.
+  const sessionDirs = [];
+  for (let i = 0; i < 35; i++) {
+    const id = String(i).padStart(2, '0') + 'a1b2c3d4e5f60718293a4b5c6d7e8f';
+    const dir = join(sessionsRoot, id);
+    if (i < 2) {
+      writeSyntheticConversationDb(dir, `sess-conv-${i}`, { requestId: `req-sess-${i}`, inTok: 200 + i * 10 });
+    } else {
+      mkdirSync(join(dir, 'conversations'), { recursive: true });
+    }
+    sessionDirs.push(dir);
+  }
+  mkdirSync(join(sessionsRoot, 'empty-without-conversations'), { recursive: true });
+  mkdirSync(join(sessionsRoot, 'unrelated', 'conversations'), { recursive: true });
+  writeFileSync(join(sessionDirs[1], 'acp_token.json'), JSON.stringify({ id_token_email: 'previous@example.com' }));
+  writeFileSync(join(sessionsRoot, 'stray-file.txt'), 'ignore');
+  try {
+    symlinkSync(symlinkTarget, join(sessionsRoot, 'symlink-session'), process.platform === 'win32' ? 'junction' : 'dir');
+  } catch { /* Symlink creation may require elevated permissions on some Windows setups. */ }
+
+  const cliCalls = [];
+  const opts = {
+    home: root,
+    includeExternalAcp: true,
+    scanProcesses: false,
+    extraAcpDirs: [extraOtherDir],
+    env: {},
+    orcaEmailFn: ({ dataDir }) => {
+      cliCalls.push(dataDir);
+      return 'OrcaUser@Example.com';
+    }
+  };
+
+  clearAcpDiscoveryCaches();
+  const sources = discoverExternalAcpSources(primary, opts);
+  const orcaSources = sources.filter(s => s.source === 'orca');
+
+  // 1 legacy + 35 agy-sessions preset dirs + 1 manual extra dir = 37 (symlink, file, empty dir excluded).
+  assert.equal(orcaSources.length, 37);
+  assert.equal(orcaSources.some(s => s.dataDir.endsWith('empty-without-conversations')), false);
+  assert.equal(orcaSources.some(s => s.dataDir.endsWith('symlink-session')), false);
+
+  const presetSources = orcaSources.filter(s => s.origin === 'preset');
+  assert.equal(presetSources.length, 36);
+  assert.equal(presetSources.filter(s => s.accountEmail === 'orcauser@example.com').length, 1);
+  assert.deepEqual(cliCalls, [legacyDir]);
+
+  // Non-host manual Orca dir must NOT receive host CLI email automatically.
+  const otherSrc = orcaSources.find(s => s.dataDir === extraOtherDir);
+  assert.ok(otherSrc);
+  assert.equal(otherSrc.detectedEmail, '');
+  assert.equal(otherSrc.accountEmail, '');
+
+  // Explicit overrides (__none__ and custom email) still win over detected host email.
+  const firstSess = presetSources.find(s => s.dataDir === sessionDirs[0]);
+  const secondSess = presetSources.find(s => s.dataDir === sessionDirs[1]);
+  const overridden = discoverExternalAcpSources(primary, {
+    ...opts,
+    externalAcpQuotaEmails: {
+      [firstSess.id]: '__none__',
+      [secondSess.id]: 'custom@example.com'
+    }
+  });
+  assert.equal(overridden.find(s => s.id === firstSess.id).accountEmail, '');
+  assert.equal(overridden.find(s => s.id === secondSess.id).accountEmail, 'custom@example.com');
+
+  // End-to-end dashboard attributes requests from legacy and modern agy-sessions directories cleanly.
+  const dash = usageDashboard(primary, { ...opts, includeCli: false, force: true });
+  const reqById = new Map(dash.requests.map(r => [r.id, r]));
+  assert.equal(reqById.get('req-legacy')?.accountEmail, 'orcauser@example.com');
+  assert.equal(reqById.get('req-legacy')?.unattributedExternal, undefined);
+  assert.equal(reqById.get('req-sess-0')?.accountEmail, undefined);
+  assert.equal(reqById.get('req-sess-0')?.unattributedExternal, true);
+  assert.equal(reqById.get('req-sess-1')?.accountEmail, 'previous@example.com');
+  assert.equal(reqById.get('req-sess-1')?.unattributedExternal, undefined);
+  assert.equal(reqById.get('req-other')?.accountEmail, undefined);
+  assert.equal(reqById.get('req-other')?.unattributedExternal, true);
 });

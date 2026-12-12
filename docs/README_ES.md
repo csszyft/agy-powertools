@@ -325,6 +325,58 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.21.0-beta.7
+
+**Nuevas funciones**
+- **translation** Elige Google, Microsoft o un modelo de IA personalizado. Solo la traducción gratuita automática alterna entre Google y Microsoft (#444)
+- **subagents** Desactiva la búsqueda web integrada por proveedor personalizado (#595)
+- **plugins** Se añade el complemento de Pi CLI a la lista de la comunidad (#493)
+
+**Correcciones**
+- **accounts** Se conservan las cuentas y notas si no se puede leer la lista de cuentas (#581, #600)
+- **native** Se corrigen las reconexiones continuas en ventanas abiertas durante mucho tiempo (#572)
+- **macOS / Linux** Se corrigen los fallos de activación en segundo plano y las ventanas inesperadas tras actualizar en macOS y Linux (#584)
+- **update** Desactivar las comprobaciones cancela las instalaciones automáticas pendientes. Las ventanas sincronizan los ajustes y se reducen los avisos de error incorrectos (#582)
+- **composer** Al editar mensajes anteriores se conservan las referencias y los saltos de línea sin sobrescribir borradores si falla el reenvío (#579)
+- **progress** Las herramientas en ejecución siguen visibles y se eliminan los errores y tareas del turno anterior (#576)
+- **usage** Se incluyen las sesiones de las nuevas versiones de Orca y se corrigen los nombres de modelos y detalles de uso anteriores (#583, #598, #599)
+- **translation** Las traducciones pendientes ya no vuelven a llenar la caché borrada (#578)
+- **ui** Se estabilizan las cifras del pie, se aplica el color del tema en la barra lateral y se iguala el tamaño de texto de las estadísticas al del menú nativo (#569, #596, #601)
+- **drafts** Los borradores antiguos no sobrescriben los nuevos ni reaparecen tras borrarlos. Se conserva el último guardado de textos largos y se permite la recuperación manual si el envío es incierto (#580)
+- **prompts** Se protegen las bibliotecas de instrucciones ilegibles, se evitan acciones accidentales al escribir y se muestra el total importado (#577)
+
+### v2.21.0-beta.6
+
+**Correcciones**
+- **native** Compatibilidad con Antigravity 2.40.0. Tras actualizar, la interfaz del plugin vuelve a aparecer en lugar de quedarse esperando la ventana de Antigravity (#573, PR #591)
+
+### v2.21.0-beta.5
+
+**Nuevas funciones**
+- **accounts** Al añadir una cuenta, si el navegador no completa el inicio de sesión por sí solo, puedes pegar el enlace de retorno de localhost de la barra de direcciones para continuar
+- **accounts** Puedes exportar las cuentas de este equipo a un archivo e importarlas en otro, eligiendo qué cuentas incluir en cada caso. Las cuentas importadas se comprueban en el primer cambio y, si no son válidas, se vuelve a la cuenta anterior (Windows)
+- **accounts** Se rediseña el diálogo para añadir cuentas, que ahora muestra las cuentas del archivo elegido
+- **subagents** Puedes enviar instrucciones adicionales a un subagente externo en ejecución sin detenerlo, y los subagentes pueden preguntar al chat principal cuando necesitan una decisión (PR #555)
+- **ui** Nuevo botón para reiniciar Antigravity en el panel rápido y en la página completa (PR #558)
+- **plugins** Se añaden Agent Team y Follow-up Suggestion Cards a la lista de plugins de la comunidad (PR #557, PR #563)
+
+**Correcciones**
+- **composer** Los mensajes ya enviados ya no vuelven a aparecer en el campo de entrada al regresar a un chat (#516, #564, #565, PR #550)
+- **codex** Codex de Microsoft Store ya no aparece como no instalado cuando su detección tarda demasiado (#568)
+- **update** Las actualizaciones desde la app ya no fallan siempre con el aviso de que hay una actualización en curso (#475)
+- **accounts** La confirmación al activar el cambio entre varias cuentas ahora indica que alternar cuentas para eludir los límites de uso puede infringir los Términos del Servicio de Google (#567)
+- **macos** Las llamadas a herramientas MCP ya no se bloquean todas tras instalar en macOS (#554, PR #562)
+- **ui** El botón de modo de voz ya no sigue visible cuando está activada la opción para ocultarlo (#559, PR #560)
+- **subagents** Se elimina el recuadro azul cuadrado al enfocar el campo de entrada de la barra lateral de subagentes (#553)
+- **launcher** El aviso de inicio ahora explica el motivo real, que Powertools no se cargó con Antigravity esta vez, en lugar de hablar de una actualización (#547)
+- **ssh** En SSH se prefiere un Node remoto compatible con las estadísticas y, si es demasiado antiguo, las estadísticas de sesión piden Node.js 22.13 o posterior (#539)
+- **outline** Los puntos de navegación de Resumen y de la barra lateral ya no se descolocan en chats con ediciones en línea o retrocesos (#561)
+- **quota** La estimación del 100 % de la cuota semanal ya no sale muy baja cuando hay muchas muestras (#548)
+- **subagents** Los subagentes externos limitan los reintentos por compactación de contexto o llamadas a herramientas mal formadas, y el chat principal sigue recibiendo el aviso aunque el host MCP se cierre inesperadamente (PR #543, PR #556)
+
+<details>
+<summary>v2.21.0-beta.4 / v2.20.0</summary>
+
 ### v2.21.0-beta.4
 
 **Nuevas funciones**
@@ -402,6 +454,8 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **ui** Alinea `[Tab]` y el botón de recarga (PR #451), unifica el tamaño de fuente de Modelo real y mejora la coincidencia Markdown en predicción de intención (#458)
 - **sidecar** Añade marcas de tiempo a los registros de estado (#453), omite reparar lanzadores al estar desactivado y añade aviso FAQ en el cambio automático de cuenta (#444)
 - **ssh** Aumenta a 5 minutos la espera tras fallos de autenticación SSH con una guía más clara de claves sin contraseña (#463)
+
+</details>
 
 <details>
 <summary>Historial Beta de v2.20.0 (v2.20.0-beta.1 - v2.20.0-beta.23)</summary>

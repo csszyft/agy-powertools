@@ -131,13 +131,12 @@ function nativeClient(text) {
       else if(typeof setHook==='function')setHook(hookNames.resolve,_nextResolve);
       else globalThis[hookNames.resolve]=_nextResolve;
     }`],
-    ['client-send-remove-override-flag', /        const edit=runtimeEnabled&&pendingEdit&&payload\?\.cascadeId===pendingEdit\.cascadeId\?pendingEdit:null;\r?\n        const activeConfigOverride=runtimeEnabled&&\([^\n]+\);/,
-      `        const edit=runtimeEnabled&&pendingEdit&&payload?.cascadeId===pendingEdit.cascadeId?pendingEdit:null;
-        const activeSessionLimit=Boolean(runtimeEnabled&&typeof cid!=='undefined'&&cid&&typeof sessionContextLimits!=='undefined'&&sessionContextLimits.has(cid));`],
+    ['client-send-remove-override-flag', /const activeConfigOverride=[^\n]+;/,
+      'const activeSessionLimit=Boolean(runtimeEnabled&&typeof cid!==\'undefined\'&&cid&&typeof sessionContextLimits!==\'undefined\'&&sessionContextLimits.has(cid));'],
     ['client-send-edit-clean', /([ \t]*)\.\.\.\(payload\.fileComments\?\.length\?\{\}:\{fileComments:edit\.comments\.fileComments\}\),\r?\n[ \t]*cascadeConfig:activeConfigOverride\?configureRequest\(Wb\(I\.CascadeConfigSchema,payload\.cascadeConfig\|\|\{\}\)(?:,cid)?\):payload\.cascadeConfig/,
       (_m, indent) => `${indent}...(payload.fileComments?.length?{}:{fileComments:edit.comments.fileComments}),\n${indent}cascadeConfig:activeSessionLimit?configureRequest(Wb(I.CascadeConfigSchema,payload.cascadeConfig||{}),cid):payload.cascadeConfig`],
-    ['client-send-passthrough', /        const configured=activeConfigOverride\?\{\.\.\.payload,cascadeConfig:configureRequest\(Wb\(I\.CascadeConfigSchema,payload\.cascadeConfig\|\|\{\}\)(?:,cid)?\)\}:payload;/,
-      '        const configured=activeSessionLimit?{...payload,cascadeConfig:configureRequest(Wb(I.CascadeConfigSchema,payload.cascadeConfig||{}),cid)}:payload;'],
+    ['client-send-passthrough', /const configured=activeConfigOverride\?\{\.\.\.payload,cascadeConfig:configureRequest\(Wb\(I\.CascadeConfigSchema,payload\.cascadeConfig\|\|\{\}\)(?:,cid)?\)\}:payload;/,
+      'const configured=activeSessionLimit?{...payload,cascadeConfig:configureRequest(Wb(I.CascadeConfigSchema,payload.cascadeConfig||{}),cid)}:payload;'],
     ['client-setters-hardened', /  function setContextLimit\(limit\) \{\r?\n    if \(!(?:\[0,256000,500000,1000000\]|VALID_CONTEXT_LIMITS)\.includes\(limit\)\) throw new Error\('不支持的上下文上限'\);\r?\n    contextLimit=limit;installRequestOverrides\(\);\r?\n  \}([\s\S]*?)  function setEfficientIO\(enabled\)\{efficientIOEnabled=enabled===true;installRequestOverrides\(\);\}/,
       (_m, between) => `  function setContextLimit(limit) {
     if (!(typeof VALID_CONTEXT_LIMITS !== 'undefined' ? VALID_CONTEXT_LIMITS : [0,256000,500000,1000000]).includes(limit)) throw new Error('不支持的上下文上限');

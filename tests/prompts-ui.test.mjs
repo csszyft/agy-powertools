@@ -112,6 +112,106 @@ test('native-prompts.js static hygiene: zero forbidden middle dots, zero innerHT
   assert.doesNotMatch(promptsUiSrc, /1Sync|Users\/YOU|Users\\YOU/i);
 });
 
+function promptFixture(t, overrides = {}) {
+  const { window } = new JSDOM();
+  const { document } = window;
+  const fake = createFakeReact();
+  const calls = [];
+  const inserted = [];
+  const prompts = [{ id: 'pm_1', name: 'First', content: 'One' }, { id: 'pm_2', name: 'Second', content: 'Two' }];
+  const ctx = { window, document, __agyInitialPrompts: prompts };
+  vm.runInNewContext(promptsUiSrc, ctx);
+  const mgr = ctx.__agyPromptManager({
+    document, window, React: fake.React, ReactDOM: fake.ReactDOM,
+    options: () => ({ enabled: true }),
+    adapter: { insertComposerText(text) { inserted.push(text); return true; } },
+    request: async method => { calls.push(method); return { ok: true, prompts }; },
+    ...overrides
+  });
+  t.after(() => { mgr.dispose(); window.close(); });
+
+  function press(id, key, options = {}, child = false) {
+    // Bind both handlers from the same render, as React does for a bubbling keydown.
+    const popover = document.createElement('div');
+    const control = fake.findTestId(id);
+    const el = document.createElement(control.type);
+    if (control.props.ref) control.props.ref.current = el;
+    if (control.props.onKeyDown) el.addEventListener('keydown', control.props.onKeyDown);
+    popover.addEventListener('keydown', fake.findTestId('agy-prompt-popover').props.onKeyDown);
+    popover.append(el);
+    const event = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options });
+    const target = child ? el.appendChild(document.createElement('span')) : el;
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+  return { mgr, calls, inserted, press, document, fake };
+}
+
+test('prompt form saves once per Enter shortcut and leaves composition and newlines alone', t => {
+  const { mgr, calls, press } = promptFixture(t);
+  const name = 'agy-prompt-name-input';
+  const body = 'agy-prompt-content-input';
+  for (const [id, options] of [[name, { ctrlKey: true }], [name, { metaKey: true }], [name, {}], [body, { ctrlKey: true }]]) {
+    mgr.openSavePrompt('Example');
+    assert.equal(press(body, 'Enter'), false);
+    assert.equal(press(id, 'Enter', options), true);
+    assert.deepEqual(calls.splice(0), ['prompts.create']);
+  }
+  mgr.openSavePrompt('Example');
+  assert.equal(press(name, 'Enter', { isComposing: true, ctrlKey: true }), false);
+  assert.deepEqual(calls, []);
+});
+
+test('prompt browser leaves button activation and Tab alone while search shortcuts work', t => {
+  const { mgr, inserted, press, document } = promptFixture(t);
+  mgr.openPopover({ composerEl: document.body });
+  assert.equal(press('agy-prompt-new-btn', 'Enter'), false);
+  assert.equal(press('agy-prompt-close-btn', 'Enter', {}, true), false);
+  assert.equal(press('agy-prompt-search', 'Tab'), false);
+  assert.equal(press('agy-prompt-search', 'Enter', { keyCode: 229 }), false);
+  assert.deepEqual(inserted, []);
+  assert.equal(press('agy-prompt-search', 'ArrowDown'), true);
+  assert.equal(press('agy-prompt-search', 'Enter'), true);
+  assert.deepEqual(inserted, ['Two']);
+});
+
+test('delete reports read failures and requires fresh confirmation after an error', async t => {
+  const messages = [];
+  let attempt = 0;
+  const { mgr, fake } = promptFixture(t, {
+    request: async method => {
+      assert.equal(method, 'prompts.delete');
+      if (++attempt === 1) return { ok: false, code: 'read-failed', error: 'Read failed' };
+      throw new Error('Disconnected');
+    },
+    notify: ({ message }) => messages.push(message)
+  });
+  mgr.openPopover();
+  for (const message of ['Read failed', 'Disconnected']) {
+    fake.findTestId('agy-prompt-detail-delete').props.onClick();
+    fake.findTestId('agy-prompt-confirm-delete').props.onClick();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(messages.at(-1), message);
+    assert.ok(fake.findTestId('agy-prompt-detail-delete'));
+    assert.equal(fake.findTestId('agy-prompt-preview').children[0], 'One');
+  }
+});
+
+test('prompt import reports how many records were actually added, including zero', async t => {
+  const messages = [];
+  let added = 0;
+  const { mgr, fake } = promptFixture(t, {
+    request: async () => ({ ok: true, prompts: [], imported: added, skipped: 2 - added }),
+    notify: ({ message }) => messages.push(message)
+  });
+  mgr.openPopover();
+  const input = collectTree(fake.getTree()).find(n => n.props?.type === 'file');
+  for (added of [0, 1, 2]) {
+    await input.props.onChange({ target: { files: [{ text: async () => '[{},{}]' }] } });
+    assert.ok(messages.at(-1).endsWith(`${added}/2`));
+  }
+});
+
 test('Add Context + menu injects Insert Prompt once, opens dual-pane popover, and inserts into composer on click', async t => {
   const dom = new JSDOM(`<!doctype html><html><head></head><body>
     <div class="surface-composer-card">

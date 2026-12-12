@@ -1264,11 +1264,11 @@ ${convMenuListHead}`
 function patchExternalCompaction(text) {
   if (text.includes(marker)) return { status: 'already-present' };
   const edits = [];
-  if (text.includes('  onStart,\n  onCommit,\n  now,')) {
+  if (/  onStart,\n(?:  onFallback,\n)?  onCommit,\n  now,/.test(text)) {
     edits.push([
       'compaction-default-callbacks',
-      '  onStart,\n  onCommit,\n  now,',
-      `  ${marker}\n  onStart = () => {},\n  onCommit = () => {},\n  now = () => Date.now(),`
+      /  onStart,\n(  onFallback,\n)?  onCommit,\n  now,/,
+      (_hit, fallback = '') => `  ${marker}\n  onStart = () => {},\n${fallback}  onCommit = () => {},\n  now = () => Date.now(),`
     ]);
   }
   if (/^[ \t]*candidate\.summary = notes\[0\];/m.test(text) && !text.includes('CONTEXT_COMPACTION_FAILED')) {

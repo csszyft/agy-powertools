@@ -4,7 +4,28 @@ import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
-import {startNativeIntegration,declaredNativeNames,isSwarmTarget,swarmI18nSource} from '../lib/native-host.mjs';
+import {startNativeIntegration,declaredNativeNames,isHubTarget,isSwarmTarget,swarmI18nSource} from '../lib/native-host.mjs';
+import {readLocalBundle} from '../lib/native-cache.mjs';
+
+test('Hub discovery and native bundle reads share the loopback boundary',()=>{
+  const page={type:'page',title:'(2) Antigravity',url:'http://127.0.0.1:5000/'};
+  for(const host of ['127.0.0.1','localhost','[::1]']){
+    for(const scheme of ['http','https']){
+      const origin=`${scheme}://${host}:5000`;
+      assert.ok(isHubTarget({...page,url:origin}));
+      assert.ok(isHubTarget({...page,title:'',url:origin+'/c/fixture'}));
+      assert.ok(isHubTarget({...page,title:'',url:origin+'/customizations'}));
+      assert.ok(!isHubTarget({...page,title:'Local preview',url:origin}));
+    }
+  }
+  assert.ok(!isHubTarget({...page,type:'iframe'}));
+  assert.ok(!isHubTarget({...page,url:'not a URL'}));
+  for(const url of ['http://localhost','http://localhost:0','http://example.org:5000','http://127.0.0.1.example.org:5000','https://example.org',
+    'http://user@localhost:5000','https://user@127.0.0.1:5000','ws://localhost:5000','file:///c/fixture']){
+    assert.equal(isHubTarget({...page,url}),false,url);
+    assert.throws(()=>readLocalBundle(url),/只支持本机界面/,url);
+  }
+});
 
 test('same window reattaches after an updater changes the origin or debug endpoint',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'agy-recovery-')),portFile=join(directory,'port');
@@ -27,6 +48,21 @@ test('same window reattaches after an updater changes the origin or debug endpoi
     target={...target,webSocketDebuggerUrl:'ws://127.0.0.1:12345/devtools/page/b'};
     await stop.check();
     assert.equal(clients.length,3);assert.equal(clients[1].closed,true);
+    // Upgrading to 2.40 can preserve the target id but change both scheme and port.
+    target={...target,url:'http://127.0.0.1:7000/c/a'};
+    await stop.check();
+    assert.equal(clients.length,4);assert.equal(clients[2].closed,true);
+    assert.equal(origins.at(-1),'http://127.0.0.1:7000');
+    target={...target,title:'Loading',url:'http://127.0.0.1:7000/'};
+    await stop.check();
+    assert.deepEqual((await stop.health()).pageTargets,[{title:'Loading',matched:true}]);
+    assert.equal(clients[3].closed,false);
+    assert.equal(clients.length,4);
+    target={...target,url:'http://127.0.0.1:7001/'};
+    await stop.check();
+    assert.deepEqual((await stop.health()).pageTargets,[{title:'Loading',matched:false}]);
+    assert.equal(clients[3].closed,true);
+    assert.equal(clients.length,4);
     for(const client of clients)assert.ok(client.calls.some(c=>c.method==='Page.addScriptToEvaluateOnNewDocument'));
   }finally{await stop?.();globalThis.fetch=originalFetch;rmSync(directory,{recursive:true,force:true});}
 });

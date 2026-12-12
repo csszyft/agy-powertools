@@ -1070,7 +1070,8 @@ test('service isolateWorktree runs in a worktree, resumes inside it and merges v
     'external_worker_run',
     'external_wait_workers',
     'external_stop_worker',
-    'external_worktree_action'
+    'external_worktree_action',
+    'external_steer_worker'
   ]);
   const actionTool = mcp.tools.find(tool => tool.name === 'external_worktree_action');
   assert.deepEqual(actionTool.inputSchema.required, ['sessionId', 'action']);

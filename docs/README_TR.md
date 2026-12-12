@@ -325,6 +325,58 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.21.0-beta.7
+
+**Yeni özellikler**
+- **translation** Google, Microsoft veya özel bir yapay zekâ modeli seçin. Yalnızca ücretsiz otomatik çeviri Google ile Microsoft arasında geçiş yapar (#444)
+- **subagents** Her özel sağlayıcının yerleşik web aramasını ayrı ayrı kapatın (#595)
+- **plugins** Pi CLI yardımcı eklentisi topluluk listesine eklendi (#493)
+
+**Düzeltmeler**
+- **accounts** Hesap listesi okunamadığında kayıtlı hesaplar ve notlar korunur (#581, #600)
+- **native** Uzun süre açık kalan pencerelerde sürekli yeniden bağlanma sorunu giderildi (#572)
+- **macOS / Linux** macOS ve Linux’ta güncelleme sonrası arka planda uyanma hataları ve beklenmedik pencere açılışları giderildi (#584)
+- **update** Güncelleme denetimini kapatmak bekleyen otomatik kurulumları iptal eder. Ayarlar pencereler arasında eşitlenir ve yanlış hata bildirimleri azalır (#582)
+- **composer** Eski iletilerde düzenlenen dosya başvuruları ve satır sonları korunur, yeniden gönderim başarısız olursa taslakların üzerine yazılmaz (#579)
+- **progress** Paralel çalışan araçlar görünür kalır, önceki turun hataları ve görevleri temizlenir (#576)
+- **usage** Yeni Orca oturumları istatistiklere eklendi, geçmiş model adları ve kullanım ayrıntıları düzeltildi (#583, #598, #599)
+- **translation** Önbellek temizlendikten sonra bekleyen çeviriler yeniden kaydedilmez (#578)
+- **ui** Alt çubuktaki sayılar kaymaz, kenar çubuğu tema rengini ve istatistikler yerel menünün yazı boyutunu kullanır (#569, #596, #601)
+- **drafts** Eski taslaklar yenilerinin üzerine yazılmaz ve silindikten sonra geri gelmez. Uzun metinlerde son kayıt korunur, gönderim belirsizse elle kurtarılabilir (#580)
+- **prompts** Okunamayan istem kitaplıkları korunur, yazarken yanlışlıkla onaylama önlenir ve içe aktarılan gerçek sayı gösterilir (#577)
+
+### v2.21.0-beta.6
+
+**Düzeltmeler**
+- **native** Antigravity 2.40.0 desteği eklendi. Güncellemeden sonra eklenti arayüzünün görünmeyip Antigravity penceresini beklerken takılı kalması düzeltildi (#573, PR #591)
+
+### v2.21.0-beta.5
+
+**Yeni özellikler**
+- **accounts** Hesap eklerken tarayıcı oturum açmayı kendisi tamamlayamazsa, adres çubuğundaki localhost geri dönüş bağlantısını yapıştırarak devam edebilirsiniz
+- **accounts** Bu bilgisayardaki hesaplar bir dosyaya aktarılıp başka bir bilgisayarda içe aktarılabilir; her iki yönde de hesap seçilebilir. İçe aktarılan hesaplar ilk geçişte doğrulanır, geçersizse önceki hesaba dönülür (Windows)
+- **accounts** Hesap ekleme penceresi yeniden tasarlandı; seçilen dosyadaki hesaplar artık listeleniyor
+- **subagents** Çalışan harici bir alt ajana onu durdurmadan ek talimat gönderebilirsiniz; alt ajanlar karar gerektiğinde üst sohbete soru sorabilir (PR #555)
+- **ui** Hızlı panele ve tam sayfaya Antigravity'yi yeniden başlatma düğmesi eklendi (PR #558)
+- **plugins** Topluluk eklentileri listesine Agent Team ve Follow-up Suggestion Cards eklendi (PR #557, PR #563)
+
+**Düzeltmeler**
+- **composer** Bir sohbete dönüldüğünde gönderilmiş mesajların giriş alanına geri gelmesi düzeltildi (#516, #564, #565, PR #550)
+- **codex** Microsoft Store Codex algılaması zaman aşımına uğradığında kurulu değil olarak gösterilmesi düzeltildi (#568)
+- **update** Uygulama içi güncellemenin her seferinde "güncelleme sürüyor" hatasıyla başarısız olması düzeltildi (#475)
+- **accounts** Çoklu hesap geçişini açarken çıkan onay, kullanım sınırlarını aşmak için hesap değiştirmenin Google Hizmet Şartlarını ihlal edebileceğini artık açıkça belirtiyor (#567)
+- **macos** macOS'a kurulumdan sonra tüm MCP araç çağrılarının engellenmesi düzeltildi (#554, PR #562)
+- **ui** Ses modu düğmesini gizleme seçeneği açıkken düğmenin görünmeye devam etmesi düzeltildi (#559, PR #560)
+- **subagents** Alt ajan kenar çubuğundaki giriş alanına odaklanınca çıkan kare mavi çerçeve kaldırıldı (#553)
+- **launcher** Başlangıç uyarısı artık bir güncellemeden söz etmek yerine asıl nedeni, Powertools bu sefer Antigravity ile birlikte yüklenmediğini söylüyor (#547)
+- **ssh** SSH'de istatistikleri destekleyen uzak Node tercih ediliyor; çok eskiyse oturum istatistikleri Node.js 22.13 veya üstüne güncellemeyi öneriyor (#539)
+- **outline** Satır içi düzenleme veya geri alma içeren sohbetlerde Genel Bakış ve kenar çubuğundaki gezinme noktalarının kayması düzeltildi (#561)
+- **quota** Çok sayıda örnek olduğunda haftalık kotanın %100 tahmininin çok düşük çıkması düzeltildi (#548)
+- **subagents** Harici alt ajanlar bağlam sıkıştırma ve hatalı araç çağrılarında yeniden denemeleri sınırlıyor; MCP ana makinesi beklenmedik şekilde kapansa da üst sohbet uyarılmaya devam ediyor (PR #543, PR #556)
+
+<details>
+<summary>v2.21.0-beta.4 / v2.20.0</summary>
+
 ### v2.21.0-beta.4
 
 **Yeni özellikler**
@@ -402,6 +454,8 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **ui** `[Tab]` etiketi ve yenileme simgesi hizalandı (PR #451), Gerçek model satırının yazı boyutu eşitlendi ve Markdown bağlam eşleşmesi iyileştirildi (#458)
 - **sidecar** Durum günlüklerine zaman damgası eklendi (#453), devre dışıyken başlatıcı onarımı atlandı ve otomatik geçişe SSS risk uyarısı eklendi (#444)
 - **ssh** SSH kimlik doğrulama hatalarında bekleme süresi 5 dakikaya çıkarıldı ve anahtar kurulum rehberi netleştirildi (#463)
+
+</details>
 
 <details>
 <summary>v2.20.0 Beta geçmişi (v2.20.0-beta.1 - v2.20.0-beta.23)</summary>

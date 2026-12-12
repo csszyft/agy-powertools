@@ -18,7 +18,7 @@ function fixture(t) {
   const id = '11111111-2222-3333-4444-555555555555', email = 'alpha@example.com', hash = 'ABCDEF123456';
   const pendingSwitch = { switchId: id, targetId: 'acct-one', targetEmail: email, profileDir: profile };
   const stateFile = join(dir, 'accounts.json'), receiptFile = join(dir, 'relaunch-ack.json');
-  writeFileSync(stateFile, JSON.stringify({ pendingSwitch }));
+  writeFileSync(stateFile, '\uFEFF' + JSON.stringify({ pendingSwitch, accounts: [{ id: pendingSwitch.targetId, email }] }));
   const env = {
     AGY_SWITCH_ID: id, AGY_SWITCH_ACCOUNT_ID: 'acct-one', AGY_SWITCH_EMAIL: email, AGY_SWITCH_HASH: hash,
     AGY_SWITCH_DATA_DIR: dir, AGY_SWITCH_PROFILE_DIR: profile, AGY_RELAUNCH_TARGET: '/Applications/Antigravity.app',
@@ -68,7 +68,7 @@ test('macOS restores once old writers exit and confirms only after a separate su
 
 test('macOS leaves newer switches and their receipts untouched', t => {
   const f = fixture(t);
-  writeFileSync(f.stateFile, JSON.stringify({ pendingSwitch: { switchId: 'a-new-request' } }));
+  writeFileSync(f.stateFile, JSON.stringify({ pendingSwitch: { switchId: 'a-new-request' }, accounts: [] }));
   assert.throws(() => runMacSwitch('restore', f.deps), /stale-switch/);
   assert.throws(() => runMacSwitch('failed', f.deps), /stale-switch/);
   assert.deepEqual(f.events, []);

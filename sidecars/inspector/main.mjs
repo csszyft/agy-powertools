@@ -5,8 +5,8 @@ import { getAppDataDir, listRecentConversations, resolveConversationId, parseSes
 import { flushPendingAnalyticsWrites } from '../../lib/analytics.mjs';
 import { startNativeIntegration } from '../../lib/native-host.mjs';
 import { serveRuntime } from '../../lib/runtime-control.mjs';
-import { handleSidecarExternalWake, isAgentApiWakeAvailable } from '../../lib/external-wakeup.mjs';
-import { installationPaths } from '../../lib/lifecycle.mjs';
+import { handleSidecarExternalWake, isAgentApiWakeAvailable, reconcileDeadWorkerBatches } from '../../lib/external-wakeup.mjs';
+import { installationPaths, repairInstalledWakeupHook } from '../../lib/lifecycle.mjs';
 import { createSettingsStore, DEFAULT_SETTINGS } from '../../lib/settings.mjs';
 import { createExchangeRateStore } from '../../lib/pricing.mjs';
 import { configureLaunchers, createColdStartRelaunchCoordinator, isRemoteSshEnvironment, manualLaunchCommand, maybePromptPostUpdateRelaunch, recordDebugPortReady, recordProxyReady, resetProxyAutoRelaunchCircuit, scheduleRelaunchWithDebugPort, verifyRelaunchStarted } from '../../lib/launcher.mjs';
@@ -30,6 +30,13 @@ const isDirectRun = (() => {
 
 if (isDirectRun) {
   const paths = installationPaths();
+  const repairWakeup = attempts => {
+    try {
+      const result = repairInstalledWakeupHook({ installDir: fileURLToPath(new URL('../../', import.meta.url)) });
+      if (result.reason === 'busy' && attempts > 0) setTimeout(() => repairWakeup(attempts - 1), 5000).unref();
+    } catch (error) { console.warn('[wakeup]', error.message); }
+  };
+  repairWakeup(12);
   await updateStatus(paths.home);
   const settings = createSettingsStore(paths.data);
   const fxStore = createExchangeRateStore(paths.data, { home: paths.home, env: process.env });
@@ -198,9 +205,8 @@ if (isDirectRun) {
       }
       const next = settings.set(nextPatch);
       if (!next.enabled || !next.localHtmlPreview) localHtmlPreview.clear();
-      if (prev.betaThinkingTranslate && !next.betaThinkingTranslate) stop.purgeTranslateCache?.();
+      stop.syncTranslationSettings(prev, next, nextPatch);
       if ((prev.officePreview && !next.officePreview) || (prev.enabled && !next.enabled)) stop.disposeOfficePreview?.();
-      stop.syncTitleRenamer?.();
       if (next.currency && next.currency !== 'USD') void fxStore.refresh({ currency: next.currency }).catch(() => {});
       return next;
     },
@@ -215,7 +221,34 @@ if (isDirectRun) {
     isOfficePreviewEnabled: () => !remoteSsh && Boolean(settings.get().enabled && settings.get().officePreview)
   }).catch(() => async () => {});
   sidecarOrigin = closeWebUi.origin || '';
+  let shuttingDown = false;
+  // Crash recovery: a worker host that died without reporting a result would leave an
+  // armed completion batch pending forever, so the parent conversation would never be
+  // woken again. This lightweight sweep reconciles dead hosts and fires the wake.
+  let reconcilingBatches = false;
+  const deadWorkerReconcileTimer = remoteSsh ? null : setInterval(() => {
+    if (shuttingDown || reconcilingBatches) return;
+    const current = settings.get();
+    if (current.enabled === false || current.externalSubagents !== true) return;
+    reconcilingBatches = true;
+    Promise.resolve()
+      .then(() => reconcileDeadWorkerBatches({
+        dataDir: paths.data,
+        env: process.env,
+        canContinue: () => !shuttingDown
+      }))
+      .catch(() => {})
+      .finally(() => { reconcilingBatches = false; });
+  }, 15_000);
+  // Never keep the process alive just for the watchdog.
+  deadWorkerReconcileTimer?.unref?.();
+  const stopWatchdog = () => {
+    if (deadWorkerReconcileTimer) clearInterval(deadWorkerReconcileTimer);
+  };
   const stopWithFlush = async opts => {
+    // Stop new watchdog work while the Sidecar drains.
+    shuttingDown = true;
+    stopWatchdog();
     try {
       await stop(opts);
     } finally {
@@ -240,7 +273,6 @@ if (isDirectRun) {
       env: process.env
     })
   });
-  let shuttingDown = false;
   for (const event of ['SIGINT', 'SIGTERM']) {
     process.on(event, async () => {
       if (shuttingDown) return;
@@ -250,6 +282,7 @@ if (isDirectRun) {
         await closeWebUi();
         await close();
       } finally {
+        stopWatchdog();
         process.exit(0);
       }
     });

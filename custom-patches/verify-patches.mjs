@@ -256,7 +256,8 @@ try {
   assert(codexBridgeCode.includes('generationDuration') || codexBridgeCode.includes('generationDurationAt'), 'codex-bridge 应保留排除本地工具耗时的解码计时');
   if (baselineHadModelsCache) assert(codexBridgeCode.includes('models_cache.json'), 'codex-bridge 不得丢失 beta.7 的 models_cache.json 特性');
 
-  assert(mcpMod.TOOLS?.some(t => t.name === 'external_worker_abort'), 'MCP 应暴露 external_worker_abort');
+  const nativeStop = mcpMod.TOOLS.some(t => t.name === 'external_stop_worker');
+  assert.equal(mcpMod.TOOLS.some(t => t.name === 'external_worker_abort'), !nativeStop);
   const runProps = runTool?.inputSchema?.properties || {};
   assert(runProps.contextWindow, 'MCP external_worker_run 缺少参数: contextWindow');
   if (runProps.notifyOnComplete) {
@@ -277,7 +278,12 @@ try {
   assert.equal(typeof swarmMod.createExternalSwarmService, 'function', 'lib/external-swarm.mjs 应导出 createExternalSwarmService');
   assert.equal(swarmMod.EXTERNAL_SWARM_TOOL_DEFINITION?.name, 'external_swarm', 'lib/external-swarm.mjs 应导出 external_swarm 工具定义');
   assert.equal(typeof extAgentMod.abortWorker, 'function', 'lib/external-agent.mjs 应导出顶层 abortWorker');
-  assert(mcpMod.TOOLS?.some(t => t.name === 'external_swarm'), 'MCP 应暴露 external_swarm');
+  const swarmData = join(sandbox, 'swarm-settings');
+  mkdirSync(swarmData, { recursive: true });
+  const server = mcpMod.createExternalAgentMcpServer({ dataDir: swarmData, service });
+  assert(!server.tools.some(t => t.name === 'external_swarm'));
+  writeFileSync(join(swarmData, 'settings.json'), JSON.stringify({ externalSubagents: true, externalSwarmBridge: true }));
+  assert.equal(server.tools.filter(t => t.name === 'external_swarm').length, 1);
   const hostMod = await load('native-host.mjs');
   assert.equal(typeof hostMod.swarmBridgeSource, 'function', 'lib/native-host.mjs 应导出 swarmBridgeSource');
   assert(hostMod.swarmBridgeSource().includes('__agySwarmRpc'), 'swarmBridgeSource 应加载 native-swarm-bridge.js');

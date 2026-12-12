@@ -325,6 +325,58 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.7
+
+**Tính năng mới**
+- **translation** Chọn Google, Microsoft hoặc mô hình AI tùy chỉnh. Chỉ chế độ dịch miễn phí tự động mới chuyển giữa Google và Microsoft (#444)
+- **subagents** Tắt tìm kiếm web tích hợp riêng cho từng nhà cung cấp tùy chỉnh (#595)
+- **plugins** Thêm tiện ích Pi CLI vào danh sách cộng đồng (#493)
+
+**Sửa lỗi**
+- **accounts** Giữ nguyên tài khoản và ghi chú khi không đọc được danh sách tài khoản (#581, #600)
+- **native** Sửa lỗi kết nối lại liên tục khi mở cửa sổ quá lâu (#572)
+- **macOS / Linux** Sửa lỗi không thể kích hoạt nền hoặc tự mở cửa sổ sau khi cập nhật trên macOS và Linux (#584)
+- **update** Tắt kiểm tra cập nhật sẽ hủy cài đặt tự động đang chờ, đồng bộ cài đặt giữa các cửa sổ và giảm thông báo lỗi sai (#582)
+- **composer** Giữ tham chiếu tệp và dòng mới khi sửa tin nhắn cũ, không ghi đè bản nháp nếu gửi lại thất bại (#579)
+- **progress** Tiếp tục hiển thị công cụ chạy song song và xóa lỗi cùng tác vụ của lượt trước (#576)
+- **usage** Tính cả phiên từ phiên bản Orca mới, sửa tên mô hình cũ và chi tiết sử dụng (#583, #598, #599)
+- **translation** Các yêu cầu dịch đang chạy không còn ghi lại kết quả sau khi xóa bộ nhớ đệm (#578)
+- **ui** Giữ ổn định vị trí các số ở thanh dưới, dùng màu chủ đề cho thanh bên và đồng bộ cỡ chữ thống kê với trình đơn gốc (#569, #596, #601)
+- **drafts** Bản nháp cũ không ghi đè bản mới hoặc xuất hiện lại sau khi xóa. Giữ bản lưu cuối khi văn bản quá dài và cho phép khôi phục thủ công nếu chưa rõ trạng thái gửi (#580)
+- **prompts** Bảo vệ thư viện câu lệnh không đọc được, tránh thao tác nhầm khi nhập chữ và hiển thị số mục thực sự đã nhập (#577)
+
+### v2.21.0-beta.6
+
+**Sửa lỗi**
+- **native** Hỗ trợ Antigravity 2.40.0. Sửa lỗi giao diện plugin không hiện và bị kẹt ở bước chờ cửa sổ Antigravity sau khi cập nhật (#573, PR #591)
+
+### v2.21.0-beta.5
+
+**Tính năng mới**
+- **accounts** Khi thêm tài khoản, nếu trình duyệt không tự hoàn tất đăng nhập, bạn có thể dán liên kết callback localhost trên thanh địa chỉ để tiếp tục
+- **accounts** Có thể xuất tài khoản trên máy này ra tệp và nhập vào máy khác, chọn tài khoản khi xuất và khi nhập. Tài khoản đã nhập được kiểm tra ở lần chuyển đầu tiên, nếu không hợp lệ sẽ quay lại tài khoản trước đó (Windows)
+- **accounts** Thiết kế lại hộp thoại thêm tài khoản, giờ sẽ liệt kê các tài khoản có trong tệp đã chọn
+- **subagents** Có thể gửi thêm chỉ dẫn cho tác tử con bên ngoài đang chạy mà không cần dừng lại, và tác tử con có thể hỏi cuộc trò chuyện chính khi cần quyết định (PR #555)
+- **ui** Thêm nút khởi động lại Antigravity vào bảng nhanh và trang đầy đủ (PR #558)
+- **plugins** Thêm Agent Team và Follow-up Suggestion Cards vào danh sách plugin cộng đồng (PR #557, PR #563)
+
+**Sửa lỗi**
+- **composer** Sửa lỗi tin nhắn đã gửi bị điền lại vào ô nhập khi quay lại cuộc trò chuyện (#516, #564, #565, PR #550)
+- **codex** Sửa lỗi Codex bản Microsoft Store bị báo là chưa cài đặt khi việc phát hiện mất quá nhiều thời gian (#568)
+- **update** Sửa lỗi cập nhật trong ứng dụng lần nào cũng thất bại với thông báo đang có bản cập nhật chạy (#475)
+- **accounts** Hộp xác nhận khi bật chuyển đổi nhiều tài khoản giờ nêu rõ rằng luân phiên tài khoản để vượt giới hạn sử dụng có thể vi phạm Điều khoản dịch vụ của Google (#567)
+- **macos** Sửa lỗi mọi lệnh gọi công cụ MCP bị chặn sau khi cài đặt trên macOS (#554, PR #562)
+- **ui** Sửa lỗi nút chế độ giọng nói vẫn hiển thị khi đã bật tùy chọn ẩn nút này (#559, PR #560)
+- **subagents** Bỏ khung xanh vuông xuất hiện khi chọn ô nhập liệu ở thanh bên tác tử con (#553)
+- **launcher** Thông báo khi khởi động giờ nêu đúng lý do là lần này Powertools không được tải cùng Antigravity, thay vì báo đã cập nhật (#547)
+- **ssh** Trên SSH ưu tiên Node từ xa có hỗ trợ thống kê; nếu quá cũ, phần thống kê phiên sẽ đề nghị nâng lên Node.js 22.13 trở lên (#539)
+- **outline** Sửa lỗi các chấm điều hướng trong Tổng quan và thanh bên bị lệch ở các cuộc trò chuyện có chỉnh sửa tại chỗ hoặc quay lui (#561)
+- **quota** Sửa lỗi ước tính 100% hạn mức tuần ra thấp hơn nhiều so với thực tế khi có nhiều mẫu (#548)
+- **subagents** Tác tử con bên ngoài giới hạn số lần thử lại khi nén ngữ cảnh hoặc gọi công cụ sai định dạng, và cuộc trò chuyện chính vẫn được đánh thức khi máy chủ MCP thoát bất ngờ (PR #543, PR #556)
+
+<details>
+<summary>v2.21.0-beta.4 / v2.20.0</summary>
+
 ### v2.21.0-beta.4
 
 **Tính năng mới**
@@ -402,6 +454,8 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **ui** Căn chỉnh thẻ `[Tab]` và nút làm mới (PR #451), đồng bộ cỡ chữ dòng mô hình thực tế và cải thiện khớp Markdown cho dự đoán ý định (#458)
 - **sidecar** Thêm dấu thời gian vào nhật ký trạng thái (#453), bỏ qua sửa trình khởi chạy khi đã tắt và bổ sung cảnh báo FAQ cho tự động chuyển tài khoản (#444)
 - **ssh** Kéo dài thời gian chờ sau lỗi xác thực SSH lên 5 phút kèm hướng dẫn cấu hình khóa rõ hơn (#463)
+
+</details>
 
 <details>
 <summary>Lịch sử Beta v2.20.0 (v2.20.0-beta.1 - v2.20.0-beta.23)</summary>

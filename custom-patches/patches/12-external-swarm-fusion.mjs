@@ -59,29 +59,24 @@ function externalAgent(text) {
     ...(swarmMeta ? { swarmMeta } : {}),`]
     ]),
     s => editScope(s, 'direct-worker-scope', /^export async function runDirectWorker\([\s\S]*?^\}$/m, block => edited(block, [
-      ['direct-params', '  onProgress,\n  onSessionUpdate\n} = {}) {',
-        "  onProgress,\n  onSessionUpdate,\n  extraSystemPrompt = '',\n  extraTools = null,\n  swarmMeta = null\n} = {}) {"],
-      ['direct-extra-tools', '  const tools = getWorkspaceToolDefinitions(effectivePermission);',
-        `  const extraToolDefs = Array.isArray(extraTools?.definitions)
-    ? extraTools.definitions.filter(t => t && typeof t.name === 'string' && t.name.trim())
-    : [];
-  const extraToolNames = new Set(extraToolDefs.map(t => t.name));
-  const tools = [...getWorkspaceToolDefinitions(effectivePermission), ...extraToolDefs];`],
+      ['direct-params', '  onProgress,\n  onSessionUpdate',
+        "  onProgress,\n  extraSystemPrompt = '',\n  extraTools = null,\n  swarmMeta = null,\n  onSessionUpdate"],
+      ['direct-extra-tools', /  const tools = (?:getWorkspaceToolDefinitions\(effectivePermission\)|\[\n    \.\.\.getWorkspaceToolDefinitions\(effectivePermission\),[\s\S]*?\n  \]);/,
+        hit => `${hit}
+  const extraToolNames = new Set();
+  for (const tool of Array.isArray(extraTools?.definitions) ? extraTools.definitions : []) {
+    if (typeof tool?.name !== 'string' || !tool.name.trim() || tools.some(t => t.name === tool.name)) continue;
+    extraToolNames.add(tool.name);
+    tools.push(tool);
+  }`],
       ['direct-swarm-meta', `  const effectiveParentConversationId = normalizeConversationId(resumeSession?.parentConversationId)
     || normalizeConversationId(parentConversationId);`,
         `  const effectiveParentConversationId = normalizeConversationId(resumeSession?.parentConversationId)
     || normalizeConversationId(parentConversationId);
   const effectiveSwarmMeta = normalizeSwarmMeta(swarmMeta) || normalizeSwarmMeta(resumeSession?.swarmMeta);`],
-      ['direct-extra-prompt', /  const useProviderWebSearch = enableProviderWebSearch !== false;\r?\n  const systemPrompt = \[\r?\n    `You are acting as an external subagent \(\$\{role\}\) working inside workspace: \$\{realRoot\}\.`,\r?\n    `Effective permission tier: \$\{effectivePermission\}\. Available workspace tools: \$\{toolListSummary\}\.`,\r?\n    'If your model provider exposes a built-in web search tool alongside these local workspace tools, you may use it for up-to-date external information; if web search is unavailable or unsupported, state that clearly rather than fabricating search results\.',\r?\n    ('Never attempt to access paths outside the workspace root[^\n]*'),\r?\n    'Prefer targeted file reads \(startLine\/endLine\) and search\/glob before editing\.',\r?\n    'When finished, respond clearly and concisely with findings, changes made, and verification notes\.'\r?\n  \]\.join\('\\n'\);/,
-        (_m, rootRuleLine) => `  const useProviderWebSearch = enableProviderWebSearch !== false;
-  const extraPromptText = typeof extraSystemPrompt === 'string' ? extraSystemPrompt.trim() : '';
-  const systemPrompt = [
-    \`You are acting as an external subagent (\${role}) working inside workspace: \${realRoot}.\`,
-    \`Effective permission tier: \${effectivePermission}. Available workspace tools: \${toolListSummary}.\`,
-    'If your model provider exposes a built-in web search tool alongside these local workspace tools, you may use it for up-to-date external information; if web search is unavailable or unsupported, state that clearly rather than fabricating search results.',
-    ${rootRuleLine},
-    'Prefer targeted file reads (startLine/endLine) and search/glob before editing.',
-    'When finished, respond clearly and concisely with findings, changes made, and verification notes.',
+      ['direct-extra-prompt', /  const systemPrompt = \[([\s\S]*?)\n  \]\.join\('\\n'\);/,
+        (_hit, rules) => `  const extraPromptText = typeof extraSystemPrompt === 'string' ? extraSystemPrompt.trim() : '';
+  const systemPrompt = [${rules},
     ...(extraPromptText ? ['', extraPromptText] : [])
   ].join('\\n');`],
       ['direct-session-record', /    const sessionRecord = \{\r?\n      version: 2,\r?\n      backend: 'api',\r?\n      sessionId: activeSessionId,(?:\r?\n      \.\.\.\(openCodeSessionId \? \{ openCodeSessionId \} : \{\}\),)?\r?\n      \.\.\.\(effectiveParentConversationId \? \{ parentConversationId: effectiveParentConversationId \} : \{\}\),/,
@@ -152,14 +147,13 @@ function externalAgent(text) {
         ]))
       : { status: 'already-present' },
     s => editScope(s, 'tracked-worker-scope', /^  async function executeTrackedWorker\([\s\S]*?^  \}$/m, block => edited(block, [
-      ['tracked-params', /    initialSessionId = '',\r?\n    parentConversationId = ''(,\r?\n    requestedCwd = '',\r?\n    worktree = null,\r?\n    isolationFallbackReason = '')?\r?\n  \}\) \{/,
-        (_m, wtParams = '') => `    initialSessionId = '',
-    parentConversationId = ''${wtParams},
+      ['tracked-params', "    initialSessionId = '',\n    parentConversationId = ''",
+        `    initialSessionId = '',
     extraSystemPrompt = '',
     extraTools = null,
     swarmMeta = null,
-    targetChanged = false
-  }) {`],
+    targetChanged = false,
+    parentConversationId = ''`],
       ['tracked-swarm-meta', `    const effectiveParentConversationId = normalizeConversationId(resumeSession?.parentConversationId)
       || normalizeConversationId(parentConversationId);`,
         `    const effectiveParentConversationId = normalizeConversationId(resumeSession?.parentConversationId)
@@ -236,29 +230,26 @@ function externalAgent(text) {
         ...(liveRecord.swarmMeta ? { swarmMeta: liveRecord.swarmMeta } : {}),`]
     ])),
     s => editScope(s, 'run-worker-scope', /^  async function runWorker\([\s\S]*?^  \}$/m, block => edited(block, [
-      ['run-worker-params', /    onProgress,\r?\n    ignoreDisabled = false(,\r?\n    isolateWorktree = false)?\r?\n  \} = \{\}\) \{/,
-        (_m, wtParam = '') => `    onProgress,\n    extraSystemPrompt = '',\n    extraTools = null,\n    swarmMeta = null,\n    ignoreDisabled = false${wtParam}\n  } = {}) {`],
+      ['run-worker-params', '    onProgress,\n    ignoreDisabled = false',
+        "    onProgress,\n    extraSystemPrompt = '',\n    extraTools = null,\n    swarmMeta = null,\n    ignoreDisabled = false"],
       ['run-worker-continue-target', '        sessionId: cleanSessionId,\n        prompt,',
         '        sessionId: cleanSessionId,\n        target,\n        prompt,'],
-      ['run-worker-continue-extra', /        onProgress,\r?\n        ignoreDisabled(,\r?\n        isolateWorktree)?\r?\n      \}\);/,
-        (_m, wtArg = '') => `        onProgress,\n        ...(typeof onStart === 'function' ? { onStart } : {}),\n        extraSystemPrompt,\n        extraTools,\n        swarmMeta,\n        ignoreDisabled${wtArg}\n      });`],
-      ['run-worker-tracked-extra', /      initialSessionId: ([^\n]+),\r?\n      parentConversationId: (finalParentConversationId|resolvedParentConversationId)\r?\n    \}\);/,
-        (_hit, initIdExpr, parentVar) => `      initialSessionId: ${initIdExpr},
-      parentConversationId: ${parentVar},
-      extraSystemPrompt,
+      ['run-worker-continue-extra', '        onProgress,\n        ignoreDisabled',
+        "        onProgress,\n        ...(typeof onStart === 'function' ? { onStart } : {}),\n        extraSystemPrompt,\n        extraTools,\n        swarmMeta,\n        ignoreDisabled"],
+      ['run-worker-tracked-extra', /      initialSessionId: [^\n]+,\n      parentConversationId: (?:finalParentConversationId|resolvedParentConversationId)/,
+        hit => `      extraSystemPrompt,
       extraTools,
-      swarmMeta
-    });`]
+      swarmMeta,
+${hit}`]
     ])),
     s => editScope(s, 'continue-worker-scope', /^  async function continueWorker\([\s\S]*?^  \}$/m, block => edited(block, [
       ['continue-target-param', '  async function continueWorker({\n    sessionId,\n    prompt,',
         "  async function continueWorker({\n    sessionId,\n    target = '',\n    prompt,"],
-      ['continue-extra-params', /(    onProgress,\r?\n(?:    wakeParentOnFinish,\r?\n    wakeMode,\r?\n)?)    ignoreDisabled = false(,\r?\n    isolateWorktree)?\r?\n  \} = \{\}\) \{/,
-        (_hit, head, wtParam = '') => `${head}    extraSystemPrompt = '',
+      ['continue-extra-params', '    ignoreDisabled = false',
+        `    extraSystemPrompt = '',
     extraTools = null,
     swarmMeta = null,
-    ignoreDisabled = false${wtParam}
-  } = {}) {`],
+    ignoreDisabled = false`],
       ['continue-target-switch', /    const parsedTarget = parseExternalTarget\(session\.target\);\r?\n    if \(parsedTarget\.kind !== 'api' && parsedTarget\.kind !== 'codex'( && parsedTarget\.kind !== 'claude')?( && parsedTarget\.kind !== 'companion')?\) \{\r?\n      return \{ ok: false, code: 'invalid-target', error: `Persisted session has invalid target: \$\{session\.target\}` \};\r?\n    \}/,
         (_m, hasClaude, hasCompanion) => `    const requestedTarget = typeof target === 'string' ? target.trim() : '';
     let parsedTarget;
@@ -297,16 +288,13 @@ function externalAgent(text) {
         ['continue-claude-resumable-guard', 'if (isClaudeTarget && !isValidClaudeSessionId(session.claudeSessionId))',
           'if (!targetChanged && isClaudeTarget && !isValidClaudeSessionId(session.claudeSessionId))']
       ] : []),
-      ['continue-tracked-extra', `      resumeSession: session,
-      parentConversationId: inheritedParent
-    });`,
+      ['continue-tracked-extra', '      resumeSession: session,\n      parentConversationId: inheritedParent',
         `      resumeSession: effectiveResumeSession,
-      parentConversationId: inheritedParent,
       extraSystemPrompt,
       extraTools,
       swarmMeta,
-      targetChanged
-    });`]
+      targetChanged,
+      parentConversationId: inheritedParent`]
     ])),
     s => s.includes('export function abortWorker(')
       ? { status: 'already-present' }
@@ -324,8 +312,8 @@ const mcpSwarmHelpers = `  function isExternalSwarmBridgeEnabled() {
   }
   function getActiveTools() {
     return isExternalSwarmBridgeEnabled()
-      ? TOOLS
-      : TOOLS.filter(tool => tool?.name !== 'external_swarm');
+      ? [...TOOLS, EXTERNAL_SWARM_TOOL_DEFINITION]
+      : TOOLS;
   }
 
   // 解析蜂群所属父会话：先尝试严格校验，全局单例 MCP 下若为空则仅在本分支回退宽松解析
@@ -411,12 +399,10 @@ import {
         hit => `${mcpSwarmHelpers}${hit}`],
       ['mcp-tools-list-filter', "    if (method === 'tools/list') {\n      sendResult(id, { tools: TOOLS });",
         "    if (method === 'tools/list') {\n      sendResult(id, { tools: getActiveTools() });"],
+      ['mcp-tools-accessor', '    tools: TOOLS,', '    get tools() { return getActiveTools(); },'],
       ['mcp-shutdown-dispose', '  async function shutdown({ abortActive = true, graceMs = 150, settleTimeoutMs = 500 } = {}) {',
         hit => `${hit}\n    try { externalSwarmService?.dispose?.(); } catch {}`]
     ]),
-    s => editScope(s, 'mcp-tools-list', /^export const TOOLS = \[[\s\S]*?^\];/m, block => edited(block, [
-      ['mcp-tools-append', /\n  \}\n\];$/, '\n  },\n  EXTERNAL_SWARM_TOOL_DEFINITION\n];']
-    ])),
     s => editScope(s, 'mcp-handle-tool-call', /^  async function handleToolCall\([\s\S]*?^  \}$/m, block => edited(block, [
       ['mcp-swarm-dispatch', `      } else {
         return {

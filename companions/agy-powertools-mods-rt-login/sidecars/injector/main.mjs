@@ -13,15 +13,10 @@ import {
 import { importRtAccountToStore, inspectActiveVaultMeta, syncActiveAccountFromRenderer } from '../../lib/rt-vault.mjs';
 import { checkSwitchEnvironment } from '../../lib/switch-guard.mjs';
 import { buildRtLoginDisposePayload, buildRtLoginPayload } from '../../lib/ui-payload.mjs';
+import { enableHub, hubExpression, isHubPageTarget } from '../../lib/hub-target.mjs';
 
-const LOOPBACK_HTTPS_RE = /^https:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\//i;
 const BINDING_NAME = '__ptmodRtLoginSend';
 const RECEIVE_FN_NAME = '__ptmodRtLoginReceive';
-
-function isHubPageTarget(target) {
-  if (!target || target.type !== 'page') return false;
-  return LOOPBACK_HTTPS_RE.test(String(target.url || ''));
-}
 
 function connectCdpSocket(url, timeoutMs = 4000) {
   return new Promise((resolve, reject) => {
@@ -201,7 +196,7 @@ export function startRtLoginInjector({ paths = resolveModPaths(), portFile = res
     stateStamp = statStamp(paths.statePath);
     const expr = `globalThis.${RECEIVE_FN_NAME}?.(${JSON.stringify({ type: 'state', state: rtState })});`;
     for (const client of clients.values()) {
-      await client.send('Runtime.evaluate', { expression: expr }).catch(() => {});
+      await client.send('Runtime.evaluate', { expression: hubExpression(client.origin, expr) }).catch(() => {});
     }
   }
 
@@ -211,11 +206,11 @@ export function startRtLoginInjector({ paths = resolveModPaths(), portFile = res
     try {
       while (!stopped && client.appliedRevision !== revision) {
         const targetRev = revision;
-        const source = buildRtLoginPayload({
+        const source = hubExpression(client.origin, buildRtLoginPayload({
           origin: client.origin,
           state: rtState,
           revision: targetRev
-        });
+        }));
         if (client.scriptId) {
           await client.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: client.scriptId }).catch(() => {});
           client.scriptId = '';
@@ -239,7 +234,7 @@ export function startRtLoginInjector({ paths = resolveModPaths(), portFile = res
   async function replyToClient(client, id, payload) {
     if (!client || stopped) return;
     const expr = `globalThis.${RECEIVE_FN_NAME}?.(${JSON.stringify({ id, ...payload })});`;
-    await client.send('Runtime.evaluate', { expression: expr }).catch(() => {});
+    await client.send('Runtime.evaluate', { expression: hubExpression(client.origin, expr) }).catch(() => {});
   }
 
   async function handleRpcFromUi(client, rawPayload) {
@@ -303,24 +298,26 @@ export function startRtLoginInjector({ paths = resolveModPaths(), portFile = res
 
   async function attachPageTarget(targetInfo, port) {
     const targetId = String(targetInfo?.targetId || targetInfo?.id || '');
-    if (!targetId || stopped || clients.has(targetId) || attachingIds.has(targetId)) return;
+    if (!targetId || stopped || attachingIds.has(targetId)) return;
+    const existing = clients.get(targetId);
+    if (existing) {
+      if (URL.parse(targetInfo.url)?.origin === existing.origin) return;
+      clients.delete(targetId);
+      existing.socket.close();
+    }
     if (!isHubPageTarget(targetInfo)) return;
 
     const wsUrl = targetInfo.webSocketDebuggerUrl || `ws://127.0.0.1:${port}/devtools/page/${targetId}`;
-    let origin = '';
-    try { origin = new URL(targetInfo.url).origin; } catch { return; }
+    const origin = new URL(targetInfo.url).origin;
+    let conn;
 
     attachingIds.add(targetId);
     try {
-      const conn = await connectCdpSocket(wsUrl);
+      conn = await connectCdpSocket(wsUrl);
       if (stopped) {
         conn.socket.close();
         return;
       }
-      await conn.send('Page.enable');
-      await conn.send('Runtime.enable');
-      await conn.send('Runtime.addBinding', { name: BINDING_NAME }).catch(() => {});
-
       const client = {
         targetId,
         origin,
@@ -331,11 +328,8 @@ export function startRtLoginInjector({ paths = resolveModPaths(), portFile = res
         appliedRevision: 0,
         syncing: false
       };
-      conn.onEvent(msg => {
-        if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === BINDING_NAME) {
-          void handleRpcFromUi(client, msg.params.payload);
-        }
-      });
+      await enableHub(conn, origin, BINDING_NAME, payload => { void handleRpcFromUi(client, payload); });
+      if (stopped) { conn.socket.close(); return; }
       conn.socket.addEventListener('close', () => {
         if (clients.get(targetId) === client) {
           clients.delete(targetId);
@@ -345,7 +339,9 @@ export function startRtLoginInjector({ paths = resolveModPaths(), portFile = res
       clients.set(targetId, client);
       await syncClientPayload(client);
       writeHeartbeat();
-    } catch {} finally {
+    } catch {
+      conn?.socket.close();
+    } finally {
       attachingIds.delete(targetId);
     }
   }
@@ -374,9 +370,7 @@ export function startRtLoginInjector({ paths = resolveModPaths(), portFile = res
       conn.onEvent(msg => {
         if (msg.method === 'Target.targetCreated' || msg.method === 'Target.targetInfoChanged') {
           const info = msg.params?.targetInfo;
-          if (isHubPageTarget(info)) {
-            void attachPageTarget(info, ep.port);
-          }
+          if (info?.type === 'page') void attachPageTarget(info, ep.port);
         }
       });
       conn.socket.addEventListener('close', () => {

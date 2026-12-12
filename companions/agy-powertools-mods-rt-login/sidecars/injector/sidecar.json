@@ -5,7 +5,7 @@
     "main.mjs"
   ],
   "env": {
-    "PTMOD_VERSION": "1.3.2"
+    "PTMOD_VERSION": "1.3.3"
   },
   "restart_policy": "always",
   "health_check": {

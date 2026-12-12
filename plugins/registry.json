@@ -79,6 +79,24 @@
       "recommendedNaming": "agy-powertools-mods-*"
     },
     {
+      "id": "agy-powertools-mods-pi",
+      "name": "agy-powertools-mods-pi",
+      "author": "wqfc09",
+      "repoUrl": "https://github.com/wqfc09/agy-powertools-mods-pi",
+      "releasesUrl": "https://github.com/wqfc09/agy-powertools-mods-pi/releases",
+      "category": "subagents",
+      "summary": {
+        "zh-CN": "通过原版 Pi CLI（--mode rpc）将本机 Pi Coding Agent 接入 Powertools 子智能体面板与官方 MCP。",
+        "en": "Bridge the locally installed upstream Pi Coding Agent CLI (--mode rpc) into Powertools Subagents and official MCP."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。仅在用户手动开启信任后以 shell:false 启动本机已安装的 pi CLI（--mode rpc）；适配器自身仅读写私有 plugin_data 目录，不修改 app.asar、Powertools 文件或系统钥匙串。四档权限基于 Pi CLI 的 --tools 工具白名单与 cwd 映射，非路径级文件系统沙箱；若开启写/执行档位，由 Pi CLI 自身按对应工具能力访问本机文件。",
+        "en": "Community-maintained. Spawns local pi CLI (--mode rpc) with shell:false after explicit opt-in; the adapter itself writes only its own plugin_data and never touches app.asar, Powertools, or OS keyrings. The 4 tiers map to Pi CLI --tools allowlists and cwd, not a path-level sandbox; write/exec tiers follow Pi CLI native file access."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
       "id": "agy-powertools-mods-nooa-context",
       "name": "agy-powertools-mods-nooa-context",
       "author": "luw2007",
@@ -92,6 +110,42 @@
       "riskNote": {
         "zh-CN": "社区独立维护。注册 PreInvocation Hook、本地 MCP 与右侧遥测 Sidecar；读取对话日志、全局/工作区规则与技能文件，显式日志路径未做沙箱限制。状态存放于数据库旁（可自定义路径）；checkpoint/export 可在调用者指定的 artifact 目录写入 scratch/nooa-context-checkpoint.md 或 scratch/nooa-context-export.md，卸载需单独清理，并可能复制文本到剪贴板。语言服务请求强制回环地址且拒绝重定向，无插件自身外网请求；接力后的宿主模型调用不在此范围。不修改 app.asar、Powertools 文件或读取系统钥匙串/OAuth 凭据。",
         "en": "Independently maintained. Registers a PreInvocation hook, local MCP server, and right-pane Sidecar; reads transcripts, global/workspace rules and skill files; explicit transcript paths are not sandboxed. State lives beside the DB (path configurable); checkpoint/export may write scratch/nooa-context-checkpoint.md or scratch/nooa-context-export.md in caller-supplied artifact directories, requiring separate uninstall cleanup, and may copy text to the clipboard. Language-server requests enforce loopback addresses and reject redirects; the plugin makes no internet requests, excluding subsequent host model calls after relay. Never modifies app.asar or Powertools files, or reads OS keyrings/OAuth credentials."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-agent-team",
+      "name": "agy-powertools-mods-agent-team",
+      "author": "Asheblog",
+      "repoUrl": "https://github.com/Asheblog/agy-powertools-mods-agent-team",
+      "releasesUrl": "https://github.com/Asheblog/agy-powertools-mods-agent-team/releases",
+      "category": "subagents",
+      "summary": {
+        "zh-CN": "为 Powertools 子智能体提供共享 DAG 任务看板、点对点邮箱、右侧 Sidecar 界面，并支持通过 Subagent Adapter v1 接入。",
+        "en": "Provides a shared DAG task board, point-to-point mailbox, right-pane Sidecar UI, and Subagent Adapter v1 integration for Powertools subagents."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。注册本地 MCP 服务器 team-mcp、127.0.0.1 回环的右侧 Sidecar 界面与 Subagent Adapter v1（mod:agent-team）；仅写入 ~/.gemini/antigravity/plugin_data/agy-powertools-mods-agent-team/；只读 Powertools ai-providers.json 元数据，不触碰系统钥匙串或 Refresh Token；出站请求仅发往已配置的模型供应商端点；绝不修改 app.asar 或 Powertools 文件。",
+        "en": "Community-maintained. Registers local MCP team-mcp, right-pane Sidecar UI (127.0.0.1 loopback), and Subagent Adapter v1 mod:agent-team. Stored in ~/.gemini/antigravity/plugin_data/agy-powertools-mods-agent-team/. ai-providers.json read-only; no keyrings/Refresh Tokens. Outbound only to configured model providers. Never modifies app.asar or Powertools files."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-followup-cards",
+      "name": "agy-powertools-mods-followup-cards",
+      "author": "huron09280",
+      "repoUrl": "https://github.com/huron09280/agy-powertools-mods-followup-cards",
+      "releasesUrl": "https://github.com/huron09280/agy-powertools-mods-followup-cards/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "在每轮助手回复底部展示 3 枚原生无边框追问建议卡片，悬停展示左对齐完整预览，点击直接填入输入框。",
+        "en": "Display 3 native-styled borderless follow-up suggestion cards below each reply with left-aligned hover previews and click-to-fill insertion."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。仅注册 1 个本地 Sidecar（127.0.0.1 回环设置面板）并通过本地回环 CDP 挂载卡片；私有配置与 API Key 以 0600 权限存于本插件数据目录（或读取环境变量）；仅只读 Powertools ai-providers.json 非敏感元数据，不触碰系统钥匙串或 OAuth 凭据；出站请求仅发往用户配置的模型 API；不修改 app.asar 或 Powertools 文件。",
+        "en": "Community-maintained. Registers 1 local Sidecar (127.0.0.1 settings pane) attaching over loopback CDP. Stores private config/API key (0600) in its own plugin_data or reads env vars. Reads ai-providers.json metadata read-only; no keyrings/OAuth access. Outbound only to user-configured LLM APIs. Never modifies app.asar or Powertools files."
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"

@@ -1,4 +1,4 @@
-import { canonicalToolName, normalizeWakeConversationId, recordOwnerClaim } from '../lib/external-wakeup.mjs';
+import { canonicalToolName, normalizeWakeConversationId, recordOwnerClaim, steeringClaimPrompt } from '../lib/external-wakeup.mjs';
 
 function parseArgsObject(raw) {
   if (typeof raw === 'string') {
@@ -39,7 +39,7 @@ function recordClaimFromPayload(payload) {
     conversationId,
     toolCallId: payload.toolCall?.id ?? payload.tool_call?.id ?? payload.toolCallId ?? payload.tool_call_id,
     toolName,
-    prompt: args.prompt,
+    prompt: toolName === 'external_steer_worker' ? steeringClaimPrompt(args.message, args.replyTo) : args.prompt,
     cwd: args.cwd,
     role: toolName === 'external_worktree_action' ? action : args.role,
     sessionId: args.sessionId,

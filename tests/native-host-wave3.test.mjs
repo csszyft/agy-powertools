@@ -439,10 +439,15 @@ test('PR #175 title auto-renamer has zero idle cost when disabled, renames new t
     assert.equal(translateCalls.at(-1).kind, 'title');
     assert.equal(existsSync(join(dir, 'title-translate-state.json')), true);
 
-    // Disabling betaSidebarTitleTranslate must not purge thinking translation cache
+    await mock1.rpc(2, { method: 'settings.set', settings: { betaThinkingTranslate: true } });
     purgeCacheCalls = 0;
-    await mock1.rpc(2, { method: 'settings.set', settings: { betaSidebarTitleTranslate: false } });
+    await mock1.rpc(3, { method: 'settings.set', settings: { betaSidebarTitleTranslate: false } });
     assert.equal(purgeCacheCalls, 0);
+    await mock1.rpc(4, { method: 'settings.set', settings: { betaSidebarTitleTranslate: true } });
+    await mock1.rpc(5, { method: 'settings.set', settings: { betaThinkingTranslate: false } });
+    assert.equal(purgeCacheCalls, 0);
+    await mock1.rpc(6, { method: 'settings.set', settings: { betaSidebarTitleTranslate: false } });
+    assert.equal(purgeCacheCalls, 1);
 
     await stop1();
     stop1 = null;

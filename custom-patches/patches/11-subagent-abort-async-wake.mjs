@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { applyAnchorEdits, applyModule } from '../lib/patch-utils.mjs';
 import { absentSupport, editScope, missing, sequence, superseded, workerRunSchema } from '../support/patch-scopes.mjs';
@@ -986,6 +986,11 @@ function skillDocAbortOnly(text) {
 
 export function apply(dir) {
   if (existsSync(join(dir, 'lib/external-wakeup.mjs'))) {
+    const mcpSource = readFileSync(join(dir, 'scripts/external-agent-mcp.mjs'), 'utf8');
+    if (mcpSource.includes("name: 'external_stop_worker'") && mcpSource.includes("name === 'external_stop_worker'")
+        && mcpSource.includes('expectedRunId:') && mcpSource.includes('ownerConversationId:') && mcpSource.includes('markBatchAcked(')) {
+      return superseded('Native external-wakeup and external_stop_worker handle owner, exact run and acknowledgement');
+    }
     const retiredByNativeWakeup = () => superseded('Native external-wakeup.mjs (#437) and worker-process.mjs already provide official reactive wakeup and Windows process-tree termination');
     return applyModule(dir, [
       ['lib/codex-bridge.mjs', retiredByNativeWakeup],

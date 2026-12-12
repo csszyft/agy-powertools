@@ -592,6 +592,12 @@ test('native-host settings.export and settings.import RPCs strip proxy credentia
       return capturedClient.replies.find(r => r.id === id)?.payload;
     };
 
+    const relay = { id: 'relay-search', name: 'Search relay', protocol: 'anthropic', baseUrl: 'https://private-relay.example/v1', apiKey: 'test-provider-secret' };
+    const other = { id: 'relay-other', name: 'Other relay', protocol: 'openai' };
+    const savedRelay = await rpc(6, { method: 'beta.providerSave', provider: { ...relay, enableProviderWebSearch: false } });
+    assert.equal(savedRelay.provider.enableProviderWebSearch, false);
+    assert.equal((await rpc(7, { method: 'beta.providerSave', provider: other })).provider.enableProviderWebSearch, true);
+
     // 1. settings.export returns clean envelope without secrets or non-portable keys
     const exported = await rpc(1, { method: 'settings.export' });
     assert.equal(exported.format, SETTINGS_EXPORT_FORMAT);
@@ -603,6 +609,8 @@ test('native-host settings.export and settings.import RPCs strip proxy credentia
     assert.equal(Object.hasOwn(exported.settings, 'enabled'), false);
     assert.equal(Object.hasOwn(exported.settings, 'multiAccount'), false);
     assert.equal(Object.hasOwn(exported.settings, 'autoSwitchAccount'), false);
+    assert.deepEqual(exported.providerWebSearch, { 'relay-search': false, 'relay-other': true });
+    assert.doesNotMatch(JSON.stringify(exported), /private-relay|test-provider-secret/);
 
     // 2. settings.import applies portable keys atomically, strips proxy auth, preserves local enabled/multiAccount/autoSwitchAccount
     const imported = await rpc(2, {
@@ -668,6 +676,27 @@ test('native-host settings.export and settings.import RPCs strip proxy credentia
     assert.ok(bigImport, 'outer 512 KB guard must reply instead of silently dropping');
     assert.equal(bigImport.errorCode, 'too-large');
     assert.equal(readFileSync(join(dataDir, 'settings.json'), 'utf8'), beforeDisk);
+
+    const providersBefore = await rpc(8, { method: 'beta.providersList' });
+    assert.equal(providersBefore.providers.find(p => p.id === relay.id).enableProviderWebSearch, false);
+    await rpc(9, { method: 'beta.providerSave', provider: { ...relay, enableProviderWebSearch: true } });
+    await rpc(10, { method: 'beta.providerSave', provider: { ...other, enableProviderWebSearch: false } });
+    const restored = await rpc(11, { method: 'settings.import', payload: JSON.stringify({
+      ...exported,
+      settings: {},
+      providerWebSearch: { ...exported.providerWebSearch, 'relay-missing': false }
+    }) });
+    assert.equal(restored.appliedCount, 2);
+    assert.deepEqual(restored.providerWebSearch, exported.providerWebSearch);
+    assert.equal(readFileSync(join(dataDir, 'settings.json'), 'utf8'), beforeDisk);
+    const { providers } = JSON.parse(readFileSync(join(dataDir, 'ai-providers.json'), 'utf8'));
+    assert.deepEqual(Object.fromEntries(providers.map(p => [p.id, p.enableProviderWebSearch])), exported.providerWebSearch);
+    assert.equal(providers.find(p => p.id === relay.id).apiKey, relay.apiKey);
+    const rejected = await rpc(12, { method: 'settings.import', payload: {
+      ...exported, settings: {}, providerWebSearch: { 'relay-missing': false, [relay.id]: 'true' }
+    } });
+    assert.equal(rejected.errorCode, 'no-applicable-settings');
+    assert.deepEqual(JSON.parse(readFileSync(join(dataDir, 'ai-providers.json'), 'utf8')).providers, providers);
   } finally {
     await stop?.();
     globalThis.fetch = originalFetch;
@@ -751,13 +780,13 @@ test('multi-device sync settings validate, normalize SSH hosts, and keep local-o
 });
 
 test('Beta AI settings default off, validate provider::model refs, and keep outbound toggles and model refs non-portable', () => {
-  assert.deepEqual([...THINKING_TRANSLATE_ENGINES], ['free', 'ai']);
+  assert.deepEqual([...THINKING_TRANSLATE_ENGINES], ['auto', 'google', 'microsoft', 'ai']);
   assert.deepEqual([...THINKING_DISPLAY_MODES], ['replace', 'bilingual']);
   assert.deepEqual([...THINKING_TRIGGER_MODES], ['auto', 'manual']);
 
   assert.equal(DEFAULT_SETTINGS.betaThinkingTranslate, false);
   assert.equal(DEFAULT_SETTINGS.betaActivityTranslate, false);
-  assert.equal(DEFAULT_SETTINGS.betaThinkingEngine, 'free');
+  assert.equal(DEFAULT_SETTINGS.betaThinkingEngine, 'google');
   assert.equal(DEFAULT_SETTINGS.betaTranslateTargetLang, '');
   assert.equal(DEFAULT_SETTINGS.betaThinkingDisplay, 'replace');
   assert.equal(DEFAULT_SETTINGS.betaThinkingTrigger, 'auto');

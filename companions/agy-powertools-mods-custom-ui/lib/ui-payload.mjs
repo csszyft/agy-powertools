@@ -1,6 +1,6 @@
 import { PLUGIN_VERSION, sanitizeModConfig } from './config.mjs';
 
-function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision, pluginVersion = '1.2.2') {
+function ptmodCustomUiRunner(expectedOrigin, rawModConfig, revision, pluginVersion = '1.2.3') {
   if (typeof window !== 'object' || window !== window.top) return;
   if (expectedOrigin && location.origin !== expectedOrigin) return;
 

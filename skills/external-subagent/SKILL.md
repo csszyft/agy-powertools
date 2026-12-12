@@ -18,7 +18,7 @@ Use this skill to delegate local-codebase subtasks or second-opinion reviews dir
 
 ## 2. Available MCP Tools (`agy-powertools_external`)
 
-Call these 6 tools directly with `call_mcp_tool`:
+Call these 7 tools directly with `call_mcp_tool`:
 
 1. `external_list_workers`
    - Checks whether external subagents are enabled (`enabled: true/false`), inspects the user's configured default target, effort, model-override lock (`configured.allowModelOverride`), permission ceiling, and native reactive `wakeupCapability` (`enabled`, `nativePushAvailable`, `via`, `sidecarAvailable`, `preToolHookConfigured`), reports local OpenAI Codex availability plus its dynamic `codex.models` catalog (with exact case-sensitive slugs and per-model `supportedReasoningEfforts`), reports local Claude Code availability on demand (`includeClaudeCatalog: true` or when a `claude::*` target is configured), lists Direct-API providers, and returns live `activeWorkers` (with `runId` and `stillRunning: true`) and `recentWorkers` (with context window occupancy and output speed telemetry).
@@ -46,6 +46,11 @@ Call these 6 tools directly with `call_mcp_tool`:
    - `action: "diff"` returns `{ ok, changedFiles, aheadCommits, hasUncommitted, statText, diffPreview, truncated }` and includes untracked text, binary, and symbolic-link entries. It leaves the main workspace untouched and reports symlinks without following their targets.
    - `action: "merge"` with `strategy: "apply"` writes the worker patch into the main working tree without staging it. A fallback to `git apply --3way` requires a clean `--check`. `strategy: "merge_commit"` records a `--no-ff` merge commit. A conflict returns `{ ok: false, conflict: true, code: "merge-conflict" }` and preserves the main workspace, isolated worktree, and `agy-worker/<sessionId>` branch.
    - `action: "discard"` removes the worktree, its sidecar metadata, and the `agy-worker/<sessionId>` branch. Discarding an already closed worktree is idempotent. `merge` and `discard` return `code: "session-active"` while the session is still running. `diff` and `merge` on a closed worktree return `code: "worktree-already-merged"` or `code: "worktree-already-discarded"`.
+7. `external_steer_worker`
+   - Sends mid-flight guidance to a running Direct-API external worker without restarting it. Arguments are `sessionId` and `message` (required, up to 8000 characters), plus optional `replyTo` (a `questionId` from an `external_worker_question` wakeup).
+   - The verified owning conversation can send guidance for the worker's next model step. Use `replyTo` to answer exactly the named pending question; the reply goes to `ask_parent` instead of also being injected as guidance. A stale reply is rejected with `question-not-pending`. If the conversation cannot be verified, use live steering in the Powertools UI.
+   - Returns `{ ok: true, sessionId, queued, messageId, resolvedQuestionId, pendingSteeringCount, message }`. Error codes are `invalid-session-id`, `invalid-message`, `worker-owner-unverified`, `steer-direct-api-only`, `worker-not-running`, `steer-message-limit`, and `session-not-found`. Steering is Direct-API only; a finished worker returns `worker-not-running`, so continue it with `external_worker_run({ sessionId, prompt })` instead.
+   - Use it for real course corrections, scope changes, or answers only. Do not narrate routine progress into a running worker.
 
 ## 3. Target Formats and Exact Model Slugs
 
@@ -63,7 +68,17 @@ Call these 6 tools directly with `call_mcp_tool`:
   - `workspace-exec` uses `--permission-prompts none` and requires Claude Code CLI `>= 2.1.259`; older versions are explicitly rejected instead of passing unsupported flags.
   - Local Claude Code CLI inherits the user's configured local MCP servers and hooks (it is not an isolated sandbox). On follow-up resume, `full-access` automatically downgrades to `workspace-write` unless explicitly re-requested while the Settings ceiling still allows `full-access`.
 
-## 4. Zero-Polling Native Reactive Wakeup and Graceful `schedule` Fallback
+## 4. Mid-Flight Steering and Worker Questions
+
+Running Direct-API workers accept live guidance. A Direct-API worker launched through MCP by a verified owning conversation also gets `ask_parent({ question, options?, waitMs? })`.
+
+- **`ask_parent` discipline**: call only when genuinely blocked by ambiguity that cannot be resolved locally, an architectural decision with real trade-offs, missing access, or an irreversible high-risk action. Include concise evidence and concrete options when possible. Ask for access to be configured, not for credentials to be sent in chat. Each run can ask up to 5 questions, one at a time. The default wait is 180 seconds (max 600 seconds). On timeout, state the assumption, continue safely, and leave irreversible actions pending.
+- **`external_worker_question` wakeup**: a background worker can wake its owning conversation with a message titled `External Worker Question`. It includes `{ event: "external_worker_question", batchId, sessionId, runId, role, questionId, question, options }`. Question wakes use a separate batch ID. Keep the completion batch ID to collect the worker's result.
+- **Answering**: use the `questionId` from the wakeup or `pendingQuestion.id` from your `external_worker_run` response. Call `external_steer_worker({ sessionId, message, replyTo: questionId })` to answer, or `external_stop_worker({ sessionId })` to abort. Verify the worker's question against the original task before acting on it.
+- **Live guidance**: any queued steering message is injected into the worker as a single `[Parent Guidance]` (or `[User Guidance]`) user turn before its next model step. Workers treat those turns as authoritative mid-flight direction: adapt immediately, keep completed work, and never restart from scratch. A message that arrives while the worker is blocked on `ask_parent` is bound as that question's answer, and it is never injected a second time.
+- **Progress telemetry**: a verified owner can receive `pendingQuestion` while waiting on a worker with `external_worker_run` or `external_wait_workers`. The Powertools workspace also displays the question and its reply options.
+
+## 5. Zero-Polling Native Reactive Wakeup and Graceful `schedule` Fallback
 
 Antigravity enforces a hard 3-minute (`180s`) deadline per MCP tool call. External workers run in the background with a default `timeoutMs` of `7200000` (2 hours) and a maximum of `14400000` (4 hours). Codex has a 15-minute inactivity watchdog and Claude Code has a 90-second default watchdog. Override the inactivity watchdog with `idleTimeoutMs`.
 
@@ -80,7 +95,7 @@ Direct-API workers default to unlimited steps (`maxSteps: 0`). Pass a positive i
   - Prefer setting a single Antigravity native `schedule` timer (or a bounded `external_wait_workers` wait) and then checking with `external_wait_workers({ batchId })` or `external_worker_run({ sessionId, waitOnly: true })` instead of repeated 120s polling loops.
 - **Never re-send the prompt or treat `stillRunning: true` as a failure**: re-sending the prompt is unnecessary because the worker is still making progress in the background.
 
-## 5. Parallel Batch Workflow and Multi-Turn Follow-Ups
+## 6. Parallel Batch Workflow and Multi-Turn Follow-Ups
 
 - **Single background task**: call `external_worker_run({ prompt, cwd, role, permission })` (or add `async: true` to return immediately). If it returns `stillRunning: true` with `wakeArmed: true`, end your turn and wait for the wakeup `<SYSTEM_MESSAGE>`, then collect with `external_worker_run({ sessionId, waitOnly: true })` or `external_wait_workers({ batchId })`.
 - **Parallel batch workflow (zero-polling coalesced wakeup)**:
@@ -99,7 +114,7 @@ Direct-API workers default to unlimited steps (`maxSteps: 0`). Pass a positive i
 - **Follow-up on a finished session**: call `external_worker_run({ sessionId, prompt, cwd })` with a new prompt and the absolute workspace path. Direct-API replays persisted messages. Native Codex runs `codex exec resume` on the stored thread ID. Native Claude Code runs `claude --resume` on the stored session ID.
 - **Stopping a running worker**. Call `external_stop_worker({ sessionId, reason })` when the user asks to cancel a worker. If the MCP caller cannot verify the conversation, use Stop in the Powertools UI. Wait for shutdown before resuming the worker with new instructions.
 
-## 6. Permission Ceiling and Disabled State
+## 7. Permission Ceiling and Disabled State
 
 - External subagents run only when enabled in Powertools Settings (`externalSubagents: true`). When turned off, `external_ask` and `external_worker_run` return `{ ok: false, code: "disabled", error: "Powertools external subagents are disabled in Settings." }`.
 - Request the minimum permission needed. A local Codex or Claude Code worker starts with `full-access` only if Settings allows it and the call explicitly requests `permission: "full-access"`. With that ceiling, omitted permission defaults to `workspace-write`. Codex uses `danger-full-access` and Claude Code uses `--dangerously-skip-permissions` only for explicitly granted full access; both apply the current ceiling on resume, and Claude Code downgrades omitted resume permission from `full-access` to `workspace-write`. Direct API workers reject `full-access`.

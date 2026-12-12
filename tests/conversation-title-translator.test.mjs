@@ -40,7 +40,7 @@ test('free translation falls back after 4500ms, then dispatches two segments and
   const source = ['Inspect the first module.', 'Review the second module.', 'Verify the third module.'];
   const deltas = [];
   const run = translator.translate({
-    text: source.join('\n\n'), targetLang: 'zh-CN', useCache: false,
+    text: source.join('\n\n'), targetLang: 'zh-CN', engine: 'auto', useCache: false,
     onDelta: (delta, text) => deltas.push([delta, text])
   });
   assert.deepEqual(requests, [['html', 4500]]);
@@ -822,13 +822,13 @@ test('createThinkingTranslator supports useCache: false and kind: title for free
   }
 });
 
-test('sidecars/inspector/main.mjs wires betaSidebarTitleTranslateSince, syncTitleRenamer, and paths.home for updateStatus', () => {
+test('sidecars/inspector/main.mjs wires betaSidebarTitleTranslateSince, translation settings, and paths.home for updateStatus', () => {
   const mainSrc = readFileSync(new URL('../sidecars/inspector/main.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(mainSrc, /updateStatus\(\s*undefined\b/);
   assert.match(mainSrc, /update:\s*await updateStatus\(paths\.home,\s*version\)/);
   assert.match(mainSrc, /onUpdateStatus:\s*\(\)\s*=>\s*updateStatus\(paths\.home,\s*version\)/);
   assert.match(mainSrc, /betaSidebarTitleTranslateSince\s*=\s*Date\.now\(\)/);
-  assert.match(mainSrc, /stop\.syncTitleRenamer\?\.\(\)/);
+  assert.match(mainSrc, /stop\.syncTranslationSettings\(prev, next, nextPatch\)/);
 });
 
 test('createConversationTitleAutoRenamer honors betaTranslateTargetLang independently from UI language and resets retries on change', async () => {

@@ -200,6 +200,16 @@ test('possible leaked credentials abort snapshot upload before contacting the se
   assert.deepEqual(network, []);
 });
 
+test('WebDAV rejects partial local account lists before uploading any metadata', async context => {
+  const { service, dataDir, network } = fixture(context, { prefs: { webdavSyncAccountMeta: true } });
+  const path = join(dataDir, 'accounts.json');
+  const content = JSON.stringify({ accounts: [{ id: 'alpha', email: 'alpha@example.com' }, { id: 'beta' }] });
+  writeFileSync(path, content);
+  await reject(service.dispatch('upload'), 'webdavLocal');
+  assert.deepEqual(network, []);
+  assert.equal(readFileSync(path, 'utf8'), content);
+});
+
 test('settings, CSS themes, translations and account metadata round-trip with exact mode diffs and a backup', async t => {
   const { service, dataDir, settings, accounts, puts, preview } = fixture(t, { prefs: { webdavSyncAccountMeta: true } });
   const accountPath = join(dataDir, 'accounts.json');
@@ -207,7 +217,7 @@ test('settings, CSS themes, translations and account metadata round-trip with ex
   const a = { id: 'a', email: 'A@example.com', alias: 'Label A', note: 'Note A', group: 'Team', tags: ['Group A'], avatarUrl: 'https://avatar.example/?token=private', oauth: { refreshToken: 'secret-a' } };
   const b = { id: 'b', email: 'b@example.com', alias: 'Label B', note: '', tags: [], authBlob: 'secret-b' };
   const c = { id: 'c', email: 'c@example.com', alias: 'Label C', oauth: { accessToken: 'local-secret-c' } };
-  store(accountPath, { activeId: 'a', accounts: [b, a] });
+  writeFileSync(accountPath, '\uFEFF' + JSON.stringify({ activeId: 'a', accounts: [b, a] }));
   store(dictPath, { en: { Hello: 'Custom text' } });
   saveThemeCss(dataDir, 'default', 'body { color: blue; }');
   createCustomCssTheme(dataDir, { id: 'custom-work', name: 'Work', css: 'body { color: red; }' });
@@ -220,7 +230,7 @@ test('settings, CSS themes, translations and account metadata round-trip with ex
   for (const text of ['secret-a', 'secret-b', 'name:secret', 'avatar.example', 'A@example.com', 'webdavUrl', 'oauth', 'authBlob']) assert(!serialized.includes(text), text);
   assert.equal(JSON.parse(serialized).containsSecrets, false);
 
-  store(accountPath, { activeId: 'a', accounts: [{ ...a, alias: '', group: '', note: '', tags: [] }, c, b] });
+  writeFileSync(accountPath, '\uFEFF' + JSON.stringify({ activeId: 'a', accounts: [{ ...a, alias: '', group: '', note: '', tags: [] }, c, b] }));
   store(dictPath, { en: { Hello: 'Old', Local: 'Keep when merging' } });
   saveThemeCss(dataDir, 'default', 'body { color: green; }');
   saveThemeCss(dataDir, 'warm-paper', 'body { margin: 0; }');

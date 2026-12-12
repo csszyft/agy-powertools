@@ -1162,6 +1162,11 @@ test('sidebar monitor decorates running rows with flowing beam, hides only 4-dot
   assert.match(css, /data-agy-sb-palette="colorful"\][^{]*\{[^}]*#FA9E38/);
   assert.match(css, /data-agy-sb-palette="quota"\]\[data-agy-sb-quota-tone="warning"\]/);
   assert.match(css, /data-agy-sb-palette="quota"\]\[data-agy-sb-quota-tone="critical"\]/);
+  assert.match(css, /html\[data-agy-sb-palette="accent"\] \[data-agy-sb-running="true"\]\{[^}]*--agy-stop-0:var\(--primary,#4285F4\)/);
+  assert.doesNotMatch(css, /html\[data-agy-sb-palette="accent"\]\{/);
+  const quotaToneIdx = css.indexOf('data-agy-sb-quota-tone="critical"');
+  const waitingOverrideMatch = css.match(/html\[data-agy-sb-palette\] \[data-agy-sb-running="true"\]\[data-agy-sb-state="waiting"\],[\s\n]*\[data-agy-sb-state="waiting"\]\{--agy-stop-0:#D97706/);
+  assert.ok(waitingOverrideMatch && waitingOverrideMatch.index > quotaToneIdx);
   assert.match(css, /\.pt-run-list\{[^}]*padding:1px 0 2px;/);
   assert.doesNotMatch(css, /\.pt-run-group\{[^}]*border-(?:top|bottom):/);
   assert.match(css, /\.pt-run-title\{[^}]*font-size:var\(--pt-run-title-size,13px\);/);

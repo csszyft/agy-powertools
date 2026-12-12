@@ -118,7 +118,7 @@ test('writes a private versioned JSON file and leaves no temporary files', t => 
   }
 });
 
-test('sanitizes legacy records and tolerates malformed JSON', t => {
+test('sanitizes legacy records', t => {
   const { dataDir, file, store } = fixture(t);
   mkdirSync(dataDir);
   writeFileSync(file, JSON.stringify([
@@ -130,9 +130,53 @@ test('sanitizes legacy records and tolerates malformed JSON', t => {
   assert.deepEqual(store.list(), [
     { id: 'legacy-id', ...draft('First', 'Work', '  body\n'), createdAt: 15, updatedAt: 15, useCount: 0, lastUsedAt: 0 }
   ]);
-  writeFileSync(file, '{bad');
-  assert.deepEqual(store.list(), []);
-  assert.ok(store.create(draft('Recovered')).ok);
+});
+
+test('partial prompt lists remain readable without silently dropping records on writes', t => {
+  const { dataDir, file, store } = fixture(t, { maxPrompts: 2 });
+  mkdirSync(dataDir);
+  const valid = { id: 'old', ...draft('Old') };
+  for (const tail of [[null], [{ id: 'old', ...draft('Other') }], [{ id: 'other', ...draft('OLD') }],
+    [{ id: 'second', ...draft('Second') }, { id: 'third', ...draft('Third') }]]) {
+    const raw = JSON.stringify({ version: 1, prompts: [valid, ...tail] });
+    writeFileSync(file, raw);
+    assert.equal(store.list()[0].id, 'old');
+    errorCode(store.touchUsed('old'), 'read-failed');
+    errorCode(store.create(draft('New')), 'read-failed');
+    errorCode(store.remove('old'), 'read-failed');
+    errorCode(store.importPrompts([draft('Merge')]), 'read-failed');
+    assert.equal(readFileSync(file, 'utf8'), raw);
+  }
+});
+
+test('preserves existing prompts when writing to a UTF-8 BOM library', t => {
+  const { file, store } = fixture(t);
+  const original = store.create(draft('Original', 'Work', '  正文\n')).prompt;
+  writeFileSync(file, '\uFEFF' + readFileSync(file, 'utf8'));
+  assert.deepEqual(store.list(), [original]);
+  const added = store.create(draft('New'));
+  assert.ok(added.ok);
+  assert.deepEqual(store.list(), [original, added.prompt]);
+});
+
+test('only an explicit replacement can overwrite an unreadable prompt library', t => {
+  const { dataDir, file, store } = fixture(t);
+  mkdirSync(dataDir);
+  const invalidUtf8 = Buffer.from('[{"id":"old","name":"Old","content":"x"}]');
+  invalidUtf8[invalidUtf8.indexOf('x')] = 0xff;
+  for (const raw of ['{"prompts":[', '{"prompts":{}}', 'null', '{}', invalidUtf8]) {
+    writeFileSync(file, raw);
+    assert.deepEqual(store.list(), []);
+    errorCode(store.create(draft('New')), 'read-failed');
+    errorCode(store.importPrompts([draft('Merge')]), 'read-failed');
+    errorCode(store.update('old', { content: 'New' }), 'read-failed');
+    errorCode(store.touchUsed('old'), 'read-failed');
+    errorCode(store.remove('old'), 'read-failed');
+    assert.deepEqual(readFileSync(file), Buffer.from(raw));
+  }
+  const replaced = store.importPrompts([draft('Recovered')], { mode: 'replace' });
+  assert.ok(replaced.ok);
+  assert.deepEqual(store.list().map(item => item.name), ['Recovered']);
 });
 
 test('imports, replaces and deduplicates records while preserving valid metadata', t => {

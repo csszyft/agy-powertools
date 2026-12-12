@@ -462,7 +462,10 @@ test('usage archive normalizes stale buffered-tail rows in place without wiping 
   } finally { rmSync(profile, { recursive: true, force: true }); }
 });
 
-function writeSyntheticConversationDb(baseDir, convId, { requestId, model = 'Gemini 4 Carbon (High)', inTok, cacheTok = 0, outTok = 10, sec }) {
+function writeSyntheticConversationDb(baseDir, convId, {
+  requestId, model = 'Gemini 4 Carbon (High)', inTok, cacheTok = 0, outTok = 10, sec,
+  responseModel, thinkingTokens, responseTokens, retryErrors = []
+}) {
   const varint = value => {
     const bytes = [];
     let n = BigInt(value);
@@ -487,9 +490,13 @@ function writeSyntheticConversationDb(baseDir, convId, { requestId, model = 'Gem
   try {
     db.exec('CREATE TABLE IF NOT EXISTS gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE IF NOT EXISTS steps(idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);');
     const chat = concat(
-      bytesField(4, concat(integer(2, inTok), integer(3, outTok), integer(5, cacheTok))),
+      bytesField(4, concat(integer(2, inTok), integer(3, outTok), integer(5, cacheTok),
+        ...(thinkingTokens == null ? [] : [integer(9, thinkingTokens)]),
+        ...(responseTokens == null ? [] : [integer(10, responseTokens)]))),
       bytesField(11, integer(1, 1)),
       bytesField(12, integer(1, 2)),
+      ...retryErrors.map(error => bytesField(17, bytesField(3, error))),
+      ...(responseModel ? [bytesField(19, responseModel)] : []),
       bytesField(20, concat(bytesField(1, 'request_id'), bytesField(2, requestId))),
       bytesField(21, model)
     );
@@ -1484,6 +1491,55 @@ test('unknown WAL stats bypass cached events and omit that database from disk wr
     mock.mock.restore();
     syncBuiltinESMExports();
   }
+});
+
+for (const [field, corrected] of [
+  ['responseModel', 'carbon-b'],
+  ['thinkingTokens', 20],
+  ['responseTokens', 70],
+  ['retryErrors', ['timeout', '503']]
+]) {
+  test(`refreshActive keeps a correction to ${field} with unchanged request totals`, t => {
+    const profile = mkdtempSync(join(tmpdir(), 'agy-refresh-correction-'));
+    t.after(() => rmSync(profile, { recursive: true, force: true }));
+    const sec = Math.floor(Date.now() / 1000) - 60;
+    const seed = {
+      requestId: 'request', inTok: 300, outTok: 100, sec,
+      responseModel: 'carbon-a', thinkingTokens: 10, responseTokens: 60, retryErrors: ['timeout', '429']
+    };
+    const write = row => utimesSync(writeSyntheticConversationDb(profile, 'active', row), sec, sec);
+    const scan = refreshActive => usageDashboard(profile, { includeCli: false, maxAgeMs: 0, refreshActive, scanProcesses: false });
+    write(seed);
+    assert.deepEqual(scan(false).requests[0][field], seed[field]);
+    write({ ...seed, [field]: corrected });
+    const fresh = scan(true);
+    assert.deepEqual(fresh.requests[0][field], corrected);
+    if (field === 'retryErrors') assert.deepEqual(fresh.errors.map(row => row.error), corrected);
+    assert.equal(scan(false).requests[0], fresh.requests[0]);
+    assert.equal(scan(true).requests[0], fresh.requests[0]);
+  });
+}
+
+test('refreshActive fills missing routing metadata from a previously cached database', async t => {
+  const profile = mkdtempSync(join(tmpdir(), 'agy-refresh-legacy-'));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const sec = Math.floor(now / 1000) - 60;
+  const options = { includeCli: false, maxAgeMs: 0, scanProcesses: false };
+  writeSyntheticConversationDb(profile, 'active', { requestId: 'request', inTok: 300, sec, responseModel: 'carbon-b' });
+  usageDashboard(profile, options);
+  const path = join(profile, 'plugin_data', 'agy-powertools', 'db-events-cache.json');
+  const cached = JSON.parse(readFileSync(path, 'utf8'));
+  delete cached.files['active.db'].events[0].responseModel;
+  writeFileSync(path, JSON.stringify(cached));
+  usageDashboard(join(profile, 'other'), options);
+  assert.equal(usageDashboard(profile, options).requests[0].responseModel, undefined);
+  now += 301_000;
+  const refreshed = usageDashboard(profile, { ...options, refreshActive: true });
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.equal(refreshed.requests[0].responseModel, 'carbon-b');
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).files['active.db'].events[0].responseModel, 'carbon-b');
 });
 
 test('refreshActive skips redundant db-events-cache dirty flushes and reuses cached event arrays when active conversation events are unchanged', async t => {

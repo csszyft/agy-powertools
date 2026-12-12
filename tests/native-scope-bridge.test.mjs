@@ -259,9 +259,12 @@ test('scope export falls back to Scopes after debugger setup errors and reports 
   t.after(close);
   const opts = { declaredNames: ['helper'] };
   for (const failingMethod of ['Debugger.enable', 'Debugger.setBreakpoint']) {
+    const calls = [];
     const failingClient = {
       onEvent: client.onEvent,
       async send(method, params) {
+        calls.push(method);
+        if (method === 'Debugger.enable') assert.equal(params.maxScriptsCacheSize, 1);
         if (method === failingMethod) throw new Error(`${method} unavailable`);
         return client.send(method, params);
       }
@@ -269,6 +272,9 @@ test('scope export falls back to Scopes after debugger setup errors and reports 
     const result = await exportClosedBundleScope(failingClient, opts);
     assert.equal(result.ok, true);
     assert.equal(result.mode, 'scopes');
+    assert.equal(calls.filter(name => name === 'Debugger.disable').length, 1);
+    assert.equal(calls.includes('Debugger.resume'), false);
+    assert.equal(calls.filter(name => name === 'Runtime.getProperties').length, 3);
     const check = await client.send('Runtime.evaluate', { expression: '__agyScopeExports.helper()', returnByValue: true });
     assert.equal(check.result.value, 42);
   }
@@ -339,7 +345,7 @@ test('scope pause requires the resolved breakpoint coordinates or ID and resumes
   const otherLine = { ...target, lineNumber: 11 };
   for (const [location, hitBreakpoints, matched] of [
     [otherLine, [], false], [original, [], false], [target, ['user-bp'], false],
-    [target, [], true], [otherLine, ['scope-bp'], true]
+    [target, [], true], [otherLine, ['scope-bp'], true], [target, ['scope-bp', 'user-bp'], false]
   ]) {
     const calls = [];
     let listener;

@@ -63,7 +63,7 @@ test('replaying a full quota capture preserves delayed usage and partial pricing
   assert.ok(Math.abs(estimate.estimateUsd - 3 * 2.6 / 0.25) < 1e-9);
 });
 
-test('minor unpriced token usage preserves both whole-cycle and incremental USD estimates', t => {
+test('minor unpriced token usage preserves the whole-cycle USD estimate across readings', t => {
   const { base, observe, sample } = quotaFixture(t);
   const batch = (offset, prefix) => [
     ...Array.from({ length: 105 }, (_, i) => mkReq(`${prefix}-${i}`, base + offset + i * 20)),
@@ -74,10 +74,10 @@ test('minor unpriced token usage preserves both whole-cycle and incremental USD 
   const first = batch(-10_000, 'first');
   const second = batch(10_000, 'second');
   const initial = observe(0.9375, first);
-  const incremental = observe(0.875, [...first, ...second], base + 60_000);
-  for (const estimate of [initial, incremental]) {
-    assert.equal(estimate.observedRequests, 107);
-    assert.equal(estimate.unpricedRequests, 2);
+  const next = observe(0.875, [...first, ...second], base + 60_000);
+  for (const [estimate, batches] of [[initial, 1], [next, 2]]) {
+    assert.equal(estimate.observedRequests, 107 * batches);
+    assert.equal(estimate.unpricedRequests, 2 * batches);
     assert.equal(estimate.partialPricing, true);
     assert.ok(Math.abs(estimate.estimateUsd - 105 * 2.6 * 16) < 1e-9);
     assert.equal(estimate.estimateTokens, (105 * 1_050_000 + 2200) * 16);
@@ -93,9 +93,9 @@ test('minor request share cannot hide material unpriced token usage', t => {
   ];
   const first = batch(-10_000, 'first');
   const initial = observe(0.9375, first);
-  const incremental = observe(0.875, [...first, ...batch(10_000, 'second')], base + 60_000);
-  for (const estimate of [initial, incremental]) {
-    assert.equal(estimate.unpricedRequests, 1);
+  const next = observe(0.875, [...first, ...batch(10_000, 'second')], base + 60_000);
+  for (const [estimate, unpricedRequests] of [[initial, 1], [next, 2]]) {
+    assert.equal(estimate.unpricedRequests, unpricedRequests);
     assert.equal(estimate.estimateUsd, null);
     assert.equal(estimate.partialPricing, undefined);
     assert.ok(estimate.estimateTokens > 0);
@@ -232,7 +232,7 @@ test('mixed quota usage counts all requests and tokens and resumes dollar estima
   assert.equal(sample().checkpoints[0].unpricedRequests, 0);
 });
 
-test('all-unpriced local usage calibrates on both whole-cycle and incremental samples without a remote gap', t => {
+test('all-unpriced local usage calibrates tokens for the whole cycle without a remote gap', t => {
   const { base, observe, sample } = quotaFixture(t);
   const initial = [1, 2, 3].map(i => mkUnpricedReq(`first-${i}`, base - i * 2_000));
   const first = observe(0.96875, initial);
@@ -243,10 +243,11 @@ test('all-unpriced local usage calibrates on both whole-cycle and incremental sa
 
   const added = [1, 2, 3, 4].map(i => mkUnpricedReq(`added-${i}`, base + i * 10_000, 2_000_000));
   const second = observe(0.9375, [...initial, ...added], base + 90_000);
-  assert.equal(second.observedRequests, 4);
+  assert.equal(second.observedRequests, 7);
   assert.equal(second.observedCostUsd, 0);
-  assert.equal(second.estimateTokens, 4 * 2_250_000 * 32);
-  assert.equal(second.remainingTokens, 4 * 2_250_000 * 30);
+  const observedTokens = 3 * 1_250_000 + 4 * 2_250_000;
+  assert.equal(second.estimateTokens, observedTokens * 16);
+  assert.equal(second.remainingTokens, observedTokens * 15);
   assert.equal(second.estimateUsd, null);
   assert.equal(second.remainingUsd, null);
   const record = sample();

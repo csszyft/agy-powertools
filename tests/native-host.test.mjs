@@ -48,7 +48,7 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
     parseSessionData: () => ({}),
     ...options,
     onStatus() {},
-    discover: async () => [],
+    discover: options.discover ?? (async () => []),
     connect: async () => ({
       socket: { addEventListener() {}, close() { closed = true; } },
       onEvent(fn) { receive = fn; },
@@ -282,6 +282,34 @@ test('CDP retries the hub probe before installing its binding and preserves loca
   initialized = true;
   assert.equal((await state.rpc('file.path')).path, state.localFile);
   assert.equal((await state.rpc('file.attach')).mode, 'media');
+});
+
+test('page fallback pins /main.js to the probed Hub and preserves cache validators', async t => {
+  let fallbackFetch, request;
+  await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    options: {
+      discover: async (_, opts) => {
+        fallbackFetch = opts.fallbackFetch;
+        return [];
+      }
+    },
+    evaluate({ expression }) {
+      if (!expression.startsWith('fetch(')) return false;
+      return runInNewContext(expression, {
+        fetch: async (url, init) => {
+          request = new Request(url, init);
+          return new Response(null, { status: 304 });
+        }
+      });
+    }
+  });
+  const result = await fallbackFetch(origin, { 'If-None-Match': '"v1"' });
+  assert.equal(result.status, 304);
+  assert.equal(request.url, origin + '/main.js');
+  assert.equal(request.mode, 'same-origin');
+  assert.equal(request.redirect, 'error');
+  assert.equal(request.headers.get('If-None-Match'), '"v1"');
 });
 
 test('CDP closes rejected or unavailable hub probes without binding or injection', async t => {
@@ -872,6 +900,43 @@ test('previous account RPC permits only explicit recovery from a signed-out auth
   }
   assert.equal((await first).ok, true);
   assert.deepEqual(restored, [account.id]);
+});
+
+test('Account transfer RPCs are local to native Windows and sanitize errors', async t => {
+  const input = '1//FAKE-host-rpc-test-only-1234';
+  const imports = [];
+  const exports = [];
+  const accountsStore = {
+    importAccounts(input, selectedEmails) {
+      imports.push([input, selectedEmails]);
+      throw new Error(input);
+    },
+    exportAccounts(accountIds) {
+      exports.push(accountIds);
+      if (accountIds) throw new Error(input);
+      return { filename: 'fixture.json', content: '{"version":1}' };
+    }
+  };
+  for (const { platform, wsl, remote, multiAccount = true } of [
+    { platform: 'win32' }, { platform: 'win32', remote: true }, { platform: 'win32', wsl: true },
+    { platform: 'darwin' }, { platform: 'win32', multiAccount: false }
+  ]) {
+    const { rpc } = await startHost(t, {
+      platform,
+      evaluateProbe: () => ({ result: { value: { isHub: true, ...(remote ? { sshKind: 'ssh', sshHost: 'fixture-host' } : {}) } } }),
+      settings: { multiAccount },
+      options: { accountsStore, wsl: wsl === true }
+    });
+    const local = !wsl && !remote && platform === 'win32' && multiAccount;
+    assert.deepEqual(await rpc('accounts.importAccounts', undefined, { input }), { importError: local ? 'save-failed' : 'unavailable' });
+    assert.deepEqual(await rpc('accounts.importAccounts', undefined, { input, selectedEmails: ['beta@example.test'] }),
+      { importError: local ? 'save-failed' : 'unavailable' });
+    assert.deepEqual(await rpc('accounts.exportAccounts', undefined, { accountIds: ['acct-a'] }), { exportError: local ? 'export-failed' : 'unavailable' });
+    assert.deepEqual(await rpc('accounts.exportAccounts'), local
+      ? { filename: 'fixture.json', content: '{"version":1}' } : { exportError: 'unavailable' });
+  }
+  assert.deepEqual(imports, [[input, undefined], [input, ['beta@example.test']]]);
+  assert.deepEqual(exports, [['acct-a'], undefined]);
 });
 
 test('sendHostReply keeps small replies inline, splits large replies on surrogate boundaries, and handles abort/errors', async () => {

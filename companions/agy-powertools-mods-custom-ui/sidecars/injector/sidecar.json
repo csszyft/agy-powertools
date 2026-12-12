@@ -4,7 +4,7 @@
     "main.mjs"
   ],
   "env": {
-    "AGY_PTMOD_CUSTOM_UI_VERSION": "1.2.0",
+    "AGY_PTMOD_CUSTOM_UI_VERSION": "1.2.3",
     "NODE_USE_ENV_PROXY": "0"
   },
   "restart_policy": "always",

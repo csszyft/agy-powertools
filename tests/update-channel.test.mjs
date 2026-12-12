@@ -204,6 +204,103 @@ test('native host uses the saved channel for startup, manual checks, localizatio
   }
 });
 
+test('#582 two windows receive update preferences immediately and stale automatic requests cannot start', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-update-windows-'));
+  const dataDir = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+  const portFile = join(home, 'port');
+  writeFileSync(portFile, '12369\n');
+  const settings = createSettingsStore(dataDir);
+  settings.set({ autoCheckUpdates: true, autoInstallUpdates: true });
+  const origin = 'https://127.0.0.1:5133';
+  const windows = ['home', 'chat'].map(id => ({ id, patches: [], replies: new Map() }));
+  const installs = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.ok(url.startsWith('http://127.0.0.1:12369/'));
+    return Response.json(windows.map(({ id }) => ({
+      id, type: 'page', title: 'Antigravity', url: origin + (id === 'home' ? '/' : '/c/chat'),
+      webSocketDebuggerUrl: `ws://127.0.0.1:12369/devtools/page/${id}`
+    })));
+  });
+  const host = startNativeIntegration({
+    portFile, home, dataDir, settings, onStatus() {}, parseSessionData: () => ({}), discover: async () => [],
+    installUpdate: async opts => { installs.push(opts); return { status: 'preparing' }; },
+    connect: async url => {
+      const target = windows.find(item => url.endsWith('/' + item.id));
+      return {
+        socket: { addEventListener() {}, close() {} }, onEvent(callback) { target.receive = callback; },
+        async send(method, { expression } = {}) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+          if (expression?.includes('navigator.userAgent')) return { result: { value: { isHub: true } } };
+          if (expression?.startsWith('globalThis.__agyPowertoolsReceive?.(') || expression?.startsWith('globalThis.__agyPowertools?.syncSettings?.(')) {
+            vm.runInNewContext(expression, {
+              __agyPowertoolsReceive: (id, value) => target.replies.set(id, value),
+              __agyPowertools: { syncSettings: patch => target.patches.push({ ...patch }) }
+            });
+          }
+          return { result: { value: false } };
+        }
+      };
+    }
+  });
+  t.after(async () => { await host(); rmSync(home, { recursive: true, force: true }); });
+  await host.ready;
+  for (const target of windows) {
+    await target.receive({ method: 'Runtime.executionContextCreated', params: { context: {
+      id: 1, origin, auxData: { isDefault: true, frameId: 'frame' }
+    } } });
+  }
+  let sequence = 0;
+  const request = async (target, method, fields) => {
+    const id = ++sequence;
+    await target.receive({ method: 'Runtime.bindingCalled', params: {
+      name: '__agyPowertoolsHost', executionContextId: 1, payload: JSON.stringify({ id, method, ...fields })
+    } });
+    const reply = target.replies.get(id);
+    assert.ok(reply && !reply.error, reply?.error);
+    return reply;
+  };
+  const [landing, chat] = windows;
+  const change = patch => request(chat, 'settings.set', { settings: patch });
+  const automatic = { version: '2.99.0', channel: 'stable', automatic: true, attemptId: 'auto-1' };
+  const attempt = patch => request(landing, 'update.install', { ...automatic, ...patch });
+  assert.equal((await attempt()).status, 'preparing');
+  assert.equal(installs[0].attemptId, automatic.attemptId);
+  assert.equal(installs[0].canStart(), true);
+  await change({ autoInstallUpdates: false });
+  for (const target of windows) {
+    assert.equal(target.patches.length, 1);
+    assert.equal(target.patches[0].autoInstallUpdates, false);
+    assert.equal(target.patches[0].autoCheckUpdates, true);
+  }
+  assert.equal((await attempt()).status, 'skipped');
+  await change({ autoInstallUpdates: true });
+  assert.equal(installs[0].canStart(), false, 'turning preferences back on must not revive the old job');
+  await change({ autoCheckUpdates: false });
+  for (const target of windows) assert.equal(target.patches.at(-1).autoCheckUpdates, false);
+  assert.equal((await attempt()).status, 'skipped');
+  assert.equal((await request(landing, 'update.install', { version: automatic.version })).status, 'preparing');
+  assert.equal(installs[1].canStart, undefined);
+  await change({ autoCheckUpdates: true });
+  for (const patch of [{ version: '3.0.0' }, { version: '2.0.0' }, { attemptId: '' }, { channel: 'beta' }]) {
+    assert.equal((await attempt(patch)).status, 'skipped');
+  }
+  assert.equal(installs.length, 2);
+  await attempt({ attemptId: 'auto-2' });
+  settings.set({ autoCheckUpdates: false });
+  assert.equal(installs[2].canStart(), false, 'the last check reads persisted preferences even without a broadcast');
+  writeFileSync(join(dataDir, 'update-state.json'), JSON.stringify({
+    status: 'downloading', version: automatic.version, attemptId: 'auto-2', at: Date.now()
+  }));
+  assert.equal((await request(chat, 'update.status', { attemptId: 'auto-1' })).status, 'idle');
+  assert.equal((await request(chat, 'update.status', { attemptId: '' })).status, 'idle');
+  assert.equal((await request(landing, 'update.status', { attemptId: 'auto-2' })).status, 'downloading');
+  await change({ autoCheckUpdates: true });
+  await request(chat, 'update.dismiss', { version: automatic.version });
+  assert.equal((await attempt({ attemptId: 'auto-3' })).status, 'skipped');
+  assert.equal(installs.length, 3);
+});
+
 test('beta marks SemVer prerelease tags as prerelease even if release.prerelease is false, and sidecar main/UI stay prerelease-safe', async () => {
   const untickedBeta = await check('beta', [{ tag_name: 'v2.20.0-beta.2', prerelease: false }]);
   assert.equal(untickedBeta.status, 'available');

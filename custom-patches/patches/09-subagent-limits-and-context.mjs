@@ -21,10 +21,10 @@ function compaction(text) {
   const prepare = /^  async function prepare\(step, force = false\) \{[\s\S]*?^  \}/m;
   const block = prepare.exec(text)?.[0] || '';
   if (block.includes(marker)) return { status: 'already-present' };
-  if (/maxSource\s*===\s*['"]estimate['"]/.test(block)
+  if (/maxSource\s*(?:===|!==)\s*['"]estimate['"]/.test(block)
       && /\bforce\b/.test(block) && /\bcatch\b/.test(block)
       && /AbortError/.test(block) && /TIMEOUT/.test(block) && /throw\s+(?:err|error)\b/.test(block)) {
-    return superseded('Estimated-only proactive compaction falls back while propagating cancellation and timeout');
+    return superseded('Native proactive compaction falls back while propagating cancellation and timeout');
   }
   return editScope(text, 'context-projection-prepare', prepare, fn => edited(fn, [
     ['start-proactive-compaction', '    const target = ', `    ${marker}\n    try {\n    const target = `],
@@ -96,7 +96,10 @@ function normalizeDirectMaxSteps(raw) {
         'Math.min(MAX_EXEC_TIMEOUT_MS, normalizeTimeoutMs(timeoutMs, DEFAULT_EXEC_TIMEOUT_MS, 1000))'],
       ['command-timeout-schema', /timeoutMs: \{ type: 'integer', description: (?:'Timeout in ms \(default 60000, max 120000\)'|`Timeout in ms \(default \$\{DEFAULT_EXEC_TIMEOUT_MS\}, max \$\{MAX_EXEC_TIMEOUT_MS\}\)`)\s*\}/,
         "timeoutMs: { type: 'integer', minimum: 0, description: `Timeout in ms (default ${DEFAULT_EXEC_TIMEOUT_MS}, max ${MAX_EXEC_TIMEOUT_MS} for positive values; 0 disables the command timeout)` }"],
-      ['summary-interruption', "        getRemainingMs();\n        throw makeCodedError('CONTEXT_COMPACTION_FAILED', err?.message", "        getRemainingMs();\n        if (isAbortError(err) || isTimeoutError(err)) throw err;\n        throw makeCodedError('CONTEXT_COMPACTION_FAILED', err?.message"],
+      // Newer summarizers already propagate interruptions after their bounded retry loop.
+      ...(s.includes("if (isAbortError(err) || ['ABORTED', 'DEADLINE_EXCEEDED'].includes(err?.code)) throw err;") ? [] : [
+        ['summary-interruption', "        getRemainingMs();\n        throw makeCodedError('CONTEXT_COMPACTION_FAILED', err?.message", "        getRemainingMs();\n        if (isAbortError(err) || isTimeoutError(err)) throw err;\n        throw makeCodedError('CONTEXT_COMPACTION_FAILED', err?.message"],
+      ]),
       ['tracked-timeout', "    if (typeof pollTimer.unref === 'function') pollTimer.unref();", line => `${line}
     const workerDeadline = setLongTimeout(() => {
       controller.abort(makeCodedError('TIMEOUT', \`Worker timed out after \${resolvedTimeoutMs}ms\`, { name: 'TimeoutError' }));

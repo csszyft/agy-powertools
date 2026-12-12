@@ -852,6 +852,7 @@ test('Issue #326 gates edit entry, attachment hydration, resume, and every busy 
   assert.equal(remounted.text(), 'bottom draft');
   assert.ok(adapter.resumeEdit(remounted.element));
   failure = 'send';
+  remounted.editor.setEditorState({ toJSON: () => ({ root: { type: 'root', children: [{ type: 'text', text: 'edited text' }] } }) });
   adapter.pendingEdit.inlineHost.listeners.get('click')({
     target: { closest: selector => selector.includes('send-button') ? {} : null },
     preventDefault() {}, stopPropagation() {}
@@ -860,8 +861,186 @@ test('Issue #326 gates edit entry, attachment hydration, resume, and every busy 
   assert.deepEqual(calls, ['revert', 'revert', 'send']);
   assert.match(feedback.at(-1), /Could not send/);
   assert.equal(remounted.input.parentNode, remounted.dock);
-  assert.equal(remounted.text(), 'edited text');
-  assert.equal(remounted.box.getMediaAttachments()[0].uri, 'edited.png');
+  assert.equal(remounted.text(), 'bottom draft');
+  assert.equal(remounted.box.getMediaAttachments()[0].uri, 'bottom.png');
+  assert.equal(remounted.dock.children[0].dataset.testid, 'agy-restore-unsent-edit');
+});
+
+async function inlineEditFixture(testContext) {
+  const { JSDOM } = await import('jsdom');
+  const { window } = new JSDOM(`<div data-testid="conversation-view">
+    <div data-testid="user-input-step"></div>
+    <footer><div data-testid="agent-input-box"><div contenteditable="true"></div><button data-testid="send-button"></button></div></footer>
+  </div>`);
+  testContext.after(() => window.close());
+  const { document } = window;
+  const input = document.querySelector('[data-testid="agent-input-box"]');
+  const user = document.querySelector('[data-testid="user-input-step"]');
+  const text = value => ({ type: 'text', text: value });
+  const file = name => ({ scopeItem: { case: 'file', value: { absoluteUri: `file:///workspace/${name}` } } });
+  const mention = value => ({ type: 'contextScopeItemMention', data: { data: JSON.stringify(value) } });
+  const state = (...paragraphs) => ({ root: { type: 'root', children: paragraphs.map(children => ({ type: 'paragraph', children })) } });
+  const feedback = [], calls = [];
+  let content = state([text('bottom')]), media = [{ uri: 'bottom.png' }];
+  const editor = {
+    getEditorState: () => ({ toJSON: () => content }),
+    setEditorState(next) { content = next; }
+  };
+  const box = {
+    lexicalRef: { current: editor }, getMediaAttachments: () => media,
+    setMediaAttachments(next) { media = next; }
+  };
+  const chat = {
+    cascadeId: 'conv-579', inputBoxRef: { current: box },
+    stepHandler: { async revertToIndex() { calls.push('revert'); } },
+    async sendMessage(payload) { calls.push(payload); }
+  };
+  const service = { forkConversation() {}, async sendUserCascadeMessage(payload) { calls.push(payload); return false; } };
+  input.__reactFiber$test = { tag: 10, memoizedProps: { value: chat }, return: { tag: 10, memoizedProps: { value: service } } };
+  const step = { items: [{ chunk: { case: 'text', value: 'old' } }, { chunk: { case: 'item', value: file('old.txt') } }], media: [{ uri: 'old.png' }] };
+  user.__reactFiber$test = { memoizedProps: { cascadeId: chat.cascadeId, metadata: { index: 3 }, step }, return: input.__reactFiber$test };
+  const context = vm.createContext({
+    document, HU: metadata => metadata.index,
+    LN: items => JSON.stringify(state(items.map(({ chunk }) => chunk.case === 'item' ? mention(chunk.value) : text(chunk.value)))),
+    IJ: (_, json) => JSON.parse(json),
+    __agyNativeBindings: {
+      composerNodeToItem(node) {
+        if (!node.data?.data) return { chunk: { case: 'text', value: '@[scope-item]' } };
+        return { chunk: { case: 'item', value: JSON.parse(node.data.data) } };
+      }
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  const begin = () => adapter.beginEdit(user, { onFeedback: message => feedback.push(message) });
+  const submit = async (key = 'Enter') => {
+    if (key === 'click') input.querySelector('button').click();
+    else input.firstElementChild.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key }));
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  return { adapter, begin, submit, calls, chat, box, service, editor, state, text, file, mention, feedback, context,
+    content: () => content, recovery: () => document.querySelector('[data-testid="agy-restore-unsent-edit"]') };
+}
+
+test('Issue #579 direct edits use only current references, paragraph and soft breaks, whitespace and media', async testContext => {
+  const { begin, submit, editor, box, calls, state, text, file, mention } = await inlineEditFixture(testContext);
+  const reference = file('new.txt');
+  const quote = { scopeItem: { case: 'quote', value: { text: 'snippet' } } };
+  await begin();
+  editor.setEditorState(state([text(' A'), { type: 'linebreak' }, text('B'), mention(reference), text('  ')], [], [mention(quote), { type: 'tab' }, text('C ')]));
+  box.setMediaAttachments([{ uri: 'new.png' }]);
+  await submit();
+  assert.deepEqual(structuredClone(calls[1].items.map(item => item.chunk)), [
+    { case: 'text', value: ' A\nB' }, { case: 'item', value: reference }, { case: 'text', value: '  \n\n' },
+    { case: 'item', value: quote }, { case: 'text', value: '\tC ' }
+  ]);
+  assert.deepEqual(structuredClone(calls[1].media), [{ uri: 'new.png' }]);
+  await begin();
+  editor.setEditorState(state([mention(reference)]));
+  box.setMediaAttachments([]);
+  await submit('click');
+  assert.deepEqual(structuredClone(calls[3].items), [{ chunk: { case: 'item', value: reference } }]);
+  assert.equal(calls[3].media.length, 0);
+  await begin();
+  editor.setEditorState(state([]));
+  box.setMediaAttachments([{ uri: 'only.png' }]);
+  await submit('click');
+  assert.equal(calls[5].items.length, 0);
+  assert.equal(calls[5].media[0].uri, 'only.png');
+});
+
+test('Issue #579 incomplete conversions keep the live edit and block rollback even with attachments', async testContext => {
+  const { adapter, begin, submit, feedback, editor, box, context, calls, state, text, mention, file, content } = await inlineEditFixture(testContext);
+  const edit = await begin();
+  for (const node of [
+    { type: 'unknown', text: 'not plain text' }, { type: 'mention', mentionName: 'label only' },
+    { type: 'beautifulMention', data: { data: 'broken' } }, { type: 'contextScopeItemMention', data: { data: '{}', resolving: true } },
+    mention({ scopeItem: {} })
+  ]) {
+    const current = state([text('partial'), node]);
+    editor.setEditorState(current);
+    await submit('click');
+    assert.equal(content(), current);
+    assert.equal(edit.status.textContent, feedback.at(-1));
+    assert.match(edit.status.textContent, /not reverted/);
+  }
+  context.__agyNativeBindings = {};
+  editor.setEditorState(state([mention(file('new.txt'))]));
+  await submit();
+  editor.setEditorState(state([text('valid')]));
+  box.getMediaAttachments = () => null;
+  await submit();
+  assert.equal(feedback.length, 7);
+  assert.equal(adapter.pendingEdit, edit);
+  assert.deepEqual(calls, []);
+});
+
+test('Issue #579 failed resend never replaces waiting input and is recoverable only by hand in the right empty composer', async testContext => {
+  const fixture = await inlineEditFixture(testContext);
+  const { adapter, begin, submit, chat, editor, box, calls, state, text, file, mention, content, recovery } = fixture;
+  let fail;
+  chat.sendMessage = payload => new Promise((_, reject) => { calls.push(payload); fail = reject; });
+  const bottom = content();
+  await begin();
+  const edited = state([text('B'), { type: 'linebreak' }, mention(file('new.txt'))]);
+  editor.setEditorState(edited);
+  box.setMediaAttachments([{ uri: 'B.png' }]);
+  await submit();
+  assert.deepEqual(content(), bottom);
+  assert.equal(box.getMediaAttachments()[0].uri, 'bottom.png');
+  const waiting = state([text('bottom plus C')]);
+  editor.setEditorState(waiting);
+  box.setMediaAttachments([...box.getMediaAttachments(), { uri: 'C.png' }]);
+  fail(new Error('send failed'));
+  await new Promise(resolve => setImmediate(resolve));
+  adapter.retryComposerRecoveries();
+  assert.equal(adapter.getSuspendedEdit(chat.cascadeId), null);
+  const stale = recovery();
+  stale.click();
+  assert.match(stale.textContent, /clear the current message/);
+  assert.equal(content(), waiting);
+  assert.deepEqual(box.getMediaAttachments().map(item => item.uri), ['bottom.png', 'C.png']);
+  editor.setEditorState(state([]));
+  stale.click();
+  assert.equal(box.getMediaAttachments().length, 2);
+  box.setMediaAttachments([]);
+  chat.cascadeId = 'another';
+  stale.click();
+  adapter.retryComposerRecoveries();
+  assert.equal(recovery(), null);
+  assert.deepEqual(content(), state([]));
+  chat.cascadeId = 'conv-579';
+  adapter.retryComposerRecoveries();
+  const setMedia = box.setMediaAttachments;
+  box.setMediaAttachments = () => { throw Error('not ready'); };
+  recovery().click();
+  assert.deepEqual(content(), state([]));
+  box.setMediaAttachments = setMedia;
+  recovery().click();
+  assert.equal(recovery(), null);
+  assert.deepEqual(content(), edited);
+  assert.equal(box.getMediaAttachments()[0].uri, 'B.png');
+  assert.equal(calls.length, 2);
+});
+
+test('Issue #579 native send hook keeps multiple rejected edits separate without resending', async testContext => {
+  const { begin, service, chat, editor, box, calls, state, text, content, recovery } = await inlineEditFixture(testContext);
+  for (const value of ['first', 'second']) {
+    await begin();
+    const payload = { cascadeId: chat.cascadeId, items: [{ chunk: { case: 'text', value } }], media: [{ uri: value }] };
+    assert.equal(await service.sendUserCascadeMessage(payload), false);
+    assert.deepEqual(content(), state([text('bottom')]));
+    assert.equal(box.getMediaAttachments()[0].uri, 'bottom.png');
+  }
+  for (const value of ['first', 'second']) {
+    editor.setEditorState(state([]));
+    box.setMediaAttachments([]);
+    recovery().click();
+    assert.deepEqual(content(), state([text(value)]));
+    assert.equal(box.getMediaAttachments()[0].uri, value);
+  }
+  assert.equal(recovery(), null);
+  assert.equal(calls.length, 4);
 });
 
 test('context override reaches the native config resolver and restores the default without mutating base config', () => {
@@ -1347,13 +1526,13 @@ test('inline edit ignores empty popup portals but leaves visible menus and IME k
   const dock = input.parentNode;
   const calls = [];
   const editor = {
-    getEditorState: () => ({ toJSON: () => ({ root: { children: [{ text: editorRoot.textContent }] } }) }),
+    getEditorState: () => ({ toJSON: () => ({ root: { type: 'root', children: [{ type: 'text', text: editorRoot.textContent }] } }) }),
     setEditorState: state => { editorRoot.textContent = state.root.children[0].text; }
   };
   const chat = {
     stepHandler: { revertToIndex: async (_, index) => calls.push(['revert', index]) },
     sendMessage: async payload => calls.push(['send', payload.items[0].chunk.value, payload.resend]),
-    inputBoxRef: { current: { lexicalRef: { current: editor } } }
+    inputBoxRef: { current: { lexicalRef: { current: editor }, getMediaAttachments: () => [] } }
   };
   user.__reactFiber$test = {
     memoizedProps: { cascadeId: 'conversation', metadata: { index: 5 }, step: { items: [{ chunk: { case: 'text', value: 'old' } }] } },
@@ -1409,7 +1588,7 @@ test('inline edit capture-phase Enter and Send click revert and resend directly 
   const hostListeners = new Map();
   let editorText = 'edited initial prompt';
   const editor = {
-    getEditorState: () => ({ toJSON: () => ({ root: { type: 'root', children: [{ type: 'paragraph', children: [{ text: editorText }] }] } }) }),
+    getEditorState: () => ({ toJSON: () => ({ root: { type: 'root', children: [{ type: 'paragraph', children: [{ type: 'text', text: editorText }] }] } }) }),
     setEditorState() {},
     focus() {}
   };
@@ -1590,7 +1769,7 @@ test('inline edit capture-phase Enter and Send click revert and resend directly 
   box.setMediaAttachments = next => { currentMedia = [...next]; };
   const originalSnap = { toJSON: () => ({ root: { type: 'root', children: [{ text: 'unsent original draft' }] } }) };
   let restoredEditorState = null;
-  editor.getEditorState = () => ({ toJSON: () => ({ root: { type: 'root', children: [{ text: editorText }] } }) });
+  editor.getEditorState = () => ({ toJSON: () => ({ root: { type: 'root', children: [{ type: 'text', text: editorText }] } }) });
   editor.setEditorState = next => { restoredEditorState = next; };
   await adapter.beginEdit(element);
   assert.ok(adapter.pendingEdit);
@@ -2439,4 +2618,34 @@ test('executionState surfaces active parallel tool and waiting tool even when a 
   assert.equal(waitingExec.live.waiting, true);
   assert.equal(waitingExec.live.toolName, 'run_command');
   assert.equal(waitingExec.live.activeToolName, undefined);
+});
+
+test('executionState ignores only generation errors known to precede the active turn', () => {
+  const slice = {
+    stepsSlice: { startIndex: 0 },
+    stepsInSlice: [
+      { step: { case: 'userInput' }, status: 3 },
+      { step: { case: 'errorMessage' }, status: 3 },
+      { step: { case: 'userInput' }, status: 3 },
+      { step: { case: 'plannerResponse', value: { thinking: 'Working' } }, status: 2 }
+    ]
+  };
+  const state = {
+    conversationId: 'current', status: 2,
+    turns: [{ startStepIndex: 0 }, { startStepIndex: 2 }], trajectorySlice: slice
+  };
+  const value = { cascadeContext: { state: { agentStateProvider: { getState: () => state } } } };
+  const element = { '__reactFiber$fixture': { tag: 10, type: {}, memoizedProps: { value }, return: null } };
+  const context = vm.createContext({ document: { querySelector: () => element, querySelectorAll: () => [element] } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const errorFor = stepIndices => {
+    slice.generatorMetadatasInSlice = [{ stepIndices, error: 'HTTP 429' }];
+    const { live } = context.__agyNativeAdapter.executionState('current');
+    assert.equal(live.hasThinking, true);
+    return live.genError;
+  };
+  assert.equal(errorFor([0, 1]), '');
+  assert.equal(errorFor([1, 2]), 'HTTP 429');
+  assert.equal(errorFor([]), 'HTTP 429');
+  assert.equal(errorFor(undefined), 'HTTP 429');
 });

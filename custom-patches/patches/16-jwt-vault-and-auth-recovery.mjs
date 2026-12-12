@@ -286,26 +286,14 @@ function sanitizeLastSwitch(value) {
 }
 
 function sanitizePendingSwitch(value) {`],
-    ['acct-load-last-switch', `            pendingSwitch: sanitizePendingSwitch(parsed.pendingSwitch),
-            lastAutoSwitchAtMs: Number.isFinite(parsed.lastAutoSwitchAtMs) ? parsed.lastAutoSwitchAtMs : 0,`,
-      `            pendingSwitch: sanitizePendingSwitch(parsed.pendingSwitch),
-            lastSwitch: sanitizeLastSwitch(parsed.lastSwitch),
-            lastAutoSwitchAtMs: Number.isFinite(parsed.lastAutoSwitchAtMs) ? parsed.lastAutoSwitchAtMs : 0,`],
-    ['acct-default-last-switch', `      pendingSwitch: null,
-      lastAutoSwitchAtMs: 0,`,
-      `      pendingSwitch: null,
-      lastSwitch: null,
-      lastAutoSwitchAtMs: 0,`],
-    ['acct-snapshot-fields', `  function snapshotResponse(state) {
-    const cap = vaultCapability();
-    return clone({
-      activeId: state.activeId,
-      accounts: state.accounts.map(publicAccount),
-      vaultSupported: Boolean(cap.supported),
-      ...(cap.reason ? { vaultReason: cap.reason } : {}),
-      lastAutoSwitchAtMs: state.lastAutoSwitchAtMs || 0,`,
-      `  function snapshotResponse(state) {
-    const cap = vaultCapability();
+    ['acct-load-last-switch', /^( +)pendingSwitch: sanitizePendingSwitch\(parsed\.pendingSwitch\),$/m,
+      (hit, indent) => `${hit}\n${indent}lastSwitch: sanitizeLastSwitch(parsed.lastSwitch),`],
+    ...(text.includes('      pendingSwitch: null,\n      lastAutoSwitchAtMs: 0,') ? [[
+      'acct-default-last-switch', '      pendingSwitch: null,\n      lastAutoSwitchAtMs: 0,',
+      '      pendingSwitch: null,\n      lastSwitch: null,\n      lastAutoSwitchAtMs: 0,'
+    ]] : []),
+    ['acct-snapshot-read', '    const cap = vaultCapability();\n    return clone({\n      activeId: state.activeId,',
+      `    const cap = vaultCapability();
     let activeCredentialEmail = '';
     if (cap.supported) {
       try {
@@ -316,11 +304,9 @@ function sanitizePendingSwitch(value) {`],
       } catch {}
     }
     return clone({
-      activeId: state.activeId,
-      accounts: state.accounts.map(publicAccount),
-      vaultSupported: Boolean(cap.supported),
-      ...(cap.reason ? { vaultReason: cap.reason } : {}),
-      activeCredentialEmail,
+      activeId: state.activeId,`],
+    ['acct-snapshot-fields', '      lastAutoSwitchAtMs: state.lastAutoSwitchAtMs || 0,',
+      `      activeCredentialEmail,
       lastSwitch: state.lastSwitch || null,
       lastAutoSwitchAtMs: state.lastAutoSwitchAtMs || 0,`],
     ['acct-last-switch-helpers', `  function clearFailedSwitch(state, pending, { resetAutoCooldown = false } = {}) {
@@ -380,18 +366,12 @@ function sanitizePendingSwitch(value) {`],
     ) {
       state.lastSwitch.outcome = outcome;
     }`],
-    ['acct-list-async-prefetch', `    async listAsync() {
-      const cap = await (vault.probeAsync?.() ?? vaultCapability());
-      return withVaultRead({ cap }, () => store.list());
-    },`,
-      `    async listAsync() {
-      const cap = await (vault.probeAsync?.() ?? vaultCapability());
-      const read = { cap };
+    ['acct-list-async-prefetch', '      return withVaultRead({ cap }, () => store.list());',
+      `      const read = { cap };
       if (cap.supported && typeof vault.inspectManyAsync === 'function') {
         read.items = await vault.inspectManyAsync([ACTIVE_TARGET]);
       }
-      return withVaultRead(read, () => store.list());
-    },`],
+      return withVaultRead(read, () => store.list());`],
     ['acct-sync-fail-outcome', `        const fail = reason => {
           clearFailedSwitch(state, pending);`,
       `        const fail = reason => {
@@ -401,25 +381,17 @@ function sanitizePendingSwitch(value) {`],
           clearFailedSwitch(state, pending, {
             outcome: !EMAIL_RE.test(cleanEmail) && reason === 'switch-confirmation-timeout' ? 'unauthenticated' : 'failed'
           });`],
-    ['acct-sync-unauth-outcome', `          if (applied && ts - restoredAt >= DESKTOP_AUTH_SETTLE_MS && verifiedActiveInfo?.exists &&
-              !verifiedActiveInfo.unavailable) return fail('desktop-credential-mismatch');
-          return ignored();
-        }
-      }
-      if (!EMAIL_RE.test(cleanEmail)) {
-        return clone({ ...snapshotResponse(state), confirmedQuotaEmail: '', canRecordQuota: false });
-      }`,
-      `          if (applied && ts - restoredAt >= DESKTOP_AUTH_SETTLE_MS && verifiedActiveInfo?.exists &&
-              !verifiedActiveInfo.unavailable) return fail('desktop-credential-mismatch');
-          if (applied && ts - restoredAt >= DESKTOP_AUTH_SETTLE_MS && !EMAIL_RE.test(cleanEmail)) {
+    ['acct-sync-unauth-outcome', /          if \((?:settled|applied && ts - restoredAt >= DESKTOP_AUTH_SETTLE_MS) && verifiedActiveInfo\?\.exists &&\s+!verifiedActiveInfo\.unavailable\) return fail\('desktop-credential-mismatch'\);/,
+      hit => `${hit}
+          if (applied && ts - restoredAt >= DESKTOP_AUTH_SETTLE_MS && !EMAIL_RE.test(cleanEmail)${text.includes('target?.unverified && settled') ? ' && !target?.unverified' : ''}) {
             quarantineFailedTarget(state, pending);
             clearFailedSwitch(state, pending, { outcome: 'unauthenticated' });
             return clone({ ...snapshotResponse(state), confirmedQuotaEmail: '', canRecordQuota: false });
-          }
-          return ignored();
-        }
-      }
-      if (!EMAIL_RE.test(cleanEmail)) {
+          }`],
+    ['acct-sync-unauth-state', `      if (!EMAIL_RE.test(cleanEmail)) {
+        return clone({ ...snapshotResponse(state), confirmedQuotaEmail: '', canRecordQuota: false });
+      }`,
+      `      if (!EMAIL_RE.test(cleanEmail)) {
         let stateDirty = false;
         if (pending && !pending.switchId && ts - pending.atMs >= PENDING_SWITCH_TTL_MS) {
           quarantineFailedTarget(state, pending);
@@ -453,20 +425,12 @@ function sanitizePendingSwitch(value) {`],
       if (!deferredRestore) state.activeId = target.id;
       if (targetSaved.hash) target.credHash = targetSaved.hash;
       state.pendingSwitch = nextPending;`],
-    ['acct-switch-sig-override', /    switchAccount\(accountId, \{ auto = false, triggerRelaunch = true(, restorePrevious = false)? \} = \{\}\) \{\r?\n      assertNoAsyncBackup\(\);\r?\n      const state = loadState\(\);\r?\n      const target = state\.accounts\.find\(a => a\.id === accountId\);\r?\n      if \(!target\) throw new Error\('账号不存在'\);\r?\n      const cap = vaultCapability\(\);\r?\n      const deferredRestore = restoresAfterExit\(cap\);\r?\n      if \((!restorePrevious && )?target\.id === state\.activeId && !state\.pendingSwitch\) \{/,
-      (_m, restoreParam, restoreCond) => `    switchAccount(accountId, { auto = false, triggerRelaunch = true${restoreParam || ''}, forceOverridePending = false } = {}) {
-      assertNoAsyncBackup();
-      const state = loadState();
-      const target = state.accounts.find(a => a.id === accountId);
-      if (!target) throw new Error('账号不存在');
-      const cap = vaultCapability();
-      const deferredRestore = restoresAfterExit(cap);
-      if (${restoreCond || ''}target.id === state.activeId && !state.pendingSwitch && !forceOverridePending) {`],
-    ['acct-switch-pending-override', `      const current = state.accounts.find(a => a.id === state.activeId);
-      const hasLivePendingSwitch = deferredRestore ? hasLiveDeferredSwitch(state, ts)
+    ['acct-switch-sig-override', /    switchAccount\(accountId, \{ auto = false, triggerRelaunch = true(?:, restorePrevious = false)?/, hit => hit + ', forceOverridePending = false'],
+    ['acct-switch-same-target', 'target.id === state.activeId && !state.pendingSwitch) {',
+      'target.id === state.activeId && !state.pendingSwitch && !forceOverridePending) {'],
+    ['acct-switch-pending-override', `      const hasLivePendingSwitch = deferredRestore ? hasLiveDeferredSwitch(state, ts)
         : Boolean(state.pendingSwitch && ts - state.pendingSwitch.atMs < PENDING_SWITCH_TTL_MS);`,
-      `      const current = state.accounts.find(a => a.id === state.activeId);
-      const hadPendingSwitch = Boolean(state.pendingSwitch);
+      `      const hadPendingSwitch = Boolean(state.pendingSwitch);
       const canOverridePending = Boolean(forceOverridePending === true || isPendingSwitchLaunched(state.pendingSwitch));
       let hasLivePendingSwitch = deferredRestore ? hasLiveDeferredSwitch(state, ts)
         : Boolean(state.pendingSwitch && ts - state.pendingSwitch.atMs < PENDING_SWITCH_TTL_MS);
@@ -491,13 +455,13 @@ function sanitizePendingSwitch(value) {`],
       if (auto && !isAutoFailover && state.lastAutoSwitchAtMs && ts - state.lastAutoSwitchAtMs < AUTO_SWITCH_COOLDOWN_MS) {
         throw new Error('自动切换冷却中');
       }`],
-    ['acct-switch-skip-backup', /      if \((!restorePrevious && )?current && current\.id !== target\.id && !hasLivePendingSwitch\) \{/,
-      (_m, restoreCond) => `      const skipRecoveryBackup = Boolean(
+    ['acct-switch-skip-backup', /(?:      if \(!restorePrevious && current\?\.unverified && !hasLivePendingSwitch\) \{\n        saveImportRecovery\(state, current, readActiveInfo\(\)\);\n      \} else |      )if \((?:!restorePrevious && )?current && current\.id !== target\.id && !hasLivePendingSwitch\) \{/,
+      hit => `      const skipRecoveryBackup = Boolean(
         hadPendingSwitch ||
         forceOverridePending ||
         (state.lastSwitch && state.lastSwitch.outcome !== 'confirmed')
       );
-      if (${restoreCond || ''}current && current.id !== target.id && !hasLivePendingSwitch && !skipRecoveryBackup) {`],
+${hit.replace('current.id !== target.id && !hasLivePendingSwitch', 'current.id !== target.id && !hasLivePendingSwitch && !skipRecoveryBackup')}`],
     ['acct-switch-last-switch', `      target.lastUsedAtMs = ts;
       // Keep state.activeId on the current account until the relaunched session confirms.
       if (!deferredRestore) state.activeId = target.id;
@@ -560,18 +524,8 @@ function nativeUi(text) {
     return superseded('Native UI already mounts AuthScreenAccountBar, preserves activeCredentialEmail/lastSwitch, and forwards auto/forceOverridePending');
   }
   return edited(text, [
-    ['ui-snapshot-auth-fields', `      accountsState = {
-        activeId: res.activeId,
-        accounts: res.accounts,
-        vaultSupported: res.vaultSupported,
-        ...(res.vaultReason ? { vaultReason: res.vaultReason } : {}),
-        lastAutoSwitchAtMs: res.lastAutoSwitchAtMs,`,
-      `      accountsState = {
-        activeId: res.activeId,
-        accounts: res.accounts,
-        vaultSupported: res.vaultSupported,
-        ...(res.vaultReason ? { vaultReason: res.vaultReason } : {}),
-        ...(typeof res.activeCredentialEmail === 'string' ? { activeCredentialEmail: res.activeCredentialEmail } : {}),
+    ['ui-snapshot-auth-fields', '        lastAutoSwitchAtMs: res.lastAutoSwitchAtMs,',
+      `        ...(typeof res.activeCredentialEmail === 'string' ? { activeCredentialEmail: res.activeCredentialEmail } : {}),
         ...(res.lastSwitch && typeof res.lastSwitch === 'object' ? { lastSwitch: res.lastSwitch } : {}),
         lastAutoSwitchAtMs: res.lastAutoSwitchAtMs,`],
     ['ui-switch-override', /    async function switchAccount\(accountId(?:, \{ restorePrevious = false \} = \{\})?\)\{\r?\n      hideProxyBanner\(\);\r?\n      cancelAutoSwitch\(\);\r?\n      if \(switchingInProgress \|\| checkingSwitch\) throw new Error\(uiText\('正在切换账号，请稍候', 'An account switch is in progress'\)\);\r?\n      savePendingComposerDrafts\((\{ flushDisk: true \})?\);\r?\n      setSwitching\(true, \{ awaitingReply: true \}\);\r?\n      try \{\r?\n        const res=await request\((?:restorePrevious \? 'accounts\.restorePrevious' : 'accounts\.switch'|'accounts\.switch'),\{accountId,relaunch:true\}\);/,

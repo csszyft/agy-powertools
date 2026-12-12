@@ -5,6 +5,46 @@ import{formatRelativeTime,formatResetCountdown}from'../lib/account-helpers.mjs';
 import{createSettingsStore}from'../lib/settings.mjs';
 import{loadCustomI18n}from'../lib/native-host.mjs';
 
+test('draft recovery and provider search settings are localized in all 13 languages', () => {
+  const labels = [
+    ['草稿超过 65536 个字符，后续更改未保存。', '草稿超過 65536 個字元，後續變更未儲存。', 'Draft exceeds 65536 characters. Further changes are not saved.'],
+    ['无法确认是否已发送。请先检查会话记录。', '無法確認是否已傳送。請先查看對話紀錄。', 'Send status unknown. Check the conversation first.'],
+    ['恢复草稿', '還原草稿', 'Restore draft'],
+    ['启用供应商内置联网搜索', '啟用供應商內建網路搜尋', 'Enable built-in provider web search'],
+    ['允许外部子智能体使用此供应商的内置联网搜索。', '允許外部子代理使用此供應商的內建網路搜尋。', 'Allow external subagents to use this provider’s built-in web search.']
+  ];
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw, MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, tw, en] of labels) {
+      const expected = ({ 'zh-CN': zh, 'zh-TW': tw, en })[language] ?? pack?.uiEntries[en];
+      assert.ok(expected?.trim(), language);
+      if (pack) assert.notEqual(expected, en, language);
+      assert.doesNotMatch(expected, /[\u00b7\u2022\u2027\u30fb]/u, language);
+      assert.equal(context.__agyI18n.uiText(zh, en, language), expected, language);
+    }
+  }
+});
+
+test('the remote statistics hint is translated in every supported language', () => {
+  const zh = '部分统计无法显示。请在远端服务器上安装 Node.js 22.13 或更高版本。';
+  const tw = '部分統計資料無法顯示。請在遠端伺服器上安裝 Node.js 22.13 或更新版本。';
+  const en = 'Some statistics are unavailable. Install Node.js 22.13 or later on the remote server.';
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw, MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    const expected = ({ 'zh-CN': zh, 'zh-TW': tw, en })[language] ?? pack?.uiEntries[en];
+    assert.ok(expected, language);
+    assert.equal(context.__agyI18n.uiText(zh, en, language), expected, language);
+    assert.doesNotMatch(expected, /[\u00b7\u2022\u2027\u30fb]/u, language);
+  }
+});
+
 test('all 38 Prompt Library labels render across the 13 supported languages', () => {
   const labels = [
     ['提示词库', '提示詞庫', 'Prompt Library'],
@@ -3475,7 +3515,7 @@ test('project and link menus localize across all packs without changing response
 });
 
 
-test('Issue #326 edit feedback resolves in all 13 languages', () => {
+test('Issues #326 and #579 edit feedback resolves in all 13 languages', () => {
   const context = vm.createContext({
     document: { querySelectorAll: () => [] },
     MutationObserver: class { observe() {} disconnect() {} },
@@ -3488,7 +3528,10 @@ test('Issue #326 edit feedback resolves in all 13 languages', () => {
     ['请等待当前轮次结束后再编辑消息。', '請等待目前輪次結束後再編輯訊息。', 'Wait for the current turn to finish before editing this message.'],
     ['暂时无法编辑此消息。', '暫時無法編輯此訊息。', 'This message cannot be edited right now.'],
     ['无法回退到此消息。你的修改已保留。', '無法回退到此訊息。你的修改已保留。', 'Could not revert to this message. Your edit was kept.'],
-    ['无法发送编辑后的消息。你的修改已保留。', '無法傳送編輯後的訊息。你的修改已保留。', 'Could not send the edited message. Your edit was kept.']
+    ['无法发送编辑后的消息。你的修改已保留。', '無法傳送編輯後的訊息。你的修改已保留。', 'Could not send the edited message. Your edit was kept.'],
+    ['无法完整读取编辑内容。已保留修改，未回退对话。', '無法完整讀取編輯內容。已保留修改，未回退對話。', 'Could not read the full edit. Your changes were kept and the conversation was not reverted.'],
+    ['恢复未发送的修改', '恢復未傳送的修改', 'Restore unsent edit'],
+    ['请先保存并清空输入框和附件，再恢复修改。', '請先儲存並清空輸入框和附件，再恢復修改。', 'Save and clear the current message and attachments before restoring the edit.']
   ];
   assert.equal(SUPPORTED_LANGUAGES.length, 13);
   for (const [zh, tw, en] of messages) {
@@ -3501,6 +3544,7 @@ test('Issue #326 edit feedback resolves in all 13 languages', () => {
       context.__agyLocalePack = pack;
       assert.ok(pack.uiEntries[en], `${lang}: ${en}`);
       assert.notEqual(pack.uiEntries[en], en);
+      assert.doesNotMatch(pack.uiEntries[en], /[\u00b7\u2022\u2027\u30fb]/u, lang);
       assert.equal(uiText(zh, en, lang), pack.uiEntries[en]);
     }
   }
@@ -4525,4 +4569,93 @@ test('fileRevealClickModifier UI labels and descriptions cover all 13 languages 
     }
   }
   ctx.__agyLocalization.dispose();
+});
+test('live mid-flight steering strings localize cleanly across all 13 languages and all 10 wave4 packs', async () => {
+  const { wave4UiEntries } = await import('../lib/locales/wave4.mjs');
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+  const panels = readFileSync('lib/native-panels.js', 'utf8');
+
+  const pairs = [
+    ['插话', 'Steer'],
+    ['运行中插话纠偏或回复子智能体…', 'Steer or reply while running...'],
+    ['已排入下一步执行', 'Queued for next step'],
+    ['等待回复', 'Waiting for reply'],
+    ['发送中…', 'Sending…'],
+    ['回复已发送', 'Reply sent'],
+    ['发送失败', 'Failed to send message']
+  ];
+
+  // Each string must exist as a genuine text() pair in the panels source.
+  for (const [zh, en] of pairs) {
+    assert.ok(
+      panels.includes(`text('${zh}','${en}')`),
+      `native-panels.js must contain a text() pair for ${en}`
+    );
+    assert.doesNotMatch(zh, forbiddenDot);
+    assert.doesNotMatch(en, forbiddenDot);
+    assert.doesNotMatch(toZhTw(zh), forbiddenDot);
+  }
+
+  // zh-CN / zh-TW / en behaviour, including clean conversion of every new glyph.
+  const context = vm.createContext({
+    document: { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] },
+    NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const { uiText } = context.__agyI18n;
+
+  assert.equal(toZhTw('运行中插话纠偏或回复子智能体…'), '執行中插話糾偏或回覆子智能體…');
+  assert.equal(toZhTw('插话'), '插話');
+  assert.equal(toZhTw('已排入下一步执行'), '已排入下一步執行');
+  assert.equal(toZhTw('等待回复'), '等待回覆');
+
+  const packs = ['fr', 'ja', 'ko', 'de', 'es', 'ru', 'vi', 'pt-BR', 'tr', 'th'];
+  assert.equal(packs.length, 10);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = getLocalePack(language);
+    context.__agyLocalePack = pack;
+    for (const [zh, en] of pairs) {
+      const translated = uiText(zh, en, language);
+      assert.ok(translated && translated.trim(), `${language}: missing translation for ${en}`);
+      assert.doesNotMatch(translated, forbiddenDot, `${language}: forbidden dot in ${en}`);
+      if (language === 'zh-CN') assert.equal(translated, zh);
+      else if (language === 'zh-TW') assert.equal(translated, toZhTw(zh), `zh-TW mismatch for ${en}`);
+      else if (language === 'en') assert.equal(translated, en);
+      else {
+        assert.ok(Object.hasOwn(pack.uiEntries, en), `${language}: missing uiEntries[${en}]`);
+        assert.equal(translated, pack.uiEntries[en], `${language}: uiText mismatch for ${en}`);
+        assert.notEqual(translated, en, `${language}: untranslated ${en}`);
+        if (language !== 'ja') {
+          assert.doesNotMatch(translated, /[\u4e00-\u9fff]/u, `${language}: CJK leak in ${en}`);
+        }
+      }
+    }
+  }
+
+  // wave4 pack parity for the new keys
+  for (const language of packs) {
+    const entries = wave4UiEntries(language);
+    assert.ok(Object.keys(entries).length > 0, `${language}: empty wave4 payload`);
+    for (const [, en] of pairs) {
+      const value = entries[en];
+      assert.ok(typeof value === 'string' && value.trim(), `${language}: missing wave4 key ${en}`);
+      assert.notEqual(value, en, `${language}: untranslated wave4 key ${en}`);
+      assert.doesNotMatch(value, forbiddenDot, `${language}: forbidden dot in ${en}`);
+      if (language !== 'ja') {
+        assert.doesNotMatch(value, /[\u4e00-\u9fff]/u, `${language}: CJK leak in ${en}`);
+      }
+    }
+  }
+
+  // The new testids must exist and carry no forbidden glyphs in copy
+  for (const testId of [
+    'agy-ext-subagent-steer',
+    'agy-ext-subagent-steer-notice',
+    'agy-subws-pending-question',
+    'agy-subws-question-option-',
+    'agy-external-worker-waiting-pill'
+  ]) {
+    assert.ok(panels.includes(testId), `native-panels.js must render ${testId}`);
+  }
 });

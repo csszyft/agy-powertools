@@ -1,6 +1,6 @@
 import { PLUGIN_VERSION, sanitizeRtState } from './config.mjs';
 
-function ptmodRtLoginRunner(expectedOrigin, initialState, revision, pluginVersion = '1.3.2') {
+function ptmodRtLoginRunner(expectedOrigin, initialState, revision, pluginVersion = '1.3.3') {
   if (typeof window !== 'object' || window !== window.top) return;
   if (expectedOrigin && location.origin !== expectedOrigin) return;
 

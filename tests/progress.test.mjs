@@ -423,6 +423,17 @@ test('parseUpdateFocus and readProgress handle update_focus, parallel running to
     assert.equal(older.phaseDetail,'Run unit tests');
     assert.equal(older.phaseStartedAtMs,2500);
 
+    const wideTurn = { ...turn, toolCalls: [...turn.toolCalls, ...Array.from({ length: 4 }, (_, i) => ({
+      id: 'done-' + i, itemLabel: 'quick-' + i, completedAtIso: new Date(4000).toISOString()
+    }))] };
+    const wide = id => readProgress(dir, 'c-focus', [wideTurn], steps, 6000, null,
+      { ...exec, live: { ...exec.live, activeToolCallId: id } });
+    assert.equal(wide('command-a').phaseStartedAtMs, 2500);
+    assert.equal(wide('command-a').recentActivity[0].label, 'Run unit tests');
+    assert.equal(wide('command-b').phaseStartedAtMs, 3000);
+    assert.equal(wide('command-c').phaseStartedAtMs, null);
+    assert.equal(wide('').phaseStartedAtMs, null);
+
     const unseen=readProgress(dir,'c-focus',[turn],steps,6000,null,{...exec,live:{...exec.live,activeToolCallId:'command-c'}});
     assert.equal(unseen.phaseDetail,'run_command');
     assert.equal(unseen.phaseStartedAtMs,null);

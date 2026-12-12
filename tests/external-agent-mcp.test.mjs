@@ -1,15 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { createExternalAgentService } from '../lib/external-agent.mjs';
-import { createOrUpdateBatch, evaluateBatchWakeup, readBatch, recordOwnerClaim } from '../lib/external-wakeup.mjs';
-import { createExternalAgentMcpServer } from '../scripts/external-agent-mcp.mjs';
+import { createOrUpdateBatch, evaluateBatchWakeup, readBatch, reconcileDeadWorkerBatches, recordOwnerClaim } from '../lib/external-wakeup.mjs';
+import { appendMcpErrorLog, createExternalAgentMcpServer, MCP_ERROR_LOG_MAX_BYTES } from '../scripts/external-agent-mcp.mjs';
 
 test('MCP stdio shutdown cancels an in-flight call and its worker without clobbering another process', { timeout: 10_000 }, async t => {
   const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-shutdown-'));
@@ -866,6 +867,131 @@ test('Issue #496: MCP external_worker_run waitOnly and external_list_workers rep
   assert.equal(listPayload.ok, true);
   assert.deepEqual(listPayload.activeWorkers, []);
   assert.equal(listPayload.recentWorkers.some(w => w.sessionId === deadSid && w.status === 'stale'), true);
+});
+
+test('appendMcpErrorLog keeps a bounded journal containing only known fault metadata', t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-error-log-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const logPath = join(dataDir, 'external-workers', 'mcp-error.log');
+  mkdirSync(join(dataDir, 'external-workers'));
+  const old = '2000-01-01T00:00:00.000Z stdout [EPIPE]\n';
+  writeFileSync(logPath, '界'.repeat(200_000) + '\n' + old.repeat(5_000) + 'private legacy detail\n');
+  const credential = 'fixture-opaque-credential';
+  const error = Object.assign(new Error(credential), { code: credential });
+  const timestamp = Date.UTC(2030, 0, 1);
+  assert.equal(appendMcpErrorLog(dataDir, credential, error, { now: timestamp }), true);
+  assert.ok(statSync(logPath).size <= MCP_ERROR_LOG_MAX_BYTES);
+  const log = readFileSync(logPath, 'utf8');
+  assert.ok(log.startsWith(old));
+  assert.ok(log.endsWith('2030-01-01T00:00:00.000Z error\n'));
+  assert.doesNotMatch(log, /fixture-opaque-credential|private legacy detail|\uFFFD/);
+});
+
+test('MCP stdio host survives transport faults and keeps armed batches recoverable after a fatal fault', { timeout: 20_000 }, async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-crash-hardening-'));
+  const cwd = join(dataDir, 'workspace');
+  mkdirSync(cwd);
+  const upstream = createServer(req => { req.resume(); });
+  let child;
+  let closed;
+  t.after(async () => {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'close');
+      child.kill('SIGKILL');
+      await exited;
+    }
+    await closed;
+    upstream.closeAllConnections();
+    await new Promise(resolvePromise => upstream.close(resolvePromise));
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+
+  writeFileSync(join(dataDir, 'ai-providers.json'), JSON.stringify({
+    providers: [{
+      id: 'prov_crash',
+      name: 'Crash fixture',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:' + upstream.address().port + '/v1',
+      apiKey: 'fixture',
+      models: ['gpt-test']
+    }]
+  }));
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    enabled: true,
+    externalSubagents: true,
+    externalWorkerTarget: 'prov_crash::gpt-test'
+  }));
+
+  const entry = fileURLToPath(new URL('../scripts/external-agent-mcp.mjs', import.meta.url));
+  // Inject a broken output stream and an unhandled application fault.
+  const preload = 'data:text/javascript,' + encodeURIComponent(`
+    process.on('message', kind => {
+      if (kind === 'fatal') {
+        Promise.reject(new Error('fatal host fault'));
+        return;
+      }
+      process.stdout.emit('error', Object.assign(new Error('closed stdout'), { code: 'EPIPE' }));
+      setImmediate(() => process.send('faults delivered'));
+    });
+  `);
+  child = fork(entry, {
+    execArgv: ['--import', preload],
+    env: { ...process.env, PLUGIN_DATA: dataDir },
+    silent: true
+  });
+  closed = once(child, 'close');
+  child.stderr.resume();
+  const stdout = createInterface({ input: child.stdout });
+  const ping = async id => {
+    const output = once(stdout, 'line');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' }) + '\n');
+    assert.deepEqual(JSON.parse((await output)[0]), { jsonrpc: '2.0', id, result: {} });
+  };
+
+  await ping(1);
+
+  // Recoverable faults must not kill the host: it keeps answering JSON-RPC.
+  const faultsDelivered = once(child, 'message');
+  child.send('recoverable');
+  assert.equal((await faultsDelivered)[0], 'faults delivered');
+  await ping(2);
+
+  // Start a background worker so a completion batch is genuinely pending.
+  const upstreamRequest = once(upstream, 'request');
+  child.stdin.write(JSON.stringify({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'external_worker_run', arguments: { prompt: 'Wait for provider', cwd, waitMs: 0 } }
+  }) + '\n');
+  await upstreamRequest;
+  const [worker] = createExternalAgentService({ dataDir }).getWorkerStatus().active;
+  assert.equal(worker.pid, child.pid);
+  const batchId = 'batch_mcp_crash_hardening';
+  const batch = createOrUpdateBatch({
+    dataDir,
+    batchId,
+    members: [{ sessionId: worker.sessionId, runId: worker.runId }],
+    ownerConversationId: 'conv-crash-hardening',
+    ownerVerified: true,
+    notifyOnComplete: true
+  });
+  assert.equal(batch.state, 'armed');
+
+  // A fatal fault exits non-zero without running the graceful shutdown, so the Sidecar
+  // still owns an armed batch it can recover and deliver.
+  child.send('fatal');
+  assert.deepEqual(await closed, [1, null]);
+  assert.equal(readBatch({ dataDir, batchId }).state, 'armed', 'the pending recovery batch must survive the crash');
+
+  const log = readFileSync(join(dataDir, 'external-workers', 'mcp-error.log'), 'utf8');
+  assert.match(log, /stdout \[EPIPE\]/);
+  assert.match(log, /unhandledRejection/);
+  assert.doesNotMatch(log, /fatal host fault|closed stdout/);
+  const recovered = await reconcileDeadWorkerBatches({ dataDir, env: {} });
+  assert.deepEqual(recovered.recorded, [{ batchId, sessionId: worker.sessionId, status: 'stale' }]);
 });
 
 test('MCP waitOnly reports the dead second run without using the first run result', async t => {

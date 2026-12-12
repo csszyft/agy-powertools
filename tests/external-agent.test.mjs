@@ -20,6 +20,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import { buildAgentTurnRequest, completeText } from '../lib/ai-provider.mjs';
+import { createAiProvidersStore } from '../lib/ai-providers-store.mjs';
 import {
   computeLineDiffStats,
   computeTelemetrySnapshot,
@@ -1052,7 +1053,7 @@ test('ask supports ignoreDisabled for tests, rejects CLI targets, and enforces 6
   }
 });
 
-test('scripts/external-agent-mcp.mjs exposes six tools and enforces disabled state over stdio JSON-RPC', async () => {
+test('scripts/external-agent-mcp.mjs exposes seven tools and enforces disabled state over stdio JSON-RPC', async () => {
   const tmp = makeTempDir('agy-mcp-');
   try {
     writeFileSync(join(tmp.dir, 'settings.json'), JSON.stringify({
@@ -1120,7 +1121,8 @@ test('scripts/external-agent-mcp.mjs exposes six tools and enforces disabled sta
         'external_worker_run',
         'external_wait_workers',
         'external_stop_worker',
-        'external_worktree_action'
+        'external_worktree_action',
+        'external_steer_worker'
       ]);
       const listTool = listToolsRes.result.tools.find(t => t.name === 'external_list_workers');
       const askTool = listToolsRes.result.tools.find(t => t.name === 'external_ask');
@@ -1716,6 +1718,82 @@ test('Direct-API ask, runWorker, and continueWorker enable provider web search b
   }
 });
 
+test('MCP ask and worker honor each provider’s search setting across all Direct API protocols', async t => {
+  const cases = [
+    {
+      protocol: 'openai', model: 'gpt-4o-search-preview',
+      searched: body => Object.hasOwn(body, 'web_search_options'), local: tool => tool.function?.name === 'read_file',
+      reply: { choices: [{ message: { content: 'Done' }, finish_reason: 'stop' }] }
+    },
+    {
+      protocol: 'openai-responses', model: 'gpt-4.1',
+      builtIn: tool => tool.type === 'web_search_preview', local: tool => tool.type === 'function' && tool.name === 'read_file',
+      reply: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Done' }] }] }
+    },
+    {
+      protocol: 'anthropic', model: 'claude-sonnet-4',
+      builtIn: tool => tool.type === 'web_search_20250305', local: tool => tool.name === 'read_file',
+      reply: { content: [{ type: 'text', text: 'Done' }], stop_reason: 'end_turn' }
+    },
+    {
+      protocol: 'gemini', model: 'gemini-2.5-flash',
+      builtIn: tool => Object.hasOwn(tool, 'google_search'), local: tool => tool.functionDeclarations?.some(fn => fn.name === 'read_file'),
+      reply: { candidates: [{ content: { parts: [{ text: 'Done' }] }, finishReason: 'STOP' }] }
+    }
+  ];
+  for (const { protocol, model, reply, builtIn = () => false, searched = body => Boolean(body.tools?.some(builtIn)), local } of cases) {
+    await t.test(protocol, async t => {
+      const tmp = makeTempDir('agy-provider-search-');
+      t.after(tmp.clean);
+      const dataDir = join(tmp.dir, 'data');
+      const cwd = join(tmp.dir, 'workspace');
+      mkdirSync(cwd);
+      const provider = { id: 'relay', name: 'Relay', protocol, baseUrl: 'https://relay.example/v1', apiKey: 'test-key', models: [model] };
+      const store = createAiProvidersStore(dataDir);
+      assert.equal(store.upsert(provider).provider.enableProviderWebSearch, true);
+      writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+        externalSubagents: true, externalWorkerTarget: `relay::${model}`, externalPermission: 'read-only'
+      }));
+      const requests = [];
+      const service = createExternalAgentService({
+        dataDir, appDataDir: tmp.dir, home: tmp.dir, env: {},
+        fetcher: async (_url, init) => {
+          requests.push(JSON.parse(init.body));
+          return Response.json(reply);
+        }
+      });
+      const mcp = createExternalAgentMcpServer({ service, dataDir, env: {} });
+      async function call(name, args = {}) {
+        const before = requests.length;
+        const res = await mcp.handleToolCall({ name, arguments: { prompt: 'Return Done', ...args } });
+        const result = JSON.parse(res.content[0].text);
+        assert.equal(result.ok, true, result.error);
+        assert.equal(result.text, 'Done');
+        assert.equal(requests.length, before + 1);
+        return result;
+      }
+      await call('external_ask');
+      const worker = await call('external_worker_run', { cwd });
+      assert.ok(requests.every(searched));
+
+      assert.equal(store.upsert({ ...provider, enableProviderWebSearch: false }).ok, true);
+      await call('external_ask');
+      await call('external_worker_run', { cwd });
+      await call('external_worker_run', { cwd, sessionId: worker.sessionId });
+      assert.ok(requests.slice(2).every(body => !searched(body)));
+      assert.equal(Object.hasOwn(requests[2], 'tools'), false);
+      const localTools = requests[1].tools.filter(tool => !builtIn(tool));
+      assert.ok(localTools.some(local));
+      assert.deepEqual(requests[3].tools, localTools);
+      assert.deepEqual(requests[4].tools, localTools);
+
+      assert.equal(store.upsert({ ...provider, enableProviderWebSearch: true }).ok, true);
+      await call('external_ask');
+      assert.ok(searched(requests.at(-1)));
+    });
+  }
+});
+
 test('Codex worker and ask use live rollout contextWindow (overriding 500k defaultContextWindow) while preserving cumulative usage', async () => {
   const tmp = makeTempDir('agy-codex-rollout-worker-');
   try {
@@ -2193,7 +2271,8 @@ test('scripts/external-agent-mcp.mjs real stdio JSON-RPC supports fast 1-call co
         'external_worker_run',
         'external_wait_workers',
         'external_stop_worker',
-        'external_worktree_action'
+        'external_worktree_action',
+        'external_steer_worker'
       ]);
 
       // 2. Fast worker completes in 1 call before waitMs
@@ -2458,7 +2537,8 @@ test('createExternalAgentMcpServer handles timeout decoupling, request cancellat
       'external_worker_run',
       'external_wait_workers',
       'external_stop_worker',
-      'external_worktree_action'
+      'external_worktree_action',
+      'external_steer_worker'
     ]);
 
     // 1. Mock service tests: timeout defaults/clamping, detached signal, duplicate call coalescing, progress scoping, pruning
@@ -4076,6 +4156,117 @@ test('a cold continuation matches repeated tool call IDs one result at a time', 
   assert.deepEqual(JSON.parse(results[1].content), { ok: false, error: 'Tool execution interrupted before completion' });
   assert.equal(history[at + 3].role, 'user');
   assert.deepEqual(readSession(initial.sessionId).messages.slice(0, crashed.messages.length), crashed.messages);
+});
+
+test('malformed tool-call parse errors retry at most twice, then succeed or fail without unbounded retries', async t => {
+  const malformed = 'the model returned a tool call that could not be parsed; retry the request or try a different model';
+  const failure = { ok: false, code: 'provider-error', status: 400, error: malformed, retryAfterMs: 0 };
+
+  let recoverCalls = 0;
+  const recovered = makeDirectWorkerFixture(t, {
+    completeAgentTurnFn: async () => {
+      recoverCalls += 1;
+      if (recoverCalls < 3) return failure;
+      return { ok: true, text: 'Recovered after a malformed tool call', thinking: '', toolCalls: [], usage: { inputTokens: 10, outputTokens: 4 } };
+    }
+  });
+  const recoveredResult = await recovered.service.runWorker({ prompt: 'Retry a malformed tool call', cwd: recovered.cwd });
+  assert.equal(recoverCalls, 3);
+  assert.equal(recoveredResult.ok, true, recoveredResult.error);
+
+  let failCalls = 0;
+  const failed = makeDirectWorkerFixture(t, {
+    completeAgentTurnFn: async () => {
+      failCalls += 1;
+      return { ...failure, error: 'HTTP 400: Failed to call a function.' };
+    }
+  });
+  const failedResult = await failed.service.runWorker({ prompt: 'Break on a malformed tool call', cwd: failed.cwd });
+  assert.equal(failCalls, 3, 'Two retries plus the initial attempt, then a clean failure');
+  assert.equal(failedResult.ok, false);
+  assert.equal(failedResult.code, 'provider-error');
+  assert.match(failedResult.error, /Failed to call a function/);
+
+  // A request schema error is not a malformed model-generated call.
+  let plainCalls = 0;
+  const plain = makeDirectWorkerFixture(t, {
+    completeAgentTurnFn: async () => {
+      plainCalls += 1;
+      return { ok: false, code: 'http-error', status: 400, error: 'HTTP 400: Failed to parse tool definitions: invalid request schema', retryAfterMs: 0 };
+    }
+  });
+  const plainResult = await plain.service.runWorker({ prompt: 'Fail fast on a schema 400', cwd: plain.cwd });
+  assert.equal(plainCalls, 1);
+  assert.equal(plainResult.ok, false);
+});
+
+test('worker uses at most three provider requests for malformed tool calls with web search enabled', async t => {
+  const requests = [];
+  const { cwd, service } = makeDirectWorkerFixture(t, {
+    protocol: 'openai-responses',
+    fetcher: async (_url, init) => {
+      requests.push(JSON.parse(init.body));
+      return Response.json({ error: { code: 'tool_use_failed', message: 'Failed to call a function' } }, {
+        status: 400, headers: { 'retry-after': '0' }
+      });
+    }
+  });
+  const result = await service.runWorker({ prompt: 'Inspect the workspace', cwd, enableProviderWebSearch: true });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Failed to call a function/);
+  assert.equal(requests.length, 3);
+  assert.ok(requests[0].tools.some(tool => tool.type === 'web_search_preview'));
+  assert.deepEqual(requests, Array(3).fill(requests[0]), 'A tool-call decode failure does not trigger the web search fallback');
+});
+
+test('a stream compatibility fallback is reused across malformed tool-call retries', async t => {
+  const bodies = [];
+  const { cwd, service } = makeDirectWorkerFixture(t, {
+    model: 'provider-model',
+    fetcher: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      return Response.json(body.stream
+        ? { error: { message: 'streaming is unsupported' } }
+        : { error: { code: 'tool_use_failed', message: 'Malformed tool call' } },
+      { status: 400, headers: { 'retry-after': '0' } });
+    }
+  });
+  const result = await service.runWorker({ prompt: 'Inspect the workspace', cwd, enableProviderWebSearch: false });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /Malformed tool call/);
+  assert.deepEqual(bodies.map(body => body.stream === true), [true, false, false, false]);
+});
+
+test('a native Gemini malformed-call finish is retried before any tools run', async t => {
+  let requests = 0;
+  const { cwd, service } = makeDirectWorkerFixture(t, {
+    protocol: 'gemini', model: 'gemini-2.5-flash',
+    fetcher: async () => {
+      requests++;
+      const finishReason = requests === 1 ? 'MALFORMED_FUNCTION_CALL' : 'STOP';
+      const payload = { candidates: [{ finishReason, content: { parts: requests === 1 ? [] : [{ text: 'Recovered' }] } }] };
+      return requests === 1
+        ? new Response(`data: ${JSON.stringify(payload)}\n\n`, { headers: { 'content-type': 'text/event-stream', 'retry-after': '0' } })
+        : Response.json(payload);
+    }
+  });
+  const result = await service.runWorker({ prompt: 'Inspect the workspace', cwd, enableProviderWebSearch: false });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(requests, 2);
+});
+
+test('one-off text asks do not opt into malformed worker tool-call retries', async t => {
+  let requests = 0;
+  const { service } = makeDirectWorkerFixture(t, {
+    completeAgentTurnFn: async () => {
+      requests++;
+      return { ok: false, code: 'http-error', status: 400, providerCode: 'tool_use_failed', error: 'Failed to call a function', retryAfterMs: 0 };
+    }
+  });
+  const result = await service.ask({ prompt: 'Answer directly', enableProviderWebSearch: false });
+  assert.equal(result.ok, false);
+  assert.equal(requests, 1);
 });
 
 test('HTTP 529 retries and clears stale partial draft while HTTP 400 fails immediately without retry', async t => {

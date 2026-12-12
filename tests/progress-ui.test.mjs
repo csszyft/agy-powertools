@@ -701,6 +701,14 @@ test('Progress omits duplicate toolCount badge when expanded without checklist a
   assert.ok(sub);
   assert.equal(collectText(sub), 'Inspecting powertools progress pipeline');
 
+  // A finished checklist from the previous turn must not suppress this turn's focus.
+  const staleTree = renderProgress({
+    status: 'running', phase: 'thinking', focus: 'Reviewing the new change',
+    stale: true, tasks: [{ title: 'Previous plan', status: 'complete' }]
+  });
+  assert.equal(collectText(findNode(staleTree, n => n.props?.className === 'pt-progress-sub')), 'Reviewing the new change');
+  assert.ok(!collectText(staleTree).includes('Previous plan'));
+
   // Completed turn hides focus subtitle and keeps "已完成" headline
   const doneTree = renderProgress({
     status: 'complete',

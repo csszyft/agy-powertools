@@ -744,6 +744,318 @@ test('estimate-only window falls back cleanly on non-cancellation proactive comp
   await assert.rejects(() => abortProj.prepare(1, false), { code: 'ABORT_ERR' });
 });
 
+test('compaction chunk retries transient HTTP 503 and socket hang up, then keeps every chunk', async t => {
+  const messages = [user('First task'), ...group([call('old-a', 'a')], 'A'.repeat(9000)),
+    ...group([call('old-b', 'b')], 'B'.repeat(9000)),
+    ...group([call('recent-1', 'r1')], 'recent'), ...group([call('recent-2', 'r2')], 'recent2'),
+    { role: 'assistant', content: 'Wrap up' }];
+  const progress = [];
+  let summaryRequests = 0;
+  let transientResponses = 0;
+  const f = fixture(t, { messages, fetcher: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.stream) return Response.json(answer('openai'));
+    summaryRequests++;
+    const prompt = body.messages.at(-1).content;
+    if (summaryRequests === 1) {
+      transientResponses++;
+      return Response.json({ error: { message: 'overloaded' } }, { status: 503, headers: { 'Retry-After': '0' } });
+    }
+    if (summaryRequests === 2) {
+      transientResponses++;
+      // Keep the backoff at zero so the retry is deterministic instead of a real multi-second wait.
+      throw Object.assign(new Error('socket hang up'), { retryAfterMs: 0 });
+    }
+    if (prompt.includes('\n---\n')) return Response.json({ choices: [{ message: { content: prompt.trim() } }] });
+    const note = prompt.includes('A'.repeat(50)) ? 'note-alpha' : 'note-beta';
+    return Response.json({ choices: [{ message: { content: note } }] });
+  } });
+  const result = await f.run({ contextWindow: 4000, maxSteps: 1, onProgress: p => progress.push(p) });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(transientResponses, 2);
+  // Both chunks still reach the summary, so the retried request replaced no prior notes.
+  assert.match(f.read().workingContext.summary, /note-alpha/);
+  assert.match(f.read().workingContext.summary, /note-beta/);
+  assert.ok(progress.some(p => p.phase === 'compacting' && /transient error, retrying \(2\/3\)/.test(p.detail || '')));
+});
+
+test('compaction summarizes with a lighter reasoning effort while the main turn keeps the requested one', async t => {
+  const messages = [user('First task'), ...group([call('old-1', 'old')], 'x'.repeat(9000)),
+    ...group([call('recent-1', 'r1')], 'recent'), ...group([call('recent-2', 'r2')], 'recent2'),
+    { role: 'assistant', content: 'Wrap up' }];
+  const mainEfforts = [];
+  const summaryEfforts = [];
+  const f = fixture(t, { model: 'deepseek-v3', messages, fetcher: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.stream) {
+      mainEfforts.push(body.reasoning_effort ?? null);
+      return Response.json(answer('openai'));
+    }
+    summaryEfforts.push(body.reasoning_effort ?? null);
+    return Response.json({ choices: [{ message: { content: 'Concise handoff.' } }] });
+  } });
+  const result = await f.run({ contextWindow: 4000, maxSteps: 1, reasoningEffort: 'high' });
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual([...new Set(mainEfforts)], ['high']);
+  assert.ok(summaryEfforts.length > 0);
+  assert.deepEqual([...new Set(summaryEfforts)], [null], 'unknown models use the provider default');
+
+  // When no low effort is advertised, use the lightest one the provider does advertise.
+  const strictEfforts = [];
+  const strict = fixture(t, { model: 'deepseek-v3', modelMeta: { reasoningEfforts: ['medium', 'high'] }, messages,
+    fetcher: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (body.stream) {
+        assert.equal(body.reasoning_effort, 'high');
+        return Response.json(answer('openai'));
+      }
+      strictEfforts.push(body.reasoning_effort ?? null);
+      return Response.json({ choices: [{ message: { content: 'Concise handoff.' } }] });
+    } });
+  const strictResult = await strict.run({ contextWindow: 4000, maxSteps: 1, reasoningEffort: 'high' });
+  assert.equal(strictResult.ok, true, strictResult.error);
+  assert.ok(strictEfforts.length > 0);
+  assert.deepEqual([...new Set(strictEfforts)], ['medium']);
+});
+
+test('Anthropic compaction keeps its small output budget when the worker uses extended thinking', async t => {
+  const messages = [user('First task'), ...group([call('old-1', 'old')], 'x'.repeat(28000)),
+    ...group([call('recent-1', 'r1')], 'recent'), ...group([call('recent-2', 'r2')], 'recent2')];
+  const requests = [];
+  const f = fixture(t, { protocol: 'anthropic', model: 'claude-sonnet-4', messages, fetcher: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    return Response.json(answer('anthropic'));
+  } });
+  const result = await f.run({ contextWindow: 8000, maxSteps: 1, reasoningEffort: 'high' });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(requests.at(-1).thinking.type, 'enabled');
+  const summaries = requests.slice(0, -1);
+  assert.ok(summaries.length > 0);
+  for (const body of summaries) {
+    assert.equal(body.thinking.type, 'disabled');
+    assert.ok(body.max_tokens <= 1024);
+  }
+});
+
+test('compaction shares the transient retry budget across output field fallback', async t => {
+  const messages = [user('First task'), ...group([call('old-1', 'old')], 'x'.repeat(9000)),
+    ...group([call('recent-1', 'r1')], 'recent'), ...group([call('recent-2', 'r2')], 'recent2')];
+  const fields = [];
+  const f = fixture(t, { messages,
+    summarizeFn: async ({ chatOutputTokenField }) => {
+      fields.push(chatOutputTokenField);
+      if (fields.length === 3) {
+        return { ok: false, code: 'http-error', status: 400, providerParam: 'max_completion_tokens', error: 'Unsupported parameter' };
+      }
+      return { ok: false, code: 'http-error', status: 503, error: 'Summary unavailable', retryAfterMs: 0 };
+    },
+    fetcher: async () => Response.json(answer('openai'))
+  });
+  await f.run({ contextWindow: 4000, maxSteps: 1 });
+  assert.deepEqual(fields, ['max_completion_tokens', 'max_completion_tokens', 'max_completion_tokens', 'max_tokens']);
+  assert.equal(f.read().workingContext ?? null, null);
+});
+
+test('compaction does not repeat a failed uncapped request or retry authentication failure', async t => {
+  const messages = [user('First task'), ...group([call('old-1', 'old')], 'x'.repeat(9000)),
+    ...group([call('recent-1', 'r1')], 'recent'), ...group([call('recent-2', 'r2')], 'recent2')];
+  for (const authenticationFailure of [false, true]) {
+    const caps = [];
+    const f = fixture(t, { messages,
+      summarizeFn: async ({ maxTokens }) => {
+        caps.push(maxTokens);
+        if (authenticationFailure) return { ok: false, status: 401, error: 'Unauthorized' };
+        if (maxTokens !== undefined) return { text: '', finishReason: 'length' };
+        return { ok: false, code: 'stream-incomplete', incompleteReason: 'length', error: 'No text' };
+      },
+      fetcher: async () => Response.json(answer('openai'))
+    });
+    await f.run({ contextWindow: 4000, maxSteps: 1 });
+    if (authenticationFailure) assert.equal(caps.length, 1);
+    else {
+      assert.equal(caps.length, 3);
+      assert.deepEqual(caps.slice(1), [4096, undefined]);
+    }
+    assert.equal(f.read().workingContext ?? null, null);
+  }
+});
+
+test('compaction honors the remaining deadline when a summarizer never resolves', { timeout: 5000 }, async t => {
+  const messages = [user('First task'), ...group([call('old-1', 'old')], 'x'.repeat(9000)),
+    ...group([call('recent-1', 'r1')], 'recent'), ...group([call('recent-2', 'r2')], 'recent2')];
+  let signal;
+  const f = fixture(t, { messages,
+    summarizeFn: request => {
+      signal = request.signal;
+      return new Promise(() => {});
+    },
+    fetcher: () => assert.fail('The worker deadline should end compaction')
+  });
+  const keepAlive = setTimeout(() => {}, 4000);
+  t.after(() => clearTimeout(keepAlive));
+  const result = await f.run({ contextWindow: 4000, maxSteps: 1, timeoutMs: 750 });
+  assert.equal(signal?.aborted, true);
+  assert.equal(result.code, 'TIMEOUT');
+  assert.equal(f.read().workingContext ?? null, null);
+});
+
+test('compaction uses a separate first-byte and idle timeout so a stalled attempt can be retried', async t => {
+  const messages = [user('First task'), ...group([call('old-1', 'old')], 'x'.repeat(9000)),
+    ...group([call('recent-1', 'r1')], 'recent'), ...group([call('recent-2', 'r2')], 'recent2')];
+  const attempts = [];
+  const f = fixture(t, { messages,
+    summarizeFn: async ({ timeoutMs, firstByteTimeoutMs, idleTimeoutMs }) => {
+      attempts.push({ timeoutMs, firstByteTimeoutMs, idleTimeoutMs });
+      if (attempts.length === 1) return { ok: false, code: 'TIMEOUT', error: 'No response bytes', retryAfterMs: 0 };
+      return { text: 'Concise handoff.' };
+    },
+    fetcher: async () => Response.json(answer('openai'))
+  });
+  const result = await f.run({ contextWindow: 4000, maxSteps: 1, timeoutMs: 600000 });
+  assert.equal(result.ok, true, result.error);
+  assert.ok(attempts.length >= 2);
+  for (const { timeoutMs, firstByteTimeoutMs, idleTimeoutMs } of attempts) {
+    assert.ok(timeoutMs > 300000);
+    assert.equal(firstByteTimeoutMs, 300000);
+    assert.equal(idleTimeoutMs, 180000);
+  }
+});
+
+test('non-estimate window falls back on proactive compaction failure only until the input budget is reached', async () => {
+  const { createContextProjection } = await import('../lib/external-compaction.mjs');
+  const groupAt = (name, len) => group([call(`${name}-old`, 'old')], 'x'.repeat(len));
+  const messages = [user('First task'), ...groupAt('first', 78_000),
+    ...group([call('recent-1', 'r1')], 'recent'), ...group([call('recent-2', 'r2')], 'recent2'),
+    user('Follow up')];
+  const windowFor = maxSource => () => ({ maxTokens: 40_000, maxSource, limitKind: 'total', hardLimit: null, inputTokenLimit: null });
+  const window = windowFor('override');
+  const failedSummary = new Error('Summarizer endpoint unavailable');
+  // Used sits between the high-watermark and the input budget, so a proactive failure is survivable.
+  const baseRaw = estimateContextTokens(messages);
+
+  // Both non-estimate window sources fall back instead of failing the turn.
+  for (const maxSource of ['override', 'catalog']) {
+    // Every summarize() call is a chunk or merge request, so count compaction starts instead.
+    const live = [...messages];
+    const starts = [];
+    const fallbacks = [];
+    let commits = 0;
+    let failing = true;
+    const proj = createContextProjection({
+      messages: live,
+      resumeSession: null,
+      repair: () => {},
+      estimate: list => estimateContextTokens(list),
+      getWindow: windowFor(maxSource),
+      summarize: async () => {
+        if (failing) throw failedSummary;
+        return 'Fresh handoff.';
+      },
+      onStart: step => starts.push(step),
+      onFallback: (step, error) => fallbacks.push([step, error]),
+      onCommit: () => { commits++; },
+      now: () => 123,
+      runId: 'r1',
+      outputTokenLimit: 4096,
+      requestedOutputTokens: null
+    });
+    const fallback = await proj.prepare(1, false);
+    assert.equal(fallback.messages.length, live.length, maxSource);
+    assert.equal(proj.workingContext, null, maxSource);
+    assert.deepEqual(starts, [1], maxSource);
+    assert.equal(fallbacks.length, 1, maxSource);
+    assert.equal(commits, 0, maxSource);
+
+    // Still under the input budget, so the failed projection stops hammering the summarizer.
+    assert.deepEqual(await proj.prepare(2, false), fallback, maxSource);
+    assert.deepEqual(starts, [1], maxSource);
+
+    // Growing past the input budget makes compaction mandatory again, and it can now recover.
+    failing = false;
+    live.push(...group([call('grown', 'grown')], 'y'.repeat(30_000)));
+    const compacted = await proj.prepare(3, false);
+    assert.deepEqual(starts, [1, 3], maxSource);
+    assert.equal(commits, 1, maxSource);
+    assert.ok(compacted.raw < baseRaw, maxSource);
+    assert.match(proj.workingContext.summary, /Fresh handoff/, maxSource);
+  }
+
+  // Failing closed once the uncompacted context no longer fits the input budget.
+  const oversized = [user('First task'), ...groupAt('first', 78_000),
+    ...group([call('recent-1', 'r1')], 'recent'), ...group([call('recent-2', 'r2')], 'recent2'),
+    user('Follow up'), ...group([call('grown', 'grown')], 'y'.repeat(30_000))];
+  const hardFail = createContextProjection({
+    messages: oversized,
+    resumeSession: null,
+    repair: () => {},
+    estimate: list => estimateContextTokens(list),
+    getWindow: window,
+    summarize: async () => { throw failedSummary; },
+    onStart: () => {},
+    onFallback: () => assert.fail('An overflowing context must not silently skip compaction'),
+    onCommit: () => {},
+    now: () => 123,
+    runId: 'r2',
+    outputTokenLimit: 4096,
+    requestedOutputTokens: null
+  });
+  await assert.rejects(() => hardFail.prepare(1, false), /Summarizer endpoint unavailable/);
+
+  // Forced compaction always fails closed, even while the view still fits.
+  const forced = createContextProjection({
+    messages,
+    resumeSession: null,
+    repair: () => {},
+    estimate: list => estimateContextTokens(list),
+    getWindow: window,
+    summarize: async () => { throw failedSummary; },
+    onStart: () => {},
+    onFallback: () => assert.fail('Forced compaction must not fall back'),
+    onCommit: () => {},
+    now: () => 123,
+    runId: 'r3',
+    outputTokenLimit: 4096,
+    requestedOutputTokens: null
+  });
+  await assert.rejects(() => forced.prepare(1, true), /Summarizer endpoint unavailable/);
+
+  // Hard sizing errors and cancellations propagate instead of pretending compaction succeeded.
+  const uncompactable = createContextProjection({
+    messages: [user('First task'), { role: 'assistant', content: 'x'.repeat(3000) }, user('Follow up')],
+    resumeSession: null,
+    repair: () => {},
+    estimate: list => estimateContextTokens(list),
+    getWindow: () => ({ maxTokens: 1_000, maxSource: 'override', limitKind: 'total', hardLimit: null, inputTokenLimit: null }),
+    summarize: async () => 'Unused.',
+    onStart: () => {},
+    onFallback: () => assert.fail('CONTEXT_UNCOMPACTABLE must not fall back'),
+    onCommit: () => {},
+    now: () => 123,
+    runId: 'r4',
+    outputTokenLimit: 100,
+    requestedOutputTokens: null
+  });
+  await assert.rejects(() => uncompactable.prepare(1, false), { code: 'CONTEXT_UNCOMPACTABLE' });
+
+  const cancelled = createContextProjection({
+    messages,
+    resumeSession: null,
+    repair: () => {},
+    estimate: list => estimateContextTokens(list),
+    getWindow: window,
+    summarize: async () => { throw Object.assign(new Error('Aborted'), { name: 'AbortError', code: 'ABORT_ERR' }); },
+    onStart: () => {},
+    onFallback: () => assert.fail('Cancellation must not fall back'),
+    onCommit: () => {},
+    now: () => 123,
+    runId: 'r5',
+    outputTokenLimit: 4096,
+    requestedOutputTokens: null
+  });
+  await assert.rejects(() => cancelled.prepare(1, false), { code: 'ABORT_ERR' });
+});
+
 test('heuristic compaction fallback restores thinking before a non-streaming turn starts', async t => {
   const messages = [user('First task'), ...group([call('old-large', 'old')], 'x'.repeat(280_000)),
     { role: 'assistant', content: 'Recent 1' }, { role: 'assistant', content: 'Recent 2' }];
