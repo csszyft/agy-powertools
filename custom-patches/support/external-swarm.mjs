@@ -13,13 +13,16 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { atomicWriteJson } from './atomic-fs.mjs';
+import { isAgentApiWakeAvailable, sendAgentApiWakeMessage } from './external-wakeup.mjs';
 import { createAiProvidersStore } from './ai-providers-store.mjs';
 import {
   abortWorker as signalAbortWorker,
   createExternalAgentService,
   EXTERNAL_PERMISSIONS,
   normalizeConversationId,
-  parseExternalTarget
+  parseExternalTarget,
+  readExternalSubagentSettings,
+  updateSwarmSessionTarget
 } from './external-agent.mjs';
 
 const OPEN_BOARD_LINK = '[Open the Swarm UI](sidecar://swarm/swarm_board/?auto_open=false)';
@@ -285,6 +288,7 @@ export function createExternalSwarmService({
   externalAgent,
   providerStore,
   onWakeCoordinator,
+  canWakeCoordinator = () => true,
   onStateChange,
   maxExternalChainHops = MAX_EXTERNAL_CHAIN_HOPS,
   now = () => Date.now(),
@@ -393,6 +397,10 @@ export function createExternalSwarmService({
     const swarmDir = resolveSwarmDir(swarmId);
     mkdirSync(swarmDir, { recursive: true });
     const swarmJsonPath = join(swarmDir, 'swarm.json');
+    const membersPath = join(swarmDir, 'members.json');
+    const boardPath = join(swarmDir, 'board.jsonl');
+    // Only a new board created entirely by this bridge is known to lack a native listener.
+    const standalone = !existsSync(swarmJsonPath) && !existsSync(membersPath) && !existsSync(boardPath);
     if (!existsSync(swarmJsonPath)) {
       atomicWriteJson(swarmJsonPath, {
         version: 1,
@@ -401,13 +409,13 @@ export function createExternalSwarmService({
         created_at: formatIsoUtc(now())
       });
     }
-    const membersPath = join(swarmDir, 'members.json');
     const existingMembers = readJsonSafe(membersPath, null);
     if (!existingMembers || typeof existingMembers !== 'object') {
       atomicWriteJson(membersPath, {
         title: String(title || '').trim(),
         members: {
           coordinator: {
+            ...(standalone ? { powertools_standalone: true } : {}),
             conversation_id: swarmId,
             role: 'coordinator',
             model: '',
@@ -425,7 +433,6 @@ export function createExternalSwarmService({
     } else if (title && !existingMembers.title) {
       atomicWriteJson(membersPath, { ...existingMembers, title: String(title).trim() });
     }
-    const boardPath = join(swarmDir, 'board.jsonl');
     if (!existsSync(boardPath)) {
       appendFileSync(boardPath, '', 'utf8');
     }
@@ -516,10 +523,33 @@ export function createExternalSwarmService({
   }
 
   function notifyWakeCoordinator({ swarmId, seq, agent: sender, text }) {
-    if (typeof onWakeCoordinator !== 'function') return;
+    if (disposed || !Number.isSafeInteger(seq) || seq < 1 || !canWakeCoordinator()) return;
+    if (!onWakeCoordinator && !isAgentApiWakeAvailable(env)) return;
     try {
-      void Promise.resolve(onWakeCoordinator({ swarmId, seq, agent: sender, text })).catch(() => {});
-    } catch {}
+      const claimed = withSwarmLock(() => {
+        const dir = resolveSwarmDir(swarmId);
+        const roster = readJsonSafe(join(dir, 'members.json'), null)?.members;
+        const owner = roster?.coordinator;
+        // An unmarked (including legacy) board or a native takeover belongs to /swarm.
+        if (!owner?.powertools_standalone || owner.conversation_id !== swarmId || owner.killed
+            || owner.model || owner.last_nudged_seq > 0 || owner.last_read_seq >= seq
+            || Object.entries(roster).some(([name, m]) => name !== 'coordinator' && m?.conversation_id)) return false;
+        // Reserve before dispatch. A timeout does not establish non-delivery. Both the
+        // MCP and daemon processes share this watermark, even across restarts.
+        const path = join(workersRoot, 'swarm-wakes', `${swarmId}.json`);
+        if (readJsonSafe(path, null)?.seq >= seq) return false;
+        atomicWriteJson(path, { seq }, { mode: 0o600, dirMode: 0o700 });
+        return true;
+      });
+      if (!claimed) return;
+      const result = onWakeCoordinator
+        ? onWakeCoordinator({ swarmId, seq, agent: sender, text })
+        : sendAgentApiWakeMessage({
+            recipientId: swarmId, title: 'Swarm board', env,
+            content: `[swarm] new board message #${seq}. Call external_swarm with action=read.`
+          });
+      void Promise.resolve(result).catch(() => {});
+    } catch { /* The post is durable. Never retry via a user message. */ }
   }
 
   function loadProvidersSafe() {
@@ -534,6 +564,10 @@ export function createExternalSwarmService({
   function readConfiguredDefaultTarget() {
     const settings = readJsonSafe(join(resolvedDataDir, 'settings.json'), null);
     return typeof settings?.externalWorkerTarget === 'string' ? settings.externalWorkerTarget.trim() : '';
+  }
+
+  function setMemberTarget(member, { target, backend, providerLabel, modelLabel, displayModel }) {
+    Object.assign(member, { target, backend, providerLabel, modelLabel, displayModel });
   }
 
   function resolveSwarmTarget(rawTarget) {
@@ -965,10 +999,13 @@ export function createExternalSwarmService({
         } else if (res?.ok !== false && m.sessionId) {
           m.sessionPersisted = true;
         }
-        if (res?.target) m.target = res.target;
-        if (res?.providerName && !m.providerLabel) m.providerLabel = res.providerName;
-        if (res?.model && (!m.modelLabel || m.modelLabel === 'default')) m.modelLabel = res.model;
-        m.targetChanged = false;
+        // A model action may have arrived while the old turn was still in flight.
+        if (m.target === memberSnapshot.target && !abortedResult && res?.ok !== false) {
+          if (res?.target && res.target !== m.target) setMemberTarget(m, resolveSwarmTarget(res.target));
+          if (res?.providerName && !m.providerLabel) m.providerLabel = res.providerName;
+          if (res?.model && (!m.modelLabel || m.modelLabel === 'default')) m.modelLabel = res.model;
+          m.targetChanged = false;
+        }
         m.lastError = res?.ok === false ? String(res.error || res.code || 'worker-failed') : '';
         m.updatedAt = now();
         writeLinksUnlocked(links);
@@ -1051,6 +1088,9 @@ export function createExternalSwarmService({
           m.updatedAt = now();
           writeLinksUnlocked(links);
           if (!m.killed) {
+            if (m.targetChanged && m.sessionPersisted !== false) {
+              updateSwarmSessionTarget(resolvedDataDir, swarmId, m);
+            }
             const effectiveConsumedLine = Number(m.consumedLine ?? m.lastHandledLine) || 0;
             upsertMemberRosterUnlocked(swarmDir, memberName, m, {
               working: false,
@@ -1505,11 +1545,18 @@ export function createExternalSwarmService({
         const member = swarmEntry?.members?.[check.name];
         if (!member) return { ok: false, code: 'member-not-found', error: `External swarm member not found: ${check.name}` };
         if (member.killed) return { ok: false, code: 'member-killed', error: `Member "${check.name}" is already killed` };
-        member.target = resolvedTarget.target;
-        member.backend = resolvedTarget.backend;
-        member.providerLabel = resolvedTarget.providerLabel;
-        member.modelLabel = resolvedTarget.modelLabel;
-        member.displayModel = resolvedTarget.displayModel;
+        const parsed = parseExternalTarget(resolvedTarget.target);
+        if (parsed.kind !== 'api' && parsed.kind !== 'codex') {
+          return { ok: false, code: 'invalid-target', error: parsed.error || 'Expected an API or Codex target' };
+        }
+        const settings = readExternalSubagentSettings(resolvedDataDir);
+        if (!settings.externalAllowModelOverride && settings.externalWorkerTarget
+            && parseExternalTarget(settings.externalWorkerTarget).canonical !== parsed.canonical) {
+          return { ok: false, code: 'target-locked', error: 'Model override is disabled in settings' };
+        }
+        setMemberTarget(member, resolvedTarget);
+        const busy = Boolean(member.activeRunPid && isPidAlive(member.activeRunPid));
+        if (!busy && member.sessionPersisted !== false) updateSwarmSessionTarget(resolvedDataDir, swarmId, member);
         if (reasoningEffort) member.reasoningEffort = reasoningEffort;
         if (serviceTier) member.serviceTier = serviceTier;
         member.targetChanged = true;

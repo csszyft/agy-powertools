@@ -6,6 +6,23 @@ const mdMarker = '<!-- __AGY_EXTERNAL_SWARM_FUSION_V1__ -->';
 const edited = (text, edits) => applyAnchorEdits(text, { edits });
 
 const swarmMetaHelper = `${marker}
+// Called under the swarm lock. A running worker owns its record until it settles.
+export function updateSwarmSessionTarget(dataDir, swarmId, member) {
+  const { sessionId, target, name, backend, modelLabel, providerLabel } = member;
+  const session = readSessionRecord(dataDir, sessionId);
+  if (!session || session.sessionId !== sessionId || session.parentConversationId !== swarmId
+      || session.swarmMeta?.swarmId !== swarmId || session.swarmMeta?.memberName !== name) return false;
+  if (session.target === target) return true;
+  const next = { ...session, target, backend, model: modelLabel, providerName: providerLabel };
+  if (session.backend !== backend) {
+    for (const key of ['codexThreadId', 'claudeSessionId', 'adapterSessionId', 'adapterId', 'adapterModId',
+      'resumeCommand', 'codexSource', 'serviceTier']) delete next[key];
+  }
+  if (parseExternalTarget(session.target).providerId !== parseExternalTarget(target).providerId) delete next.openCodeSessionId;
+  writeSessionRecord(dataDir, sessionId, next);
+  return true;
+}
+
 function normalizeSwarmMeta(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const swarmId = typeof raw.swarmId === 'string' ? raw.swarmId.trim() : '';
@@ -477,157 +494,6 @@ const hostSwarmDaemonBlock = `  const resolveSwarmContext = (preferredConvId = '
     && curSettings?.externalSwarmBridge === true;
   let externalSwarmTimer = null;
   let syncExternalSwarmTimer = () => {};
-  const wokenSwarmSeqs = new Set();
-  const isSwarmConversationRunning = convId => [...externalWindowContexts.entries()].some(
-    ([tid, ctx]) => clients.has(tid) && ctx.runningConversationIds?.includes(convId)
-  );
-  // 外部蜂群成员在留言板发帖提及 @coordinator 或 @all 时，尝试温和唤醒空闲的协调者窗口
-  const wakeCoordinatorInWindow = async ({ swarmId, seq, agent } = {}) => {
-    const convId = normalizeConversationId(swarmId);
-    if (!convId || stopped) return { ok: false, reason: 'invalid-swarm' };
-    const curSettings = settings.get();
-    if (!isExternalSwarmBridgeActive(curSettings)) {
-      return { ok: false, reason: 'disabled' };
-    }
-    const dedupKey = \`\${convId}:\${seq ?? ''}\`;
-    if (seq && wokenSwarmSeqs.has(dedupKey)) return { ok: true, skipped: true };
-    if (isSwarmConversationRunning(convId)) return { ok: false, reason: 'running' };
-
-    const candidates = [...clients.entries()]
-      .filter(([, c]) => !c.sshHost && c.sshKind !== 'ssh')
-      .map(([tid, c]) => ({ tid, client: c, ctx: externalWindowContexts.get(tid) || null }))
-      .sort((a, b) => {
-        const aHit = Number(a.ctx?.conversationId === convId);
-        const bHit = Number(b.ctx?.conversationId === convId);
-        if (bHit !== aHit) return bHit - aHit;
-        return Number(b.ctx?.focused === true) - Number(a.ctx?.focused === true);
-      });
-
-    let targetClient = null;
-    for (const candidate of candidates) {
-      try {
-        const visibleRes = await candidate.client.send('Runtime.evaluate', {
-          expression: \`location.origin===\${JSON.stringify(candidate.client.origin)} && location.pathname.startsWith('/c/') && location.pathname.split('/')[2]===\${JSON.stringify(convId)} && document.visibilityState==='visible'\`,
-          returnByValue: true
-        });
-        if (!visibleRes?.exceptionDetails && visibleRes?.result?.value === true) {
-          targetClient = candidate.client;
-          break;
-        }
-      } catch {}
-    }
-    if (!targetClient) return { ok: false, reason: 'window-not-visible' };
-
-    const serviceConfig = resolveSwarmConversationServiceConfig(env);
-    if (serviceConfig) {
-      try {
-        const conv = await callSwarmConversationService({
-          ...serviceConfig,
-          method: 'GetConversation',
-          body: { conversationId: convId },
-          fetcher: conversationServiceFetcher,
-          timeoutMs: 1200
-        });
-        const runState = conv?.state?.runState ?? conv?.conversation?.state?.runState;
-        if (runState && runState !== 'RUN_STATE_IDLE') {
-          return { ok: false, reason: 'running' };
-        }
-      } catch { /* 服务不可达时交由页面适配器运行态检测兜底 */ }
-    }
-    if (stopped || isSwarmConversationRunning(convId)) return { ok: false, reason: 'running' };
-
-    const prompt = \`[swarm] 外部蜂群成员 @\${agent || 'worker'} 已在留言板发布 #\${seq ?? 0}，请调用 read_board 查看。\`;
-    const wakeExpr = \`(async () => {
-      const convId = \${JSON.stringify(convId)};
-      const prompt = \${JSON.stringify(prompt)};
-      if (document.visibilityState !== 'visible' || !location.pathname.startsWith('/c/') || location.pathname.split('/')[2] !== convId) {
-        return { ok: false, reason: 'window-hidden' };
-      }
-      if (typeof globalThis.__agyPowertoolsWakeParent === 'function') {
-        try {
-          const delegated = await globalThis.__agyPowertoolsWakeParent({ conversationId: convId, prompt, message: prompt });
-          if (delegated?.ok === true && delegated?.submitted === true) return delegated;
-          if (delegated && delegated.reason && delegated.reason !== 'invalid-notification') return delegated;
-        } catch {}
-      }
-      const adapter = globalThis.__agyNativeAdapter;
-      if (adapter?.runningConversationIds?.()?.includes(convId)) return { ok: false, reason: 'running' };
-      const rawExec = adapter?.executionState?.(convId);
-      const isExecBusy = typeof rawExec === 'string'
-        ? /RUNNING|GENERATING|STREAM|WORKING|ACTIVE|PENDING/i.test(rawExec)
-        : Boolean(rawExec && typeof rawExec === 'object' && ([2, 3, 4].includes(Number(rawExec.status)) || rawExec.notFullyIdle));
-      if (isExecBusy) {
-        return { ok: false, reason: 'running' };
-      }
-      if (document.querySelector('[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="停止生成"]')) {
-        return { ok: false, reason: 'running' };
-      }
-      const inputBox = document.querySelector('[data-testid="conversation-view"] [data-testid="agent-input-box"]')
-        || document.querySelector('[data-testid="agent-input-box"]');
-      if (!inputBox) return { ok: false, reason: 'no-input' };
-      const editableSel = '[data-lexical-editor="true"][contenteditable="true"]';
-      const editable = inputBox.matches?.(editableSel) ? inputBox : inputBox.querySelector(editableSel);
-      if (!editable || !editable.isConnected) return { ok: false, reason: 'no-editor' };
-      if (String(editable.textContent || '').trim()) return { ok: false, reason: 'composer-busy' };
-      if (editable.querySelector('[data-lexical-decorator],img,video,audio,[contenteditable="false"]')) {
-        return { ok: false, reason: 'composer-busy' };
-      }
-      const composer = adapter?.findComposer?.(inputBox) || {};
-      const editor = composer.editor || editable.__lexicalEditor;
-      const card = composer.box?.getInputCardElement?.() || editable.closest?.('.surface-composer-card') || inputBox;
-      if (typeof composer.box?.getMediaAttachments === 'function' && composer.box.getMediaAttachments().length > 0) {
-        return { ok: false, reason: 'composer-busy' };
-      }
-      if (editor?.isComposing?.()) return { ok: false, reason: 'composer-busy' };
-      let inserted = false;
-      if (typeof editor?.update === 'function' && typeof editor?.getEditorState === 'function') {
-        try {
-          const st = editor.getEditorState();
-          const root = st?._nodeMap?.get?.('root');
-          if (typeof root?.selectEnd === 'function') {
-            editor.update(() => { root.selectEnd()?.insertText?.(prompt); }, { discrete: true });
-            inserted = String(editable.textContent || '').trim() === prompt;
-          }
-        } catch {}
-      }
-      if (!inserted) {
-        editable.focus();
-        try { document.execCommand('insertText', false, prompt); } catch {}
-        inserted = String(editable.textContent || '').trim() === prompt;
-      }
-      if (!inserted) return { ok: false, reason: 'insert-failed' };
-      const sendSel = '[data-testid="send-button"],button[aria-label="Send message"],button[data-agy-original-aria-label="Send message"],button[aria-label="发送消息"],button[aria-label="傳送訊息"]';
-      for (let i = 0; i < 6; i++) {
-        const btn = card.querySelector(sendSel) || inputBox.querySelector(sendSel);
-        if (typeof btn?.click === 'function' && !btn.disabled && btn.getAttribute?.('aria-disabled') !== 'true') {
-          btn.click();
-          return { ok: true, submitted: true, fallback: true };
-        }
-        await new Promise(r => setTimeout(r, 35));
-      }
-      return { ok: false, reason: 'send-unavailable' };
-    })()\`;
-
-    try {
-      const res = await targetClient.send('Runtime.evaluate', {
-        expression: wakeExpr,
-        awaitPromise: true,
-        returnByValue: true
-      });
-      const val = res?.result?.value;
-      if (!res?.exceptionDetails && val?.ok === true && val?.submitted === true) {
-        if (seq) {
-          if (wokenSwarmSeqs.size >= 200) wokenSwarmSeqs.clear();
-          wokenSwarmSeqs.add(dedupKey);
-        }
-        return val;
-      }
-      return val || { ok: false, reason: 'wake-failed' };
-    } catch {
-      return { ok: false, reason: 'eval-error' };
-    }
-  };
-
   let externalSwarm = null;
   const extractSwarmIdFromUrl = rawUrl => {
     try {
@@ -720,7 +586,7 @@ const hostSwarmDaemonBlock = `  const resolveSwarmContext = (preferredConvId = '
       listWorkers: opts => externalAgent.listWorkers(opts),
       abortWorker: opts => externalAgent.abortWorker?.(opts)
     },
-    onWakeCoordinator: payload => wakeCoordinatorInWindow(payload),
+    canWakeCoordinator: () => !stopped && isExternalSwarmBridgeActive(),
     onStateChange: swarmId => broadcastSwarmSnapshot(swarmId)
   });
 
@@ -882,10 +748,6 @@ function nativeHost(text) {
   return edited(text, [
     ['host-swarm-imports', "import { sanitizeAutoAllowLogEntry } from './native-auto-allow.mjs';", hit => `${hit}
 ${marker}
-import {
-  callConversationService as callSwarmConversationService,
-  resolveConversationServiceConfig as resolveSwarmConversationServiceConfig
-} from './conversation-title-translator.mjs';
 import { createExternalSwarmService } from './external-swarm.mjs';`],
     ['host-bridge-helpers', 'const AUTO_ALLOW_LOG_MAX_ENTRIES = 200;',
       hit => `${hostBridgeHelpers}${hit}`],
@@ -1105,7 +967,7 @@ ${mdMarker}
 Use \`external_swarm\` to add external Direct-API or Codex workers into the shared native \`/swarm\` board, or to initialize a standalone external swarm even when native \`/swarm\` has not been started yet (the Swarm UI will detect and render it automatically).
 
 - **\`add\`**: Register one worker (\`name\`, \`brief\`) or shard across \`tasks\` / \`n\` copies (\`<name>-1\`..\`<name>-k\`), with optional \`target\` (\`<providerId>::<model>\`, \`codex::default\`, \`codex::<exact_slug>\`, or \`codex\`), \`cwd\`, \`permission\`, \`reasoningEffort\`, \`serviceTier\`, and \`title\`. The brief is posted to the shared \`board.jsonl\` with \`@<name>\`, waking the worker automatically.
-- **\`post\` & \`read\`**: Post a message (\`text\` with \`@<name>\` or \`@all\` mentions) to the shared board or read recent/new entries (\`since\`, \`limit\`, \`seqs\`). External Direct-API workers can also call \`swarm_read_board\` and \`swarm_post_message\` directly during their run, and any \`@coordinator\` or \`@all\` mention wakes the parent coordinator session.
+- **\`post\` & \`read\`**: Post a message (\`text\` with \`@<name>\` or \`@all\` mentions) to the shared board or read recent/new entries (\`since\`, \`limit\`, \`seqs\`). External Direct-API workers can also call \`swarm_read_board\` and \`swarm_post_message\` directly during their run, and any \`@coordinator\` or \`@all\` mention uses the native board notification. Standalone boards use Agent API when available.
 - **\`status\`**: Inspect current swarm title, head seq, and member states (\`working\`, \`waiting\`, \`killed\`) alongside live model, \`tok/s\`, and context occupancy.
 - **\`model\`**: Switch an external member's \`target\` (plus optional \`reasoningEffort\` / \`serviceTier\`) without losing its session history.
 - **\`kill\` & \`title\`**: Permanently retire an external member (\`kill\` aborts any active run and marks it \`killed\`) or update the swarm \`title\`.
