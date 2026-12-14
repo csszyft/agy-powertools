@@ -1,0 +1,76 @@
+name: Daily Upstream Sync & Adapt
+
+on:
+  schedule:
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: 'Upstream branch to sync (e.g. beta or main)'
+        required: false
+        default: 'beta'
+        type: string
+      dry_run:
+        description: 'Run verification only without committing, pushing, or publishing'
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: 'Create tag and GitHub Release when upstream version advances'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync & Adapt Upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Sync, adapt, verify, and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ARGS=(--upstream-ref "${{ inputs.upstream_ref || 'beta' }}" --report-path /tmp/sync-report.json)
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ] || [ "${{ inputs.publish_release }}" = "true" ]; then
+            ARGS+=(--publish-release)
+          fi
+          node .github/scripts/daily-upstream-sync.mjs "${ARGS[@]}"
+
+      - name: Upload sync report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-upstream-sync-report
+          path: /tmp/sync-report.json
+          if-no-files-found: ignore
+          retention-days: 14
