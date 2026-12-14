@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.39%2B-0f172a" height="20" alt="Antigravity 2.33-2.39+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -325,6 +325,33 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.9
+
+**Tính năng mới**
+- **quota** Thêm biểu đồ cột lịch sử hạn mức gói có thể thu gọn trong trang Tài khoản và hạn mức, mặc định thu gọn hiển thị ước tính chu kỳ trước và khi mở rộng cho phép so sánh chi phí cùng số token theo tuần hoặc theo 5 giờ (#620)
+
+**Sửa lỗi**
+- **macos** Giữ nguyên tham số cổng gỡ lỗi và proxy khi tự khởi động lại hoặc chuyển tài khoản trên macOS để tránh vòng lặp khởi động lại (#623)
+- **perf** Tạm dừng hiệu ứng ánh sáng ở ô nhập khi thẻ bị ẩn, cuộn ra khỏi khung nhìn hoặc cửa sổ mất tiêu điểm và tuân thủ giới hạn tốc độ khung hình để giảm tải GPU (#625)
+
+### v2.21.0-beta.8
+
+**Tính năng mới**
+- **usage** Tự động phát hiện các phiên Antigravity do Kettu quản lý và phân bổ mức dùng theo từng tài khoản (#612)
+- **update** Cho phép cập nhật tiện ích qua biến môi trường khi `~/.gemini` là kho lưu trữ Git dotfiles (#607, #616)
+
+**Sửa lỗi**
+- **ui** Ngăn dấu ngã đơn trong câu trả lời (như khoảng số) bị gạch ngang nhầm, vẫn giữ nguyên gạch ngang hai dấu ngã chuẩn (#618)
+- **perf** Tránh ghi đè toàn bộ tệp bộ nhớ đệm mức dùng và mẫu hạn mức lặp đi lặp lại khi rảnh (#617)
+- **usage** Gộp nhiều thư mục phiên của Orca mới thành một nguồn duy nhất và khôi phục phân bổ tài khoản cho các phiên cũ (#608, #609)
+- **composer** Chuyển tệp văn bản, mã nguồn và nhật ký dán từ máy thành tham chiếu đường dẫn giống kéo thả gốc (#597)
+- **drafts** Nới lỏng kiểm tra xác nhận gửi và không tự điền lại tin nhắn đã gửi để giảm cảnh báo nhầm và bản nháp lặp (#606)
+- **translation** Cô lập văn bản gốc khi dịch quá trình suy nghĩ và loại bỏ đầu ra lệch hướng để không làm hỏng bộ nhớ đệm (#604, #610)
+- **subagents** Hỗ trợ chọn mức suy luận persistent cho GPT-6.3 Astra và nhận diện trong tự động chọn mức nhẹ (#605, #613)
+- **i18n** Áp dụng từ điển tùy chỉnh (`custom-i18n.json`) cho lời chào và gợi ý trên màn hình chính (#614)
+- **windows** Sửa lỗi phát hiện tiến trình khi tên người dùng Windows chứa ký tự không phải ASCII hoặc dấu ngoặc (#606, #615)
+- **privacy** Che giấu thêm tiêu đề xác thực Basic và khóa truy cập bí mật (#570, #571)
+
 ### v2.21.0-beta.7
 
 **Tính năng mới**
@@ -344,6 +371,9 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **ui** Giữ ổn định vị trí các số ở thanh dưới, dùng màu chủ đề cho thanh bên và đồng bộ cỡ chữ thống kê với trình đơn gốc (#569, #596, #601)
 - **drafts** Bản nháp cũ không ghi đè bản mới hoặc xuất hiện lại sau khi xóa. Giữ bản lưu cuối khi văn bản quá dài và cho phép khôi phục thủ công nếu chưa rõ trạng thái gửi (#580)
 - **prompts** Bảo vệ thư viện câu lệnh không đọc được, tránh thao tác nhầm khi nhập chữ và hiển thị số mục thực sự đã nhập (#577)
+
+<details>
+<summary>v2.21.0-beta.6 / v2.20.0</summary>
 
 ### v2.21.0-beta.6
 
@@ -373,9 +403,6 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **outline** Sửa lỗi các chấm điều hướng trong Tổng quan và thanh bên bị lệch ở các cuộc trò chuyện có chỉnh sửa tại chỗ hoặc quay lui (#561)
 - **quota** Sửa lỗi ước tính 100% hạn mức tuần ra thấp hơn nhiều so với thực tế khi có nhiều mẫu (#548)
 - **subagents** Tác tử con bên ngoài giới hạn số lần thử lại khi nén ngữ cảnh hoặc gọi công cụ sai định dạng, và cuộc trò chuyện chính vẫn được đánh thức khi máy chủ MCP thoát bất ngờ (PR #543, PR #556)
-
-<details>
-<summary>v2.21.0-beta.4 / v2.20.0</summary>
 
 ### v2.21.0-beta.4
 

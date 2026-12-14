@@ -12,7 +12,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {gzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import {collectPackage,writePackage,encodePackage,decodePackage,validatePackage,sha256,releaseName} from '../lib/package.mjs';
-import {installationPaths,maintenancePaths,installPlugin,uninstallPlugin,atomicJson,assertOwnedPath,recoverInterruptedInstall,removeTreeEntries,repairInstalledWakeupHook} from '../lib/lifecycle.mjs';
+import {installationPaths,maintenancePaths,installPlugin,uninstallPlugin,updateInstalledComponentSettings,atomicJson,assertOwnedPath,recoverInterruptedInstall,removeTreeEntries,repairInstalledWakeupHook} from '../lib/lifecycle.mjs';
 import {runUpdateJob,runUpdateWorkerCli,updateStatus,updateState,startUpdate} from '../lib/update-manager.mjs';
 import {serveRuntime,stopRuntimes,waitForRuntime,runtimeRecords} from '../lib/runtime-control.mjs';
 import { createSettingsStore } from '../lib/settings.mjs';
@@ -36,7 +36,19 @@ function variant(version){const copy=structuredClone(original);copy.version=vers
   const bytes=Buffer.from(text);file.data=bytes.toString('base64');file.sha256=sha256(bytes);
 }return validatePackage(copy);}
 const older=variant('2.11.0'),newer=variant('2.14.0');
-function sandbox(prefix = 'agy-lifecycle-'){const root=mkdtempSync(join(tmpdir(),prefix)),home=join(root,'home'),paths=installationPaths(home);mkdirSync(join(paths.root,'config'),{recursive:true});atomicJson(paths.config,{plugins:{other:{enabled:true}},userSettings:{language:'zh-CN'},sidecars:{'other/tool':{keep:true}}});return{root,home,paths,clean:()=>removeTreeEntries(root)};}
+// Canonicalize the sandbox root: macOS tmpdir (/var -> /private/var) is a symlink, and the
+// source-self-copy guard compares realpathSync(source) with the raw install destination.
+function sandbox(prefix = 'agy-lifecycle-'){const root=realpathSync(mkdtempSync(join(tmpdir(),prefix))),home=join(root,'home'),paths=installationPaths(home);mkdirSync(join(paths.root,'config'),{recursive:true});atomicJson(paths.config,{plugins:{other:{enabled:true}},userSettings:{language:'zh-CN'},sidecars:{'other/tool':{keep:true}}});return{root,home,paths,clean:()=>removeTreeEntries(root)};}
+function writeGitMarker(path, kind) {
+  mkdirSync(dirname(path), { recursive: true });
+  if (kind === 'gitfile') { writeFileSync(path, 'gitdir: ../dotfiles/.git/modules/gemini\n'); return; }
+  mkdirSync(path, { recursive: true });
+  mkdirSync(join(path, 'objects'));
+  mkdirSync(join(path, 'refs'));
+  writeFileSync(join(path, 'HEAD'), 'ref: refs/heads/main\n');
+  writeFileSync(join(path, 'config'), '[core]\n\trepositoryformatversion = 0\n');
+}
+const gitMarkerBytes = (path, kind) => readFileSync(kind === 'gitfile' ? path : join(path, 'HEAD'));
 
 test('update verification preserves the compatibility error in state and worker stderr', async t => {
   const s = sandbox();
@@ -326,6 +338,126 @@ test('install still protects ancestor Git repositories and worktrees', async t =
       assert.equal(existsSync(s.paths.installed), false);
     });
   }
+});
+
+test('Issue #607: a Git-based ~/.gemini works only with AGY_UPDATE_ALLOW_GIT_HOME=1 across install, update, settings and uninstall', async t => {
+  for (const kind of ['directory', 'gitfile']) {
+    await t.test(kind, async t => {
+      const s = sandbox();
+      t.after(s.clean);
+      const rootGit = join(s.paths.root, '.git');
+      writeGitMarker(rootGit, kind);
+      const markerBytes = gitMarkerBytes(rootGit, kind);
+      const configBefore = readFileSync(s.paths.config);
+
+      // The true default (process.env without the opt-in) still refuses the dotfiles root.
+      const hadAllow = Object.hasOwn(process.env, 'AGY_UPDATE_ALLOW_GIT_HOME');
+      const savedAllow = process.env.AGY_UPDATE_ALLOW_GIT_HOME;
+      delete process.env.AGY_UPDATE_ALLOW_GIT_HOME;
+      try {
+        await assert.rejects(installPlugin({ bundle: original, home: s.home, stop }), /源码仓库/);
+      } finally {
+        if (hadAllow) process.env.AGY_UPDATE_ALLOW_GIT_HOME = savedAllow;
+      }
+      for (const env of [{}, { AGY_UPDATE_ALLOW_GIT_HOME: '0' }, { AGY_UPDATE_ALLOW_GIT_HOME: 'true' }]) {
+        await assert.rejects(installPlugin({ bundle: original, home: s.home, stop, env }), /源码仓库/);
+        await assert.rejects(uninstallPlugin({ home: s.home, stop, env }), /源码仓库/);
+      }
+      assert.deepEqual(readFileSync(s.paths.config), configBefore);
+      assert.equal(existsSync(s.paths.installed), false);
+
+      const allow = { AGY_UPDATE_ALLOW_GIT_HOME: '1' };
+      await installPlugin({ bundle: older, home: s.home, stop, env: allow });
+      assert.equal(JSON.parse(readFileSync(join(s.paths.installed, 'plugin.json'), 'utf8')).version, older.version);
+      assert.deepEqual(gitMarkerBytes(rootGit, kind), markerBytes);
+
+      const bytes = encodePackage(newer);
+      const job = join(s.paths.data, 'jobs', `git-root-${kind}`);
+      mkdirSync(job, { recursive: true });
+      const plan = {
+        format: 1, home: s.home, version: newer.version, job,
+        asset: { name: releaseName(newer.version), url: `https://github.com/test/project/releases/download/v${newer.version}/package.bundle.gz`, sha256: sha256(bytes) }
+      };
+      await runUpdateJob(plan, {
+        fetcher: async () => new Response(bytes),
+        env: allow,
+        verify: async ({ paths, version }) => assert.equal(JSON.parse(readFileSync(join(paths.installed, 'plugin.json'))).version, version)
+      });
+      assert.equal((await updateStatus(s.home)).status, 'completed');
+      assert.deepEqual(gitMarkerBytes(rootGit, kind), markerBytes);
+
+      const settings = createSettingsStore(s.paths.data);
+      const receiptPath = join(s.paths.installed, '.agy-install.json');
+      const componentPaths = { home: s.home, pluginDir: s.paths.installed, dataDir: s.paths.data };
+      await updateInstalledComponentSettings(componentPaths, settings,
+        () => settings.set({ externalSubagents: true, responseBranch: false }), { env: allow });
+      assert.equal(existsSync(join(s.paths.installed, 'mcp_config.json')), true);
+      assert.ok(JSON.parse(readFileSync(receiptPath, 'utf8')).files.some(file => file.path === 'mcp_config.json'));
+
+      // Without the opt-in the same call keeps its non-destructive early return.
+      await updateInstalledComponentSettings(componentPaths, settings,
+        () => settings.set({ externalSubagents: false, responseBranch: false }), { env: {} });
+      assert.equal(existsSync(join(s.paths.installed, 'mcp_config.json')), true);
+      assert.ok(JSON.parse(readFileSync(receiptPath, 'utf8')).files.some(file => file.path === 'mcp_config.json'));
+
+      const removed = await uninstallPlugin({ home: s.home, stop, env: allow });
+      assert.equal(removed.removed, true);
+      assert.equal(existsSync(s.paths.installed), false);
+      assert.equal(JSON.parse(readFileSync(s.paths.config, 'utf8')).plugins?.['agy-powertools'], undefined);
+      assert.deepEqual(gitMarkerBytes(rootGit, kind), markerBytes);
+    });
+  }
+});
+
+test('Issue #607: the opt-in never covers .git inside the install, intermediate directories, home, or a source self-copy', async t => {
+  const allow = { AGY_UPDATE_ALLOW_GIT_HOME: '1' };
+  for (const kind of ['directory', 'gitfile']) {
+    await t.test(`install directory .git ${kind}`, async t => {
+      const s = sandbox();
+      t.after(s.clean);
+      writeGitMarker(join(s.paths.root, '.git'), 'directory');
+      await installPlugin({ bundle: older, home: s.home, stop, env: allow });
+      const configBefore = readFileSync(s.paths.config);
+      writeGitMarker(join(s.paths.installed, '.git'), kind);
+      await assert.rejects(installPlugin({ bundle: newer, home: s.home, stop, env: allow }), /源码仓库/);
+      assert.deepEqual(readFileSync(s.paths.config), configBefore);
+      assert.equal(JSON.parse(readFileSync(join(s.paths.installed, 'plugin.json'), 'utf8')).version, older.version);
+    });
+  }
+  for (const [label, marker] of [['config directory', join('config', '.git')], ['plugins directory', join('config', 'plugins', '.git')]]) {
+    for (const kind of ['directory', 'gitfile']) {
+      await t.test(`${label} .git ${kind}`, async t => {
+        const s = sandbox();
+        t.after(s.clean);
+        writeGitMarker(join(s.paths.root, marker), kind);
+        const configBefore = readFileSync(s.paths.config);
+        await assert.rejects(installPlugin({ bundle: original, home: s.home, stop, env: allow }), /源码仓库/);
+        assert.deepEqual(readFileSync(s.paths.config), configBefore);
+        assert.equal(existsSync(s.paths.installed), false);
+      });
+    }
+  }
+  for (const kind of ['directory', 'gitfile']) {
+    await t.test(`home .git ${kind} above paths.root`, async t => {
+      const s = sandbox();
+      t.after(s.clean);
+      writeGitMarker(join(s.home, '.git'), kind);
+      const configBefore = readFileSync(s.paths.config);
+      await assert.rejects(installPlugin({ bundle: original, home: s.home, stop, env: allow }), /源码仓库/);
+      assert.deepEqual(readFileSync(s.paths.config), configBefore);
+      assert.equal(existsSync(s.paths.installed), false);
+    });
+  }
+  await t.test('source checkout installed on itself', async t => {
+    const s = sandbox();
+    t.after(s.clean);
+    writeGitMarker(join(s.paths.root, '.git'), 'directory');
+    await installPlugin({ bundle: older, home: s.home, stop, env: allow });
+    const configBefore = readFileSync(s.paths.config);
+    await assert.rejects(installPlugin({ bundle: newer, source: realpathSync(s.paths.installed), home: s.home, stop, env: allow }), /源码仓库/);
+    assert.deepEqual(readFileSync(s.paths.config), configBefore);
+    assert.equal(JSON.parse(readFileSync(join(s.paths.installed, 'plugin.json'), 'utf8')).version, older.version);
+  });
 });
 
 test('update startup failure rolls back and reports rollback instead of success',async()=>{

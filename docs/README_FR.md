@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="Licence MIT" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.39%2B-0f172a" height="20" alt="Antigravity 2.33-2.39+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Plateforme" />
   </p>
@@ -325,6 +325,33 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.21.0-beta.9
+
+**Nouveautés**
+- **quota** Ajouter un graphique en barres repliable d'historique de quota sur la page Comptes et quota, affichant l'estimation du cycle précédent une fois replié et les estimations par semaine ou par fenêtre de 5 heures une fois déplié (#620)
+
+**Corrections**
+- **macos** Conserver les paramètres de débogage et de proxy lors du redémarrage automatique ou du changement de compte sur macOS afin d'éviter les redémarrages répétés (#623)
+- **perf** Mettre en pause l'animation lumineuse du champ de saisie lorsque l'onglet est masqué, hors écran ou inactif, et respecter la limite d'images par seconde pour réduire la charge GPU (#625)
+
+### v2.21.0-beta.8
+
+**Nouveautés**
+- **usage** Détecter automatiquement les sessions Antigravity hébergées par Kettu et attribuer la consommation par compte (#612)
+- **update** Autoriser la mise à jour du plugin lorsque `~/.gemini` est un dépôt Git de dotfiles via une variable d'environnement (#607, #616)
+
+**Corrections**
+- **ui** Empêcher les tildes simples dans les réponses (comme les plages numériques) d'apparaître barrés tout en conservant le double tilde standard (#618)
+- **perf** Éviter les réécritures complètes répétées du cache d'utilisation et des échantillons de quota en veille (#617)
+- **usage** Regrouper les dossiers de session des versions récentes d'Orca en une seule source et attribuer les sessions passées à leur compte (#608, #609)
+- **composer** Convertir les fichiers texte, code et journaux collés localement en références de chemin comme lors du glisser-déposer natif (#597)
+- **drafts** Assouplir la vérification de réception d'envoi et ne plus remplir silencieusement un message déjà envoyé pour limiter les faux avertissements (#606)
+- **translation** Isoler le texte source de la traduction de réflexion et rejeter les réponses détournées pour éviter de corrompre le cache (#604, #610)
+- **subagents** Autoriser le niveau de raisonnement persistent pour GPT-6.3 Astra et le reconnaître dans la détection légère automatique (#605, #613)
+- **i18n** Appliquer le dictionnaire personnalisé (`custom-i18n.json`) aux messages d'accueil et suggestions de la page d'accueil (#614)
+- **windows** Corriger la détection des processus lorsque le nom d'utilisateur Windows contient des caractères non ASCII ou des parenthèses (#606, #615)
+- **privacy** Masquer les en-têtes d'authentification Basic et les clés secrètes d'accès (#570, #571)
+
 ### v2.21.0-beta.7
 
 **Nouveautés**
@@ -344,6 +371,9 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **ui** Les chiffres du bas restent stables, la barre latérale suit la couleur du thème et les statistiques reprennent la taille du texte des menus natifs (#569, #596, #601)
 - **drafts** Les anciens brouillons ne remplacent plus les nouveaux et ne réapparaissent plus après suppression. La dernière sauvegarde est conservée pour les textes trop longs et la récupération manuelle est possible si l’envoi reste incertain (#580)
 - **prompts** Protection des bibliothèques de prompts illisibles, correction des validations involontaires pendant la saisie et affichage du nombre réellement importé (#577)
+
+<details>
+<summary>v2.21.0-beta.6 / v2.20.0</summary>
 
 ### v2.21.0-beta.6
 
@@ -373,9 +403,6 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **outline** Les points de navigation de l'aperçu et de la barre latérale ne sont plus décalés dans les conversations avec modifications en ligne ou retours en arrière (#561)
 - **quota** L'estimation à 100 % du quota hebdomadaire n'est plus beaucoup trop basse quand les échantillons sont nombreux (#548)
 - **subagents** Les sous-agents externes limitent les nouvelles tentatives lors de la compaction du contexte ou d'appels d'outils mal formés, et la conversation principale est toujours réveillée si l'hôte MCP s'arrête de façon inattendue (PR #543, PR #556)
-
-<details>
-<summary>v2.21.0-beta.4 / v2.20.0</summary>
 
 ### v2.21.0-beta.4
 

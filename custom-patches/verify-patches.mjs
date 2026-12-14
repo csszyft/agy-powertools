@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, readdirSync, mkdtempSync, mkdirSync, rmSync, cpSync } from 'node:fs';
-import { join, resolve, dirname } from 'node:path';
+import { existsSync, readFileSync, writeFileSync, readdirSync, mkdtempSync, mkdirSync, rmSync, cpSync } from 'node:fs';
+import { join, resolve, dirname, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Script, runInNewContext } from 'node:vm';
 import { verifyReview } from './tests/review-regressions.mjs';
@@ -17,11 +17,19 @@ const fingerprint = root => Object.fromEntries(readdirSync(root, { recursive: tr
   const path = join(e.parentPath, e.name);
   return [path.slice(root.length + 1), createHash('sha256').update(readFileSync(path)).digest('hex')];
 }));
-const original = fingerprint(installed);
+const original = existsSync(installed) ? fingerprint(installed) : null;
 const load = name => import(pathToFileURL(join(plugin, 'lib', name)).href);
 try {
-  if (process.argv[2]) cpSync(resolve(process.argv[2]), plugin, { recursive: true });
-  else {
+  if (process.argv[2]) {
+    const srcRoot = resolve(process.argv[2]);
+    cpSync(srcRoot, plugin, {
+      recursive: true,
+      filter: src => {
+        const rel = relative(srcRoot, src).replaceAll('\\', '/');
+        return !/^(?:\.git|node_modules|dist)(?:\/|$)/.test(rel);
+      }
+    });
+  } else {
     const archive = join(sandbox, 'baseline.tar');
     execFileSync('git', ['-C', repo, 'archive', '-o', archive, '5c0c4df']);
     mkdirSync(plugin);
@@ -94,29 +102,34 @@ try {
   const workerDir = join(dataDir, 'external-workers');
   const sessions = join(workerDir, 'sessions');
   mkdirSync(sessions, { recursive: true });
-  const dead = { sessionId: 'dead1', status: 'running', pid: 2147483647 };
-  const alive = { sessionId: 'live1', status: 'running', pid: process.pid };
-  for (const record of [dead, alive]) writeFileSync(join(sessions, record.sessionId + '.json'), JSON.stringify(record));
   const service = createExternalAgentService({ dataDir });
-  if (hasLiveStatusDir) {
-    const liveDir = join(workerDir, 'live-status');
-    mkdirSync(liveDir, { recursive: true });
-    writeFileSync(join(liveDir, 'dead1.json'), JSON.stringify({ updatedAt: Date.now(), record: { ...dead, status: 'completed' } }));
-    writeFileSync(join(liveDir, 'live1.json'), JSON.stringify({ updatedAt: Date.now(), record: alive }));
-    const clear = service.clearRecentWorkers();
-    assert.equal(clear.ok, true);
-    assert.deepEqual(clear.active.map(r => r.sessionId), ['live1']);
-    assert.deepEqual(readdirSync(sessions), ['live1.json']);
-  } else {
-    const live = join(workerDir, 'live-status.json');
-    writeFileSync(live, '{');
-    assert.equal(service.clearRecentWorkers().ok, false);
-    assert.equal(readdirSync(sessions).length, 2);
-    writeFileSync(live, JSON.stringify({ active: [dead, alive], recent: [] }));
-    const clear = service.clearRecentWorkers();
-    assert.equal(clear.ok, true);
-    assert.deepEqual(clear.active.map(r => r.sessionId), ['live1']);
-    assert.deepEqual(readdirSync(sessions), ['live1.json']);
+  const liveHolder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' });
+  try {
+    const dead = { sessionId: 'dead1', status: 'running', pid: 2147483647 };
+    const alive = { sessionId: 'live1', status: 'running', pid: liveHolder.pid };
+    for (const record of [dead, alive]) writeFileSync(join(sessions, record.sessionId + '.json'), JSON.stringify(record));
+    if (hasLiveStatusDir) {
+      const liveDir = join(workerDir, 'live-status');
+      mkdirSync(liveDir, { recursive: true });
+      writeFileSync(join(liveDir, 'dead1.json'), JSON.stringify({ updatedAt: Date.now(), record: { ...dead, status: 'completed' } }));
+      writeFileSync(join(liveDir, 'live1.json'), JSON.stringify({ updatedAt: Date.now(), record: alive }));
+      const clear = service.clearRecentWorkers();
+      assert.equal(clear.ok, true);
+      assert.deepEqual(clear.active.map(r => r.sessionId), ['live1']);
+      assert.deepEqual(readdirSync(sessions), ['live1.json']);
+    } else {
+      const live = join(workerDir, 'live-status.json');
+      writeFileSync(live, '{');
+      assert.equal(service.clearRecentWorkers().ok, false);
+      assert.equal(readdirSync(sessions).length, 2);
+      writeFileSync(live, JSON.stringify({ active: [dead, alive], recent: [] }));
+      const clear = service.clearRecentWorkers();
+      assert.equal(clear.ok, true);
+      assert.deepEqual(clear.active.map(r => r.sessionId), ['live1']);
+      assert.deepEqual(readdirSync(sessions), ['live1.json']);
+    }
+  } finally {
+    liveHolder.kill();
   }
   const common = { target: 'mock::gpt-5.4', prompt: 'hello', cwd: sandbox, dataDir, sessionId: 'test-window',
     providerStore: { resolveModel: () => ({ ok: true, model: 'gpt-5.4', protocol: 'openai' }) },
@@ -445,5 +458,5 @@ try {
   console.log('通过：模块状态、字节级幂等、语法、字符、回执、包路径、模型窗口、会话计费、进程清理、窗口续聊、CSS 载荷、自动压缩与补丁 08-18 回归');
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
-  assert.deepEqual(fingerprint(installed), original, '官方安装目录不得变化');
+  if (original) assert.deepEqual(fingerprint(installed), original, '官方安装目录不得变化');
 }

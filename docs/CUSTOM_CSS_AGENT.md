@@ -35,6 +35,7 @@ Agy Powertools supports persistent, hot-reloaded user CSS stored outside the plu
 | Composer card container | `.surface-composer-card` | Chat input box card. |
 | User message bubble | `[data-testid="user-input-step"]` | User prompt message blocks in conversation view. |
 | Assistant response block | `[data-testid="agent-response"]` | Assistant reply container. |
+| Home screen greeting heading | `[data-testid="home-screen"] h1, [data-testid="home-view"] h1, [data-testid="welcome-screen"] h1` | Welcome heading on the Antigravity start screen (text can also be customized via `custom-i18n.json`). |
 | Powertools management page | `[data-agy-management-page]` | Full Powertools dashboard & settings page. |
 
 ## Common Recipes

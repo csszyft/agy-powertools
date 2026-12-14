@@ -547,7 +547,8 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
     let resolve;
     let reject;
     nextSend = new Promise((success, failure) => { resolve = success; reject = failure; });
-    const promise = method({ cascadeId, clientMessageId, items: messageItems(text) });
+    const items = Array.isArray(text) ? text : messageItems(text);
+    const promise = method({ cascadeId, clientMessageId, items });
     return { resolve, reject, promise };
   }
 
@@ -996,4 +997,68 @@ test('SSH service without a send method can mount later and remount without mixi
   assert.equal(events[2].id, events[3].id);
   ui.dispose();
   assert.equal(second.sendUserCascadeMessage, originalSecond);
+});
+
+test('Issue #606: composerMessageText export, mention/multiline normalization, second-precision timestamps, untracked sends, unload marking, and return-to-chat DOM reconciliation prevent false unconfirmed notices and silent auto-refill', async t => {
+  const ui = createDraftHarness(t);
+  ui.boot();
+  assert.equal(typeof ui.adapter.composerMessageText, 'function');
+
+  // 1. Multiline + whitespace + @mention send matches and clears immediately (no unconfirmed banner)
+  ui.update('@src/app.ts  first line\n\nsecond line  ');
+  ui.fire('keydown', { key: 'Enter' });
+  ui.update('');
+  const mentionSend = ui.send('conv-a', [
+    { chunk: { case: 'context', value: { uri: 'file:///src/app.ts' } } },
+    { chunk: { case: 'text', value: ' first line\nsecond line' } }
+  ]);
+  mentionSend.resolve({});
+  await mentionSend.promise;
+  assert.equal(ui.localText('conv:conv-a'), undefined);
+  assert.equal(ui.diskText('conv:conv-a'), undefined);
+
+  // 2. Untracked send (e.g., button/shortcut missed noteComposerSubmitIntent) still clears saved draft on success
+  ui.update('direct send without keydown');
+  ui.runTimer(400);
+  ui.runTimer(1500);
+  assert.equal(ui.diskText('conv:conv-a'), 'direct send without keydown');
+  const untracked = ui.send('conv-a', 'direct send without keydown');
+  untracked.resolve({});
+  await untracked.promise;
+  assert.equal(ui.localText('conv:conv-a'), undefined);
+  assert.equal(ui.diskText('conv:conv-a'), undefined);
+
+  // 3. Unload while send is in flight marks draft unconfirmed so restart never silently auto-refills
+  ui.update('in-flight before reload');
+  ui.fire('keydown', { key: 'Enter' });
+  ui.update('');
+  ui.send('conv-a', 'in-flight before reload');
+  ui.flushUnload();
+  assert.equal(ui.disk.list()['conv:conv-a'].unconfirmed, true);
+  ui.storage.clear();
+  ui.boot();
+  ui.runTimer(600);
+  assert.equal(ui.composer.editor.textContent, '');
+  assert.match(ui.composer.card.notice.textContent, /无法确认/);
+
+  // 4. Unhooked send + second-precision createdAt (nanos=0, 800ms earlier) + switch away & back clears stale notice
+  const ui2 = createDraftHarness(t);
+  ui2.boot({ withService: false });
+  ui2.update('sent then switched away');
+  ui2.fire('keydown', { key: 'Enter' });
+  ui2.update('');
+  const sentAtTruncated = ui2.now - 800;
+  ui2.setRoute('/c/conv-b');
+  await ui2.refresh();
+  ui2.advance(120001);
+  await ui2.refresh();
+  assert.equal(ui2.disk.list()['conv:conv-a'].unconfirmed, true);
+  ui2.renderMessage('conv-a', 'sent then switched away', { id: 'committed-1', createdAt: sentAtTruncated });
+  ui2.setRoute('/c/conv-a');
+  await ui2.refresh();
+  ui2.runTimer(350);
+  assert.equal(ui2.localText('conv:conv-a'), undefined);
+  assert.equal(ui2.diskText('conv:conv-a'), undefined);
+  assert.equal(ui2.composer.card.notice, undefined);
+  assert.equal(ui2.composer.editor.textContent, '');
 });

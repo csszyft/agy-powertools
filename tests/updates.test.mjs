@@ -1181,6 +1181,7 @@ test('Windows update launches static cmd via Explorer with Node fallback and wai
       ...process.env,
       ELECTRON_RUN_AS_NODE: '1',
       AGY_UPDATE_FROM_CMD: '1',
+      AGY_UPDATE_ALLOW_GIT_HOME: '1',
       NODE_OPTIONS: '--inspect',
       ANTIGRAVITY_CSRF_TOKEN: 'secret'
     }, ...opts
@@ -1193,6 +1194,7 @@ test('Windows update launches static cmd via Explorer with Node fallback and wai
   assert.equal(calls[0].options.env.ELECTRON_RUN_AS_NODE, undefined);
   assert.equal(calls[0].options.env.AGY_UPDATE_FROM_CMD, undefined);
   assert.equal(calls[0].options.env.AGY_UPDATE_DETACH_SELF, undefined);
+  assert.equal(calls[0].options.env.AGY_UPDATE_ALLOW_GIT_HOME, '1');
   assert.equal(calls[0].options.env.ANTIGRAVITY_CSRF_TOKEN, undefined);
   assert.equal(calls[1].command, process.execPath);
   assert.deepEqual(calls[1].args, [scriptPath, planPath]);
@@ -1200,6 +1202,7 @@ test('Windows update launches static cmd via Explorer with Node fallback and wai
   assert.equal(calls[1].options.env.NODE_USE_ENV_PROXY, '0');
   assert.equal(calls[1].options.env.AGY_UPDATE_DETACH_SELF, '1');
   assert.equal(calls[1].options.env.AGY_UPDATE_FROM_CMD, undefined);
+  assert.equal(calls[1].options.env.AGY_UPDATE_ALLOW_GIT_HOME, '1');
   assert.equal(calls[1].options.env.NODE_OPTIONS, undefined);
   assert.equal(calls[1].options.env.ANTIGRAVITY_CSRF_TOKEN, undefined);
 

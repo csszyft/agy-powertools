@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
@@ -646,4 +646,43 @@ test('quota tracker invalidates stale checkpoints on externalAcpQuotaKey change 
   assert.equal(afterAttr.observedRequests, 3);
   assert.ok(afterAttr.estimateUsd > 0);
   assert.ok(afterAttr.estimateTokens > 0);
+});
+
+test('Issue #617: idle quota.observe polls skip rewriting quota-samples.json and quota-snapshots.json while material changes and flush persist immediately', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-idle-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tracker = createQuotaTracker(dir);
+  const samplesPath = join(dir, 'quota-samples.json');
+  const snapshotsPath = join(dir, 'quota-snapshots.json');
+  const base = Date.now();
+  const reset = base + 5 * 3_600_000;
+  const groups = [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.85, resetTimeMs: reset }] }];
+  const reqs = [request(base - 60_000)];
+
+  // First observation writes initial files.
+  tracker.observe(groups, reqs, RATES, base, EMAIL);
+  const firstSamplesMtime = statSync(samplesPath).mtimeMs;
+  const firstSnapshotsMtime = statSync(snapshotsPath).mtimeMs;
+
+  // Repeated idle polls over 4 minutes with unchanged fraction & requests must not rewrite either file.
+  for (let step = 1; step <= 4; step++) {
+    await new Promise(r => setTimeout(r, 15));
+    tracker.observe(groups, reqs, RATES, base + step * 60_000, EMAIL);
+    assert.equal(statSync(samplesPath).mtimeMs, firstSamplesMtime, `quota-samples.json rewritten on idle poll ${step}`);
+    assert.equal(statSync(snapshotsPath).mtimeMs, firstSnapshotsMtime, `quota-snapshots.json rewritten on idle poll ${step}`);
+  }
+
+  // Explicit flush on shutdown persists pending idle timestamp updates once, then becomes a no-op.
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(tracker.flush(base + 240_000), true);
+  const flushedSamplesMtime = statSync(samplesPath).mtimeMs;
+  assert.notEqual(flushedSamplesMtime, firstSamplesMtime);
+  assert.equal(tracker.flush(base + 240_000), false);
+
+  // Material fraction change writes immediately.
+  await new Promise(r => setTimeout(r, 15));
+  const droppedGroups = [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.75, resetTimeMs: reset }] }];
+  tracker.observe(droppedGroups, [...reqs, request(base + 250_000)], RATES, base + 260_000, EMAIL);
+  assert.notEqual(statSync(samplesPath).mtimeMs, flushedSamplesMtime);
+  assert.notEqual(statSync(snapshotsPath).mtimeMs, firstSnapshotsMtime);
 });

@@ -24,6 +24,10 @@ const SCRUB_ENV_PREFIXES = [
   'AGY_UPDATE_',
   'AGY_ONBOARDING_'
 ];
+// The dotfiles Git-root opt-in must reach the update worker; every other AGY_UPDATE_* stays scrubbed.
+const SCRUB_ENV_PRESERVE = new Set([
+  'AGY_UPDATE_ALLOW_GIT_HOME'
+]);
 const CLEAR_PROXY_ENV_UPPER = new Set([
   'HTTP_PROXY',
   'HTTPS_PROXY',
@@ -60,6 +64,7 @@ export function buildWindowsTargetEnv(baseEnv = process.env, spec = { enabled: f
   const env = { ...(baseEnv || {}) };
   for (const key of Object.keys(env)) {
     const upper = key.toUpperCase();
+    if (SCRUB_ENV_PRESERVE.has(upper)) continue;
     if (SCRUB_ENV_EXACT.has(upper) || SCRUB_ENV_PREFIXES.some(prefix => upper.startsWith(prefix))) {
       delete env[key];
     }

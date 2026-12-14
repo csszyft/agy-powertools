@@ -549,6 +549,7 @@ test('PR #171 native host isolates SSH accounts & quota samples, routes all acco
   let aliasScopes = serverScopes;
   let aliasBusy = true;
   let remoteRev = 'initial-ssh-revision';
+  let dashboardCalls = 0;
   const stateRevisions = [];
   let stop;
   try {
@@ -587,6 +588,7 @@ test('PR #171 native host isolates SSH accounts & quota samples, routes all acco
         },
         async accountInspect() { return { credentialScopes: aliasScopes }; },
         async dashboard() {
+          dashboardCalls++;
           return {
             remoteAccount: { email: 'remote@example.com', tokenMtimeMs: now - 30_000 },
             remoteAccountTimeline: [{ email: 'remote@example.com', sinceMs: now - 30_000 }],
@@ -739,6 +741,21 @@ test('PR #171 native host isolates SSH accounts & quota samples, routes all acco
     const remoteQuota = await sshMock.rpc(12, quota('gemini-remote', 'remote@example.com'));
     assert.equal(remoteQuota.estimates[0].observedRequests, 1);
     await aliasMock.rpc(13, quota('gemini-alias', 'remote@example.com'));
+    const callsBeforeCycles = dashboardCalls;
+    const cyclesRequest = { method: 'quota.cycles', accountKey: 'remote@example.com', window: '5h' };
+    const cycles = await sshMock.rpc(1001, cyclesRequest);
+    assert.deepEqual(cycles.current.map(row => row.bucketId), ['gemini-remote']);
+    assert.equal(cycles.revision, remoteQuota.quotaCycleRevision);
+    assert.equal(remoteQuota.quotaCycleHost, sshHostScope('myserver'));
+    assert.equal((await sshMock.rpc(1002, { method: 'quota.history' })).quotaCycleRevision, cycles.revision);
+    assert.deepEqual(await sshMock.rpc(1003, { ...cyclesRequest, knownRevision: cycles.revision }), { revision: cycles.revision, unchanged: true });
+    assert.deepEqual((await aliasMock.rpc(1004, cyclesRequest)).current.map(row => row.bucketId), ['gemini-alias']);
+    assert.deepEqual((await localMock.rpc(1005, cyclesRequest)).current, []);
+    assert.match((await unresolvedMock.rpc(1006, cyclesRequest)).error, /SSH/);
+    assert.match((await sshMock.rpc(1007, { ...cyclesRequest, accountKey: ' ', knownRevision: cycles.revision })).error, /账号/);
+    assert.match((await sshMock.rpc(1008, { ...cyclesRequest, window: 'monthly' })).error, /窗口/);
+    assert.equal((await sshMock.rpc(1009, { ...cyclesRequest, window: undefined })).retentionDays, 1095);
+    assert.equal(dashboardCalls, callsBeforeCycles);
     assert.deepEqual(JSON.parse(readFileSync(join(dir, 'account-timeline.json'), 'utf8')).map(row => row.email), ['local@example.com']);
     for (const [host, id] of [['myserver', 'gemini-remote'], ['alias', 'gemini-alias']]) {
       const samples = JSON.parse(readFileSync(join(dir, 'ssh-quota', sshHostScope(host), 'quota-samples.json'), 'utf8'));

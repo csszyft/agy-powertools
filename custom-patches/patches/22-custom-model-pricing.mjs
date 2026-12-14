@@ -333,7 +333,45 @@ export function createQuotaTracker(directory) {`;
     });
   }
 
-  // Main 基线（v2.20.0）：使用 segCostComplete 与旧版 recoverCheckpoint
+  // Main 基线（v2.20.0+）：使用 segCostComplete 与旧版/新版 recoverCheckpoint
+  const mainRecoverV1 = `              const recovered = recomputed.observedTokens >= cp.observedTokens && (
+                recomputed.observedRequests > cp.observedRequests ||
+                (recomputed.observedRequests === cp.observedRequests && (
+                  Math.abs(recomputed.observedCost - cp.observedCost) > 1e-9 ||
+                  recomputed.unpricedRequests !== (cp.unpricedRequests ?? 0)
+                ))
+              );
+              return recovered
+                ? { ...cp, ...recomputed, ...(sharedQuotaPool ? { sharedQuotaPool: true } : {}) }
+                : cp;`;
+  const mainRecoverV1Replacement = `              const recovered = recomputed.observedTokens >= cp.observedTokens && (
+                recomputed.observedRequests > cp.observedRequests ||
+                (recomputed.observedRequests === cp.observedRequests && (
+                  Math.abs(recomputed.observedCost - cp.observedCost) > 1e-9 ||
+                  recomputed.unpricedRequests !== (cp.unpricedRequests ?? 0) ||
+                  (currentPriceBasis && cp.priceBasis !== currentPriceBasis)
+                ))
+              );
+              return recovered
+                ? { ...cp, ...recomputed, ...(currentPriceBasis ? { priceBasis: currentPriceBasis } : {}), ...(sharedQuotaPool ? { sharedQuotaPool: true } : {}) }
+                : cp;`;
+  const mainRecoverV2 = `              const recovered = recomputed.observedRequests > cp.observedRequests ||
+                Math.abs(recomputed.observedCost - cp.observedCost) > 1e-9 ||
+                recomputed.unpricedRequests !== (cp.unpricedRequests ?? 0);
+              return recovered
+                ? { ...cp, ...recomputed, ...(sharedQuotaPool ? { sharedQuotaPool: true } : {}) }
+                : cp;`;
+  const mainRecoverV2Replacement = `              const recovered = recomputed.observedRequests > cp.observedRequests ||
+                Math.abs(recomputed.observedCost - cp.observedCost) > 1e-9 ||
+                recomputed.unpricedRequests !== (cp.unpricedRequests ?? 0) ||
+                (currentPriceBasis && cp.priceBasis !== currentPriceBasis);
+              return recovered
+                ? { ...cp, ...recomputed, ...(currentPriceBasis ? { priceBasis: currentPriceBasis } : {}), ...(sharedQuotaPool ? { sharedQuotaPool: true } : {}) }
+                : cp;`;
+  const [mainRecoverTarget, mainRecoverReplacement] = text.includes(mainRecoverV2)
+    ? [mainRecoverV2, mainRecoverV2Replacement]
+    : [mainRecoverV1, mainRecoverV1Replacement];
+
   return applyAnchorEdits(text, {
     marker,
     edits: [
@@ -365,27 +403,8 @@ export function createQuotaTracker(directory) {`;
       ],
       [
         'quota-main-recover-cp-price-basis',
-        `              const recovered = recomputed.observedTokens >= cp.observedTokens && (
-                recomputed.observedRequests > cp.observedRequests ||
-                (recomputed.observedRequests === cp.observedRequests && (
-                  Math.abs(recomputed.observedCost - cp.observedCost) > 1e-9 ||
-                  recomputed.unpricedRequests !== (cp.unpricedRequests ?? 0)
-                ))
-              );
-              return recovered
-                ? { ...cp, ...recomputed, ...(sharedQuotaPool ? { sharedQuotaPool: true } : {}) }
-                : cp;`,
-        `              const recovered = recomputed.observedTokens >= cp.observedTokens && (
-                recomputed.observedRequests > cp.observedRequests ||
-                (recomputed.observedRequests === cp.observedRequests && (
-                  Math.abs(recomputed.observedCost - cp.observedCost) > 1e-9 ||
-                  recomputed.unpricedRequests !== (cp.unpricedRequests ?? 0) ||
-                  (currentPriceBasis && cp.priceBasis !== currentPriceBasis)
-                ))
-              );
-              return recovered
-                ? { ...cp, ...recomputed, ...(currentPriceBasis ? { priceBasis: currentPriceBasis } : {}), ...(sharedQuotaPool ? { sharedQuotaPool: true } : {}) }
-                : cp;`
+        mainRecoverTarget,
+        mainRecoverReplacement
       ],
       [
         'quota-main-match-price-basis',

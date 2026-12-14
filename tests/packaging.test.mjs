@@ -360,6 +360,20 @@ test('package manifest includes and requires all Prompt Library files', () => {
   }
 });
 
+test('quota cycle archive is required in the runtime package', () => {
+  const path = 'lib/quota-cycle-history.mjs';
+  assert.ok(bundle.files.some(file => file.path === path));
+  assert.throws(() => validatePackage({ ...bundle, files: bundle.files.filter(file => file.path !== path) }), /quota-cycle-history/);
+});
+
+test('quota history translations are required in both the package and updater bootstrap', () => {
+  const path = 'lib/locales/quota-cycles.mjs';
+  assert.ok(bundle.files.some(file => file.path === path));
+  assert.throws(() => validatePackage({ ...bundle, files: bundle.files.filter(file => file.path !== path) }), /quota-cycles/);
+  const bootstrap = readFileSync(join(repoRoot, 'lib', 'update-manager.mjs'), 'utf8');
+  assert.match(bootstrap, /'locales\/quota-cycles'/);
+});
+
 test('PR #196 package manifest includes lib/prompt-enhancer.mjs and validatePackage enforces it as required', () => {
   const paths = new Set(bundle.files.map(f => f.path));
   assert.equal(paths.has('lib/prompt-enhancer.mjs'), true);

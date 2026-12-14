@@ -1562,3 +1562,56 @@ test('refreshActive skips redundant db-events-cache dirty flushes and reuses cac
   assert.equal(refreshed.requests[0].id, cachedReqId);
   assert.equal(statSync(cachePath).mtimeMs, initialCacheMtime);
 });
+
+test('Issue #617: idle polling across multiple 5-minute intervals and unchanged WAL ticks skip rewriting usage-history-cache.json and db-events-cache.json', async t => {
+  const profile = mkdtempSync(join(tmpdir(), 'agy-idle-write-amp-'));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const id = 'idle-conv';
+  const sec = Math.floor(now / 1000) - 120;
+  writeSyntheticConversationDb(profile, id, { requestId: 'req-idle-1', inTok: 400, outTok: 60, sec });
+
+  const pluginDataDir = join(profile, 'plugin_data', 'agy-powertools');
+  const archivePath = join(pluginDataDir, 'usage-history-cache.json');
+  const dbCachePath = join(pluginDataDir, 'db-events-cache.json');
+  const walPath = join(profile, 'conversations', `${id}.db-wal`);
+  const options = { includeCli: false, maxAgeMs: 0, scanProcesses: false };
+
+  // Cold scan builds initial caches.
+  assert.equal(usageDashboard(profile, options).requests.length, 1);
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  const initialArchiveMtime = statSync(archivePath).mtimeMs;
+  const initialDbCacheMtime = statSync(dbCachePath).mtimeMs;
+
+  // Advance across three 5-minute intervals while idle (including WAL stamp ticks with unchanged events).
+  for (let i = 1; i <= 3; i++) {
+    await new Promise(r => setTimeout(r, 20));
+    now += 310_000;
+    writeFileSync(walPath, Buffer.alloc(32 + i, i));
+    const idleRes = usageDashboard(profile, { ...options, refreshActive: true });
+    await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+    assert.equal(idleRes.requests.length, 1);
+    assert.equal(statSync(archivePath).mtimeMs, initialArchiveMtime, `usage-history-cache.json must not rewrite on idle cycle ${i}`);
+    assert.equal(statSync(dbCachePath).mtimeMs, initialDbCacheMtime, `db-events-cache.json must not rewrite on unchanged WAL cycle ${i}`);
+  }
+
+  // Once a real new event arrives and 5 minutes pass, both caches flush once and then go idle again.
+  await new Promise(r => setTimeout(r, 20));
+  writeSyntheticConversationDb(profile, id, { requestId: 'req-idle-2', inTok: 900, outTok: 120, sec: Math.floor(now / 1000) });
+  now += 310_000;
+  const updated = usageDashboard(profile, { ...options, refreshActive: true });
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.equal(updated.requests[0].id, 'req-idle-2');
+  const updatedArchiveMtime = statSync(archivePath).mtimeMs;
+  const updatedDbCacheMtime = statSync(dbCachePath).mtimeMs;
+  assert.notEqual(updatedArchiveMtime, initialArchiveMtime);
+  assert.notEqual(updatedDbCacheMtime, initialDbCacheMtime);
+
+  await new Promise(r => setTimeout(r, 20));
+  now += 310_000;
+  usageDashboard(profile, { ...options, refreshActive: true });
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.equal(statSync(archivePath).mtimeMs, updatedArchiveMtime);
+  assert.equal(statSync(dbCachePath).mtimeMs, updatedDbCacheMtime);
+});

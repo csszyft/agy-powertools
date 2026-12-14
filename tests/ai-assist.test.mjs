@@ -2120,7 +2120,8 @@ test('Issue #524: reasoning-only streams retry once and empty translations never
     dataDir: dir,
     fetcher: async (_url, init) => {
       const body = JSON.parse(init.body);
-      const source = body.messages.find(message => message.role === 'user').content;
+      // Thinking traces reach the model inside <source_text>, so unwrap before matching.
+      const source = body.messages.find(message => message.role === 'user').content.replace(/^<source_text>|<\/source_text>$/g, '');
       requests.push([source, body.stream]);
       if (body.stream) {
         return makeWebStreamResponse([
@@ -6863,6 +6864,11 @@ test('intent prediction honors explicit effort and negotiates GPT 6 auto effort 
   assert.equal(auto.result.ok, true);
   assert.equal(auto.bodies[0].reasoning_effort, 'low');
   assert.equal(auto.bodies[0].temperature, undefined);
+
+  const astra = await predict({ model: 'relay/gpt-6.3-astra' });
+  assert.equal(astra.result.ok, true);
+  assert.equal(astra.bodies[0].reasoning_effort, 'low');
+  assert.equal(astra.bodies[0].max_completion_tokens ?? astra.bodies[0].max_tokens, 1024);
 
   const unsupported = await predict({ reject: [
     { param: 'reasoning_effort', code: 'unsupported_value', message: 'Effort none is unsupported' },

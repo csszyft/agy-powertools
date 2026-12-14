@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.39%2B-0f172a" height="20" alt="Antigravity 2.33-2.39+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -325,6 +325,33 @@ sh ./install.sh
 
 ## 変更履歴
 
+### v2.21.0-beta.9
+
+**新機能**
+- **quota** アカウントと利用枠ページに折りたたみ可能な「プラン利用枠の推移」棒グラフを追加し、折りたたみ時は前周期の推定値を表示、展開時は週間または 5 時間ごとの推定金額とトークン数を比較できるようになりました (#620)
+
+**不具合修正**
+- **macos** macOS で自動再起動やアカウント切り替えを行う際にデバッグポートとプロキシ引数が失われて再起動を繰り返す問題を修正しました (#623)
+- **perf** 入力欄の動作ライト演出について、タブ非表示や画面外スクロール、ウィンドウ非アクティブ時に描画を停止しフレームレート上限に従うことで GPU 負荷を下げました (#625)
+
+### v2.21.0-beta.8
+
+**新機能**
+- **usage** Kettu が管理する Antigravity セッションを自動検出し、アカウントごとに使用量を集計できるようになりました (#612)
+- **update** `~/.gemini` が dotfiles の Git リポジトリの場合でも、環境変数でプラグイン更新を許可できるようになりました (#607, #616)
+
+**不具合修正**
+- **ui** 数値範囲などの単一チルダで囲まれた文字が誤って取り消し線になる問題を修正し、通常の二重チルダ取り消し線を維持しました (#618)
+- **perf** アイドル中に使用量キャッシュやクォータ記録ファイルが繰り返し全量書き換えされる問題を抑えました (#617)
+- **usage** 新版 Orca の複数セッションディレクトリを単一ソースに統合し、履歴セッションのアカウント帰属を補完しました (#608, #609)
+- **composer** ローカルのテキスト、コード、ログファイルを貼り付けた際も標準のドラッグ＆ドロップと同様にパス参照へ変換するようにしました (#597)
+- **drafts** 送信確認の照合条件を見直し、送信済みメッセージの自動再入力を止めて誤警告や下書き重複を減らしました (#606)
+- **translation** 思考プロセス翻訳の原文を隔離して異常出力を除外し、指示誤認やキャッシュ汚染を防ぎました (#604, #610)
+- **subagents** GPT-6.3 Astra で persistent 思考レベルを選択できるようにし、軽量推論の自動判定にも対応しました (#605, #613)
+- **i18n** カスタム辞書（`custom-i18n.json`）がホーム画面のあいさつ文と候補に反映されない問題を修正しました (#614)
+- **windows** Windows のユーザー名に日本語や括弧が含まれる場合にプロセス検出が失敗する問題を修正しました (#606, #615)
+- **privacy** Basic 認証ヘッダーとシークレットアクセスキーのマスク処理を追加しました (#570, #571)
+
 ### v2.21.0-beta.7
 
 **新機能**
@@ -344,6 +371,9 @@ sh ./install.sh
 - **ui** 下部の数値の位置を安定させ、サイドバーにテーマ色を反映し、統計の文字サイズを標準メニューに合わせました (#569, #596, #601)
 - **drafts** 古い下書きによる上書きや削除後の復活を防ぎ、長すぎる入力では直前の保存内容を維持します。送信結果が不明な場合は手動で復元できます (#580)
 - **prompts** 読み込めないプロンプト集を保護し、変換確定時の誤操作を防ぎ、実際に取り込んだ件数を表示します (#577)
+
+<details>
+<summary>v2.21.0-beta.6 / v2.20.0</summary>
 
 ### v2.21.0-beta.6
 
@@ -373,9 +403,6 @@ sh ./install.sh
 - **outline** インライン編集や巻き戻しを含む会話で、概要とサイドバーのナビゲーションドットがずれる問題を修正しました（#561）
 - **quota** サンプルが多いときに週間クォータの 100% 推定値が大きく低く出る問題を修正しました（#548）
 - **subagents** 外部サブエージェントのコンテキスト圧縮とツール呼び出し形式エラー時の再試行に上限を設け、MCP ホストが予期せず終了しても親の会話が起こされるようにしました（PR #543、PR #556）
-
-<details>
-<summary>v2.21.0-beta.4 / v2.20.0</summary>
 
 ### v2.21.0-beta.4
 

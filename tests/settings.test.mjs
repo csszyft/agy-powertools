@@ -1880,7 +1880,7 @@ test('Animation frame rate persists and rejects values outside the menu', () => 
 });
 
 test('Issue #228: externalWorkerEffort defaults safely, stays portable, syncs externalCodexEffort, migrates legacy settings, and rejects invalid values', () => {
-  assert.deepEqual([...EXTERNAL_WORKER_EFFORTS], ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  assert.deepEqual([...EXTERNAL_WORKER_EFFORTS], ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
   assert.equal(DEFAULT_SETTINGS.externalWorkerEffort, '');
   assert.equal(NON_PORTABLE_SETTING_KEYS.has('externalWorkerEffort'), false, 'externalWorkerEffort must be portable');
   assert.equal(NON_PORTABLE_SETTING_KEYS.has('externalCodexEffort'), true, 'externalCodexEffort remains non-portable');
@@ -1901,7 +1901,7 @@ test('Issue #228: externalWorkerEffort defaults safely, stays portable, syncs ex
     assert.equal(migrated.externalCodexEffort, 'xhigh');
 
     // Setting externalWorkerEffort accepts all superset values, trims whitespace, and syncs externalCodexEffort
-    for (const level of ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
+    for (const level of ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']) {
       const updated = store.set({ externalWorkerEffort: `  ${level}  ` });
       assert.equal(updated.externalWorkerEffort, level);
       assert.equal(updated.externalCodexEffort, level);

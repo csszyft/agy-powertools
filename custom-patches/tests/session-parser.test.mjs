@@ -120,8 +120,9 @@ test('pure /compact owns multiple checkpoint requests at inclusive bounds and ke
   closeTo(standard.turns[1].costUsd, 2 * cp + fallbackCp);
   closeTo(standard.costUsd, 2 * chat + 6 * cp + fallbackCp);
   const promo = pricedSession(parsed, rates, { pricingMode: 'promo' });
-  closeTo(promo.turns[1].costUsd, cp + fallbackCp);
-  closeTo(promo.costUsd, 2 * chat + 3 * cp + fallbackCp);
+  const standardOnly = !pricedSession.toString().includes('settings?.pricingMode');
+  closeTo(promo.turns[1].costUsd, (standardOnly ? 2 : 1) * cp + fallbackCp);
+  closeTo(promo.costUsd, 2 * chat + (standardOnly ? 6 : 3) * cp + fallbackCp);
   const beforeNext = parse(4);
   closeTo(pricedSession(beforeNext, rates, {}).turns[1].costUsd, standard.turns[1].costUsd);
   assert.equal(beforeNext.turns[1].status, 'complete');

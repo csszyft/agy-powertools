@@ -1070,6 +1070,8 @@ test('dashboard RPC skips retransmitting row arrays when knownDataVersion matche
 
   const second = await rpc('dashboard', undefined, { force: false, knownDataVersion: first.dataVersion });
   assert.equal(second.unchanged, true);
+  assert.ok(first.quotaCycleRevision);
+  assert.equal(second.quotaCycleRevision, first.quotaCycleRevision);
   assert.equal(second.dataVersion, first.dataVersion);
   assert.equal(second.totalRequests, first.totalRequests);
   assert.equal(second.totalErrors, first.totalErrors);
@@ -1441,7 +1443,7 @@ test('nativeSource closed-scope boot uses cached fast bridge when valid and fall
   const stubBundle = {
     dashboard: 'const modelIdentity=0,timestampToMs=0,resolveWeeklyQuotaWindow=0,dateRange=0,summarizeRequests=0,overviewSummaryRangeKey=0,subscriptionIdentity=0,cacheObservation=0,distributionModels=0,summarizeDevices=0,distributionDevices=0,projectIdentity=0,summarizeProjects=0,distributionProjects=0,annotateCacheAnomalies=0,isBufferedTailFlush=0,resolveRequestSpeed=0,robustPeakTps=0,classifyModelRouting=0,extractAccountSwitchTimestamps=0,annotateModelRoutingSwitches=0,summarizeResponseModels=0,summarizeModelVariants=0,encodeCompactRows=0,decodeCompactRows=0;',
     cache: '',
-    accountHelpers: 'const resolveCurrentAccount=0,quotaGroupMeta=0,resolveModelQuotaGroup=0,accountBucketStatus=0,summarizeAccountQuota=0,formatRelativeTime=0,formatResetCountdown=0,formatCompactCountdown=0,accountInitials=0,selectAutoSwitchCandidate=0,weeklyPaceSummary=0,buildBurnCurveSparkline=0,formatBurnSpan=0;',
+    accountHelpers: 'const resolveCurrentAccount=0,quotaGroupMeta=0,resolveModelQuotaGroup=0,accountBucketStatus=0,summarizeAccountQuota=0,formatRelativeTime=0,formatResetCountdown=0,formatCompactCountdown=0,accountInitials=0,selectAutoSwitchCandidate=0,weeklyPaceSummary=0,buildBurnCurveSparkline=0,formatBurnSpan=0,buildQuotaCapacityChart=()=>({});',
     zhTw: 'const toZhTw=0;',
     promptEnhanceHotkey: 'const DEFAULT_PROMPT_ENHANCE_HOTKEY=0,validatePromptEnhanceHotkey=0,normalizePromptEnhanceHotkey=0,isValidPromptEnhanceHotkey=0,parsePromptEnhanceHotkey=0,formatPromptEnhanceHotkey=0,capturePromptEnhanceHotkeyEvent=0,matchPromptEnhanceHotkey=0;',
     bindings: 'globalThis.__agyResolveNativeBindings = (...args) => globalThis.__testResolve(...args);',
@@ -1487,6 +1489,7 @@ test('nativeSource closed-scope boot uses cached fast bridge when valid and fall
     ctx.top = ctx;
     ctx.globalThis = ctx;
     runInNewContext(`${lexicalSetup}\n${src}`, ctx);
+    assert.equal(typeof ctx.__agyAccounts.buildQuotaCapacityChart, 'function');
     for (let i = 0; i < 40 && !ctx.__agyMounted && !ctx.__agyCompatibilityError; i += 1) {
       await new Promise(r => setTimeout(r, 10));
     }

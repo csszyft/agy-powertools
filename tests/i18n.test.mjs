@@ -787,6 +787,31 @@ import { nativeSource, swarmI18nSource } from '../lib/native-host.mjs';
 
 const packLanguages = SUPPORTED_LANGUAGES.filter(language => getLocalePack(language));
 
+test('quota capacity locale module is included in each updater locale pack', async () => {
+  const { quotaCycleUiEntries } = await import('../lib/locales/quota-cycles.mjs');
+  const expected = Object.keys(quotaCycleUiEntries('fr'));
+  assert.deepEqual(expected, [
+    'Plan quota history', 'Weekly quota', '5-hour quota', 'Estimated cost',
+    'Estimated tokens', 'Model pool', 'Plan tier changed', 'Pricing changed',
+    'Usage sources changed', 'Some usage was not recorded', 'For reference only', 'Promotional pricing',
+    'Recorded usage', 'Previous comparable cycle', 'Some models lack pricing. Cost estimates are unavailable.', 'No cycles recorded yet',
+    'Last cycle'
+  ]);
+  assert.equal(toZhTw('上周期'), '上週期');
+  for (const language of packLanguages) {
+    for (const key of ['All', '7d', 'Requests', 'Account']) assert.ok(getLocalePack(language).uiEntries[key]?.trim(), `${language}: ${key}`);
+  }
+  for (const language of packLanguages) {
+    const entries = quotaCycleUiEntries(language);
+    assert.deepEqual(Object.keys(entries), expected);
+    for (const [key, value] of Object.entries(entries)) {
+      assert.ok(value?.trim() && value !== key, `${language}: ${key}`);
+      assert.equal(getLocalePack(language).uiEntries[key], value, `${language}: ${key}`);
+      assert.doesNotMatch(value, /[\u00b7\u2022\u2027\u30fb]/);
+    }
+  }
+});
+
 test('the standard API cost tooltip is localized in all 13 languages without middle dots', () => {
   const zh = '按官方公开 API 标准单价估算等效费用。订阅账单独立计算。';
   const en = 'Estimated API-equivalent cost using official public API list rates. Subscription billing is separate.';
@@ -3978,8 +4003,8 @@ test('External ACP discovery UI strings localize across all 13 languages without
     ['外部 ACP', 'External ACP'],
     ['合并统计外部 Antigravity ACP 用量', 'Merge external Antigravity ACP usage'],
     [
-      '默认关闭。自动发现本机 T3 Code、Orca、Zed、OpenCode 等外部 Antigravity ACP 客户端，只读读取本地登录邮箱自动计入对应账号额度。',
-      'Off by default. Auto-discovers local Antigravity ACP clients (T3 Code, Orca, Zed, OpenCode, etc.) and reads local login email offline to include them in each account quota calculation.'
+      '默认关闭。自动发现本机 T3 Code、Orca、Kettu、Zed、OpenCode 等外部 Antigravity ACP 客户端，只读读取本地登录邮箱自动计入对应账号额度。',
+      'Off by default. Auto-discovers local Antigravity ACP clients (T3 Code, Orca, Kettu, Zed, OpenCode, etc.) and reads local login email offline to include them in each account quota calculation.'
     ],
     ['已发现的外部 ACP 来源', 'Discovered external ACP sources'],
     ['自定义目录', 'Custom directory'],
@@ -4658,4 +4683,73 @@ test('live mid-flight steering strings localize cleanly across all 13 languages 
   ]) {
     assert.ok(panels.includes(testId), `native-panels.js must render ${testId}`);
   }
+});
+
+test('Issue #614: custom-i18n.json overrides home screen greetings and suggestions before localizeHome defaults', () => {
+  const makeEl = selectors => ({
+    nodeType: 1,
+    isConnected: true,
+    closest(selector) { return selector.split(',').some(part => selectors.includes(part.trim())) ? this : null; },
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    setAttribute() {},
+    removeAttribute() {}
+  });
+  const textNode = (nodeValue, parentElement) => ({ nodeType: 3, nodeValue, parentElement, isConnected: true });
+  const homeHeadingEl = makeEl(['[data-testid="home-screen"]', 'h1']);
+  const homeBtnEl = makeEl(['[data-testid="suggested-actions-section"]', 'button']);
+  const responseEl = makeEl(['h1', '[data-testid="agent-response"]']);
+  const nodes = [
+    textNode('Welcome back, Alice. Where should we pick up?', homeHeadingEl),
+    textNode('Welcome back, Bob. Where should we pick up?', homeHeadingEl),
+    textNode('Good to see you, Bob. What\u2019s next?', homeHeadingEl),
+    textNode('Good to see you', homeHeadingEl),
+    textNode('Build me a web app', homeBtnEl),
+    textNode('Welcome back, Alice. Where should we pick up?', responseEl)
+  ];
+  const doc = {
+    nodeType: 9,
+    body: makeEl(['body']),
+    createTreeWalker() {
+      let i = 0;
+      return { nextNode: () => nodes[i++] || null };
+    },
+    querySelectorAll: () => []
+  };
+  const context = vm.createContext({
+    document: doc,
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    __agyToZhTw: toZhTw,
+    __agyLocalePack: getLocalePack('fr'),
+    __agyCustomI18n: {
+      'Welcome back, Alice. Where should we pick up?': '欢迎回来，爱丽丝！今天开工',
+      'Welcome back, $1. Where should we pick up?': '你好 $1，今天准备做点什么？',
+      "Good to see you, $1. What's next?": '再次见面，$1，下一步做什么？',
+      'Good to see you': '见到你真好',
+      'Build me a web app': '帮我写一个自定义网页'
+    }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const loc = context.__agyLocalization;
+  loc.apply('zh-CN', false, true);
+
+  assert.equal(nodes[0].nodeValue, '欢迎回来，爱丽丝！今天开工');
+  assert.equal(nodes[1].nodeValue, '你好 Bob，今天准备做点什么？');
+  assert.equal(nodes[2].nodeValue, '再次见面，Bob，下一步做什么？');
+  assert.equal(nodes[3].nodeValue, '见到你真好');
+  assert.equal(nodes[4].nodeValue, '帮我写一个自定义网页');
+  assert.equal(nodes[5].nodeValue, 'Welcome back, Alice. Where should we pick up?');
+
+  // zh-TW converts custom greeting and French also honors custom-i18n.json
+  loc.apply('zh-TW', false, true);
+  assert.equal(nodes[3].nodeValue, toZhTw('见到你真好'));
+  loc.apply('fr', false, true);
+  assert.equal(nodes[4].nodeValue, '帮我写一个自定义网页');
+
+  // Hot-reload update via rescan()
+  context.__agyCustomI18n = { 'Good to see you': '每日加油' };
+  loc.apply('zh-CN', false, true);
+  assert.equal(nodes[3].nodeValue, '每日加油');
+  assert.equal(nodes[0].nodeValue, '欢迎回来，Alice。要从哪里继续？');
 });

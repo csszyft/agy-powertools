@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.39%2B-0f172a" height="20" alt="Antigravity 2.33-2.39+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -325,6 +325,33 @@ sh ./install.sh
 
 ## 변경 이력
 
+### v2.21.0-beta.9
+
+**새 기능**
+- **quota** 계정 및 할당량 페이지에 접을 수 있는 요금제 할당량 추이 막대 차트를 추가해, 접힌 상태에서는 이전 주기 추정치를 표시하고 펼치면 주간 또는 5시간 단위 비용과 토큰 추정치를 비교할 수 있습니다 (#620)
+
+**버그 수정**
+- **macos** macOS에서 자동 재시작이나 계정 전환 시 디버그 포트와 프록시 실행 인수가 유실되어 반복 재시작되는 문제를 수정했습니다 (#623)
+- **perf** 탭이 숨겨지거나 화면 밖으로 스크롤되거나 창 포커스를 잃었을 때 입력창 작업 광선 애니메이션을 일시 중지하고 프레임 속도 제한을 따르도록 하여 GPU 사용량을 줄였습니다 (#625)
+
+### v2.21.0-beta.8
+
+**새 기능**
+- **usage** Kettu가 관리하는 Antigravity 세션을 자동 탐색하고 계정별로 사용량을 귀속합니다 (#612)
+- **update** `~/.gemini`가 dotfiles Git 저장소일 때도 환경 변수로 플러그인 업데이트를 허용할 수 있습니다 (#607, #616)
+
+**버그 수정**
+- **ui** 숫자 범위 등 단일 물결표 사이의 텍스트가 취소선으로 잘못 표시되는 문제를 수정하고 표준 이중 물결표 취소선은 유지합니다 (#618)
+- **perf** 유휴 상태에서 사용량 캐시와 할당량 샘플 파일이 반복적으로 전체 덮어쓰기되는 현상을 줄였습니다 (#617)
+- **usage** 최신 Orca의 여러 세션 디렉터리를 단일 소스로 통합하고 기록된 세션의 계정 귀속을 복원했습니다 (#608, #609)
+- **composer** 로컬 텍스트, 코드, 로그 파일을 붙여넣을 때도 기본 드래그 앤 드롭과 같이 경로 참조로 변환합니다 (#597)
+- **drafts** 전송 확인 대조를 완화하고 이미 보낸 메시지의 자동 재입력을 막아 오탐 경고와 초안 중복을 줄였습니다 (#606)
+- **translation** 사고 과정 번역의 원문을 격리하고 비정상 출력을 걸러내어 지시 오인과 캐시 오염을 방지합니다 (#604, #610)
+- **subagents** GPT-6.3 Astra에서 persistent 추론 단계를 선택할 수 있게 하고 경량 추론 자동 감지에 추가했습니다 (#605, #613)
+- **i18n** 사용자 정의 사전(`custom-i18n.json`)이 홈 화면 인사말과 제안 문구에 적용되지 않던 문제를 수정했습니다 (#614)
+- **windows** Windows 사용자 이름에 한글이나 괄호가 포함된 경우 프로세스 감지가 실패하던 문제를 수정했습니다 (#606, #615)
+- **privacy** Basic 인증 헤더와 비밀 액세스 키 마스킹 처리를 추가했습니다 (#570, #571)
+
 ### v2.21.0-beta.7
 
 **새 기능**
@@ -344,6 +371,9 @@ sh ./install.sh
 - **ui** 하단 숫자 위치를 고정하고 사이드바에 테마 색상을 적용하며 통계 글자 크기를 기본 메뉴와 맞췄습니다 (#569, #596, #601)
 - **drafts** 이전 초안의 덮어쓰기와 삭제 후 복원을 방지하고 긴 입력은 마지막 저장본을 유지하며 전송 여부가 불분명하면 수동 복구할 수 있습니다 (#580)
 - **prompts** 읽기 오류가 있는 프롬프트 라이브러리를 보호하고 문자 조합 중 잘못된 실행을 막으며 실제 가져온 개수를 표시합니다 (#577)
+
+<details>
+<summary>v2.21.0-beta.6 / v2.20.0</summary>
 
 ### v2.21.0-beta.6
 
@@ -373,9 +403,6 @@ sh ./install.sh
 - **outline** 인라인 편집이나 되돌리기가 있는 대화에서 개요와 사이드바의 탐색 점이 어긋나던 문제를 수정했습니다 (#561)
 - **quota** 샘플이 많을 때 주간 할당량 100% 추정치가 지나치게 낮게 나오던 문제를 수정했습니다 (#548)
 - **subagents** 외부 서브에이전트의 컨텍스트 압축 및 잘못된 도구 호출 재시도에 상한을 두고, MCP 호스트가 예기치 않게 종료되어도 상위 대화가 계속 알림을 받도록 했습니다 (PR #543, PR #556)
-
-<details>
-<summary>v2.21.0-beta.4 / v2.20.0</summary>
 
 ### v2.21.0-beta.4
 

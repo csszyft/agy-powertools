@@ -784,3 +784,38 @@ test('ExternalAcpSourcesManager quota toggle button binds, excludes, and restore
   assert.deepEqual({ ...ui.currentOpts.externalAcpQuotaEmails }, { 'acp-111111111111': '__none__' });
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.textOf(tree)), false);
 });
+
+test('ExternalAcpSourcesManager displays aggregated Orca sessionCount and multi-account detectedEmails cleanly', async () => {
+  const discovered = [
+    {
+      id: 'acp-999999999999',
+      dataDir: '/Users/alice/Library/Application Support/orca/agy-sessions',
+      source: 'orca',
+      label: 'Orca',
+      origin: 'preset',
+      detectedEmail: 'bob@example.com',
+      detectedEmails: ['alice@example.com', 'bob@example.com'],
+      accountEmail: 'bob@example.com',
+      quotaOverride: '',
+      enabled: true,
+      sessionCount: 93
+    }
+  ];
+  const ui = createPanelsContext({
+    settings: { includeExternalAcp: true },
+    listAcpSources: async () => ({ sources: discovered })
+  });
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-features').props.onClick();
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-acp-sources-refresh').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+
+  const row = ui.find(tree, 'agy-acp-source-acp-999999999999');
+  assert.ok(row);
+  assert.match(ui.textOf(row), /agy-sessions \(93\)/);
+  assert.match(ui.textOf(ui.find(tree, 'agy-acp-source-email-acp-999999999999')), /alice@example\.com \(一致, 2 账号\)/);
+  assert.equal(ui.find(tree, 'agy-acp-source-quota-toggle-acp-999999999999').props['data-active'], 'true');
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.textOf(tree)), false);
+});

@@ -8,7 +8,7 @@
     <a href="https://github.com/csszyft/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/csszyft/agy-powertools?include_prereleases&label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/csszyft/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/csszyft/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.39%2B-0f172a" height="20" alt="Antigravity 2.33-2.39+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -325,6 +325,33 @@ sh ./install.sh
 
 ## 更新日志
 
+### v2.21.0-beta.9
+
+**新功能**
+- **quota** 账号与额度页新增可折叠的「套餐额度变化」柱状图，默认收起并显示上周期推算额度，展开后可按周或 5 小时周期对比历次周期的推算金额与 Token (#620)
+
+**问题修复**
+- **macos** 修复 macOS 自动重启或切号后丢失调试端口与代理参数，导致客户端反复重启的问题 (#623)
+- **perf** 输入框工作流光在标签页隐藏、滚出视野或窗口失焦时暂停渲染并遵循帧率限制，降低 GPU 占用 (#625)
+
+### v2.21.0-beta.8
+
+**新功能**
+- **usage** 支持自动发现 Kettu 托管的 Antigravity 会话并按账号归属用量 (#612)
+- **update** 支持在 `~/.gemini` 为 Git 仓库的 dotfiles 环境中通过环境变量允许更新插件 (#607, #616)
+
+**问题修复**
+- **ui** 修复回复中出现两个单波浪号（如数值范围）时中间文字被误渲染为删除线的问题，保留标准双波浪号删除线 (#618)
+- **perf** 减少后台空闲状态下用量缓存与额度采样文件的重复全量写入 (#617)
+- **usage** 将新版 Orca 的多个会话目录合并为单一来源，并按会话记录补齐历史账号归属 (#608, #609)
+- **composer** 本地复制粘贴文本、代码或日志等非媒体文件时，对齐原生拖放直接转为路径引用 (#597)
+- **drafts** 放宽发送回执核对并禁止对已发送消息静默回填，减少误报「无法确认是否已发送」与重复填回输入框 (#606)
+- **translation** 隔离思维过程翻译的待译文本并拦截异常输出，避免模型误将内容当作指令执行或污染缓存 (#604, #610)
+- **subagents** 支持为 GPT-6.3 Astra 选择 persistent 思考级别并识别轻量推理自动挡位 (#605, #613)
+- **i18n** 修复自定义词典（`custom-i18n.json`）在首页欢迎语和快捷建议上不生效的问题 (#614)
+- **windows** 修复 Windows 用户名包含中文或括号时进程检测失败的问题 (#606, #615)
+- **privacy** 补充对请求头认证信息与访问密钥的脱敏处理 (#570, #571)
+
 ### v2.21.0-beta.7
 
 **新功能**
@@ -344,6 +371,9 @@ sh ./install.sh
 - **ui** 修复底栏数字跳动和侧栏流光未跟随主题色的问题，统一统计弹窗与原生菜单的字号 (#569, #596, #601)
 - **drafts** 旧草稿不再覆盖新稿或在删除后重新出现，超长输入保留上次保存的草稿，发送结果不明时可手动恢复 (#580)
 - **prompts** 保护读取异常的提示词库，修复输入法选词时误触回车，导入后显示实际数量 (#577)
+
+<details>
+<summary>v2.21.0-beta.6 / v2.20.0</summary>
 
 ### v2.21.0-beta.6
 
@@ -373,9 +403,6 @@ sh ./install.sh
 - **outline** 修复含原位编辑或回退的会话中，概览和侧栏导航圆点错位的问题（#561）
 - **quota** 修复采样较多时，周额度 100% 推算值严重偏低的问题（#548）
 - **subagents** 外部子智能体在上下文压缩和工具调用格式出错时的重试有了上限；MCP 宿主意外退出后，主会话仍能收到唤醒（PR #543，PR #556）
-
-<details>
-<summary>v2.21.0-beta.4 / v2.20.0</summary>
 
 ### v2.21.0-beta.4
 

@@ -8,6 +8,7 @@ import { resolveCurrentAccount } from '../lib/account-helpers.mjs';
 import { getLocalePack } from '../lib/locales/index.mjs';
 import { toZhTw } from '../lib/zh-tw.mjs';
 import { findComposerPasteTarget } from '../lib/native-composer-drop.mjs';
+import { createMotionController } from '../lib/native-motion.mjs';
 import { nativeSource, sendHostReply } from '../lib/native-host.mjs';
 
 const source = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
@@ -2029,7 +2030,7 @@ async function mountSettingsBeam(t, gl, { reducedMotion = false } = {}) {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(typeof Beam, 'function');
 
-  const canvas = { width: 0, height: 0, getContext: () => gl };
+  const canvas = { width: 0, height: 0, isConnected: true, getBoundingClientRect: () => ({ width: 380, height: 76, top: 100, left: 100, bottom: 176, right: 480 }), getContext: () => gl };
   const refs = [];
   const effects = [];
   let refIndex, effectIndex, fallback, pending;
@@ -2041,7 +2042,7 @@ async function mountSettingsBeam(t, gl, { reducedMotion = false } = {}) {
   p.context.React.useEffect = (fn, deps) => {
     const index = effectIndex++;
     const previous = effects[index];
-    if (!previous || deps.some((dep, i) => dep !== previous.deps[i])) {
+    if (!previous || !deps || !previous.deps || deps.some((dep, i) => dep !== previous.deps[i])) {
       pending.push(() => {
         previous?.cleanup?.();
         effects[index] = { deps, cleanup: fn() };
@@ -19723,6 +19724,215 @@ test('native-ui env exposes steerExternalWorker bridging external.workers.steer 
     'external.workers.delete'
   ]);
   assert.deepEqual(timeouts.slice(0, 6), [10000, 10000, 15000, 10000, 10000, 10000]);
+  p.context.__agyPowertools.dispose();
+});
 
+test('ComposerWorkingBeam resets box on collapse, pauses offscreen, and honors animationFps throttle + blur pause', async () => {
+  const p = page(true);
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const addTo = (map, type, fn) => { if (!map.has(type)) map.set(type, new Set()); map.get(type).add(fn); };
+  const removeFrom = (map, type, fn) => { map.get(type)?.delete(fn); };
+  p.document.hidden = false;
+  let focused = true;
+  p.document.hasFocus = () => focused;
+  p.document.getAnimations = () => [];
+  const origDocAdd = p.document.addEventListener;
+  p.document.addEventListener = (type, fn, opts) => { addTo(docListeners, type, fn); origDocAdd?.(type, fn, opts); };
+  p.document.removeEventListener = (type, fn) => removeFrom(docListeners, type, fn);
+  p.context.__agyPlatform = 'darwin';
+  p.context.createMotionController = createMotionController;
+  p.context.performance = globalThis.performance;
+  p.context.window = {
+    addEventListener: (type, fn) => addTo(winListeners, type, fn),
+    removeEventListener: (type, fn) => removeFrom(winListeners, type, fn)
+  };
+  p.context.innerWidth = 1920;
+  p.context.innerHeight = 1080;
+
+  let roCb = null;
+  p.context.ResizeObserver = class {
+    constructor(cb) { roCb = cb; }
+    observe() {}
+    disconnect() {}
+  };
+  let ioCb = null;
+  let ioDisconnected = false;
+  p.context.IntersectionObserver = class {
+    constructor(cb) { ioCb = cb; }
+    observe() {}
+    disconnect() { ioDisconnected = true; }
+  };
+
+  const rafQueue = new Map();
+  let nextRaf = 1;
+  p.context.requestAnimationFrame = cb => { const id = nextRaf++; rafQueue.set(id, cb); return id; };
+  p.context.cancelAnimationFrame = id => { rafQueue.delete(id); };
+
+  let glClears = 0;
+  const mockGl = {
+    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
+    ARRAY_BUFFER: 5, STATIC_DRAW: 6, FLOAT: 7, COLOR_BUFFER_BIT: 8, TRIANGLE_STRIP: 9,
+    createShader: () => ({}), shaderSource() {}, compileShader() {}, getShaderParameter: () => true, deleteShader() {},
+    createProgram: () => ({}), attachShader() {}, linkProgram() {}, getProgramParameter: () => true, deleteProgram() {},
+    createBuffer: () => ({}), bindBuffer() {}, bufferData() {}, deleteBuffer() {},
+    getAttribLocation: () => 0, enableVertexAttribArray() {}, vertexAttribPointer() {}, useProgram() {},
+    getUniformLocation: (_prog, name) => name, viewport() {}, uniform2f() {}, uniform1f() {}, uniform4fv() {}, uniform1i() {},
+    clearColor() {},
+    clear() { glClears++; },
+    drawArrays() {}
+  };
+  const mockCanvas = { width: 0, height: 0, isConnected: true, getContext: () => mockGl, addEventListener() {}, removeEventListener() {} };
+
+  let cardRect = { width: 640, height: 104, top: 800, left: 100, bottom: 904, right: 740 };
+  const card = {
+    children: [],
+    isConnected: true,
+    firstChild: null,
+    getBoundingClientRect: () => cardRect,
+    insertBefore(node) { node.isConnected = true; this.children.push(node); }
+  };
+  const model = {
+    isConnected: true,
+    textContent: 'Gemini 4 Neon',
+    parentElement: { children: [], insertBefore() {} },
+    nextSibling: null,
+    closest: sel => sel === '.surface-composer-card' ? card : null
+  };
+  p.context.getComputedStyle = () => ({ borderRadius: '20px', display: 'flex', color: 'rgb(66, 133, 244)' });
+  p.context.React.createElement = (type, props, ...children) => ({ type, props: props || {}, children });
+  p.context.React.Fragment = 'fragment';
+  p.context.React.useId = () => ':r-beam-throttle:';
+  p.context.__agyNativeAdapter.wrap = el => el;
+  const renderedTrees = [];
+  p.context.ReactDOM = {
+    createRoot(mount) {
+      return {
+        render(tree) { if (mount.dataset?.agyPowertoolsRoot === 'quota-halo') renderedTrees.push(tree); },
+        unmount() {}
+      };
+    }
+  };
+  p.document.querySelectorAll = sel => sel === '[data-testid="model-selector-trigger"]' ? [model] : [];
+  p.context.__agyNativeAdapter.composerCascadeId = () => 'conv-beam-throttle';
+  p.context.__agyNativeAdapter.executionState = cid => ({ conversationId: cid, status: 2, notFullyIdle: true });
+  p.context.__agyInitialSettings = { enabled: true, composerWorkingBeam: true, animationFps: 15 };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, req.method === 'settings.get' ? p.context.__agyInitialSettings : {}));
+  };
+  vm.runInContext(source, p.context);
+  await new Promise(r => setTimeout(r, 20));
+
+  const timerQueue = new Map();
+  let nextTimer = 1;
+  const origSetTimeout = p.context.setTimeout;
+  const origClearTimeout = p.context.clearTimeout;
+  p.context.setTimeout = (cb, ms) => { const id = nextTimer++; timerQueue.set(id, { cb, ms }); return id; };
+  p.context.clearTimeout = id => { timerQueue.delete(id); };
+
+  const haloTree = renderedTrees.at(-1);
+  const refs = [];
+  let refIdx = 0;
+  const states = [];
+  let stateIdx = 0;
+  const pendingEffects = [];
+  p.context.React.useRef = init => {
+    const i = refIdx++;
+    if (!(i in refs)) refs[i] = { current: init };
+    return refs[i];
+  };
+  p.context.React.useState = init => {
+    const i = stateIdx++;
+    if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+    return [states[i], v => { states[i] = typeof v === 'function' ? v(states[i]) : v; }];
+  };
+  p.context.React.useEffect = fn => { pendingEffects.push(fn); };
+
+  // First render sets box to 640x104
+  haloTree.type(haloTree.props);
+  pendingEffects.splice(0).forEach(fn => fn());
+  refIdx = 0; stateIdx = 0;
+  const haloOut = haloTree.type(haloTree.props);
+  const beamEl = (Array.isArray(haloOut.children) ? haloOut.children : [haloOut.children]).find(c => c && typeof c.type === 'function');
+  assert.ok(beamEl, 'ComposerWorkingBeam must mount while composer is visible');
+
+  // Collapsing composer to 0x0 must reset box and unmount beam rather than keeping stale dimensions
+  cardRect = { width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0 };
+  roCb?.();
+  refIdx = 0; stateIdx = 0;
+  assert.equal(haloTree.type(haloTree.props), null, 'collapsed composer must reset box and unmount beam');
+
+  // Restore size and mount ComposerWorkingBeam directly to verify IO offscreen pause & 15fps blur pause
+  cardRect = { width: 640, height: 104, top: 800, left: 100, bottom: 904, right: 740 };
+  roCb?.();
+  refs.length = 0; states.length = 0; refIdx = 0; stateIdx = 0; pendingEffects.length = 0;
+  const canvasNode = beamEl.type(beamEl.props);
+  canvasNode.props.ref.current = mockCanvas;
+  const cleanups = [];
+  for (const fn of pendingEffects.splice(0)) {
+    const cleanup = fn();
+    if (typeof cleanup === 'function') cleanups.push(cleanup);
+  }
+  assert.equal(rafQueue.size, 1, 'initial 15fps motion frame should be scheduled while focused and visible');
+
+  // Offscreen via IntersectionObserver pauses and clears canvas
+  const clearsBefore = glClears;
+  ioCb?.([{ isIntersecting: false, intersectionRatio: 0 }]);
+  assert.equal(rafQueue.size, 0, 'offscreen element must cancel scheduled RAF');
+  assert.equal(timerQueue.size, 0, 'offscreen element must not schedule timers');
+  assert.ok(glClears > clearsBefore, 'offscreen pause must clear WebGL canvas');
+
+  // Coming back into viewport while unfocused with animationFps=15 must stay paused (0fps)
+  focused = false;
+  ioCb?.([{ isIntersecting: true, intersectionRatio: 1 }]);
+  assert.equal(rafQueue.size, 0, 'unfocused window with animationFps>0 must not run RAF');
+  assert.equal(timerQueue.size, 0, 'unfocused window with animationFps>0 must pause completely instead of 20fps blur timer');
+
+  // Refocusing immediately resumes motion-throttled rendering
+  focused = true;
+  for (const fn of [...(winListeners.get('focus') || [])]) fn();
+  assert.equal(rafQueue.size, 1, 'refocusing visible composer must resume rendering');
+
+  // Batched IntersectionObserver entries [true, false] must use latest entry and pause
+  const clearsBeforeBatch = glClears;
+  ioCb?.([{ isIntersecting: true, intersectionRatio: 1 }, { isIntersecting: false, intersectionRatio: 0 }]);
+  assert.equal(rafQueue.size, 0, 'batched IO [true, false] must cancel RAF');
+  assert.ok(glClears > clearsBeforeBatch, 'batched IO [true, false] must clear WebGL canvas');
+
+  // Edge contact (isIntersecting=true, intersectionRatio=0) must resume cleanly
+  ioCb?.([{ isIntersecting: true, intersectionRatio: 0 }]);
+  assert.equal(rafQueue.size, 1, 'edge-contact IO entry must resume rendering');
+
+  // Dynamic FPS switch 15 -> 0 while focused must cancel motion callback and never fork duplicate RAF loops
+  p.context.__agyPowertools.setAnimationFps(0);
+  for (const fn of [...(winListeners.get('resize') || [])]) fn();
+  assert.equal(rafQueue.size, 1, 'switching 15 -> 0 must leave exactly one RAF queued');
+  let simTime = 100;
+  for (let step = 0; step < 4; step++) {
+    const callbacks = [...rafQueue.values()];
+    rafQueue.clear();
+    assert.equal(callbacks.length, 1, `frame ${step} must not fork duplicate loops`);
+    simTime += 16;
+    for (const cb of callbacks) cb(simTime);
+  }
+  assert.equal(rafQueue.size, 1, 'single loop must remain queued after 4 frames');
+
+  // Dynamic FPS switch 0 -> 15 while unfocused must immediately cancel the pending 50ms blur timer
+  const blurTimers = () => [...timerQueue.values()].filter(t => t.ms === 50);
+  focused = false;
+  for (const fn of [...(winListeners.get('blur') || [])]) fn();
+  assert.equal(blurTimers().length, 1, 'unfocused 0fps should schedule 50ms blur timer');
+  p.context.__agyPowertools.setAnimationFps(15);
+  refIdx = 0; stateIdx = 0; pendingEffects.length = 0;
+  beamEl.type(beamEl.props);
+  for (const fn of pendingEffects.splice(0)) fn();
+  assert.equal(blurTimers().length, 0, 'switching 0 -> 15 while unfocused must immediately cancel pending blur timer');
+  assert.equal(rafQueue.size, 0, 'unfocused 15fps must stay paused');
+
+  for (const fn of cleanups) fn();
+  assert.equal(ioDisconnected, true);
+  p.context.setTimeout = origSetTimeout;
+  p.context.clearTimeout = origClearTimeout;
   p.context.__agyPowertools.dispose();
 });

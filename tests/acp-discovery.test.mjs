@@ -145,9 +145,10 @@ function makeFakeJwt(payloadObj, headerObj = { alg: 'RS256', typ: 'JWT' }) {
 }
 
 test('EXTERNAL_ACP_SOURCES and isExternalAcpSource classify external sources accurately', () => {
-  assert.deepEqual([...EXTERNAL_ACP_SOURCES].sort(), ['acp', 'orca', 't3']);
+  assert.deepEqual([...EXTERNAL_ACP_SOURCES].sort(), ['acp', 'kettu', 'orca', 't3']);
   assert.equal(isExternalAcpSource('t3'), true);
   assert.equal(isExternalAcpSource('orca'), true);
+  assert.equal(isExternalAcpSource('kettu'), true);
   assert.equal(isExternalAcpSource('acp'), true);
   assert.equal(isExternalAcpSource('app'), false);
   assert.equal(isExternalAcpSource('cli'), false);

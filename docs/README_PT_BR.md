@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.39%2B-0f172a" height="20" alt="Antigravity 2.33-2.39+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -325,6 +325,33 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.21.0-beta.9
+
+**Novos recursos**
+- **quota** Adiciona um gráfico de barras recolhível de histórico de cota na página Contas e cota, exibindo a estimativa do ciclo anterior quando recolhido e comparações semanais ou de 5 horas em custo e tokens quando expandido (#620)
+
+**Correções**
+- **macos** Preserva os argumentos de depuração e proxy ao reiniciar automaticamente ou trocar de conta no macOS para evitar reinicializações repetidas (#623)
+- **perf** Pausa a animação luminosa do campo de entrada quando a aba está oculta, fora da tela ou sem foco e respeita o limite de quadros por segundo para reduzir o uso de GPU (#625)
+
+### v2.21.0-beta.8
+
+**Novos recursos**
+- **usage** Descobre automaticamente sessões do Antigravity hospedadas pelo Kettu e atribui o uso por conta (#612)
+- **update** Permite atualizar o plugin por variável de ambiente quando `~/.gemini` é um repositório Git de dotfiles (#607, #616)
+
+**Correções**
+- **ui** Evita que tis simples nas respostas (como faixas numéricas) apareçam riscados, mantendo o tachado padrão com til duplo (#618)
+- **perf** Evita reescritas completas repetidas do cache de uso e das amostras de cota durante a inatividade (#617)
+- **usage** Agrupa vários diretórios de sessão do Orca mais recente em uma única fonte e atribui o histórico de sessões às suas contas (#608, #609)
+- **composer** Converte arquivos locais de texto, código e log colados em referências de caminho como no arrastar e soltar nativo (#597)
+- **drafts** Flexibiliza a confirmação de envio e evita preencher novamente mensagens já enviadas, reduzindo avisos falsos e rascunhos duplicados (#606)
+- **translation** Isola o texto original na tradução do raciocínio e descarta saídas desviadas para evitar poluir o cache (#604, #610)
+- **subagents** Permite escolher o nível de raciocínio persistent no GPT-6.3 Astra e o reconhece na detecção leve automática (#605, #613)
+- **i18n** Aplica o dicionário personalizado (`custom-i18n.json`) às saudações e sugestões da tela inicial (#614)
+- **windows** Corrige a detecção de processos quando o nome de usuário do Windows contém caracteres não ASCII ou parênteses (#606, #615)
+- **privacy** Mascara cabeçalhos de autenticação Basic e chaves secretas de acesso (#570, #571)
+
 ### v2.21.0-beta.7
 
 **Novos recursos**
@@ -344,6 +371,9 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **ui** Os números do rodapé ficam estáveis, a barra lateral segue a cor do tema e as estatísticas usam o tamanho de texto do menu nativo (#569, #596, #601)
 - **drafts** Rascunhos antigos não substituem os novos nem reaparecem após a exclusão. Textos longos mantêm a última cópia salva e permitem recuperação manual quando o envio é incerto (#580)
 - **prompts** Proteção de bibliotecas de prompts ilegíveis, prevenção de confirmações acidentais ao digitar e exibição da contagem real de importações (#577)
+
+<details>
+<summary>v2.21.0-beta.6 / v2.20.0</summary>
 
 ### v2.21.0-beta.6
 
@@ -373,9 +403,6 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **outline** Os pontos de navegação da Visão geral e da barra lateral não ficam mais fora do lugar em conversas com edições inline ou reversões (#561)
 - **quota** A estimativa de 100% da cota semanal não sai mais baixa demais quando há muitas amostras (#548)
 - **subagents** Subagentes externos limitam as novas tentativas em compactação de contexto e chamadas de ferramenta malformadas, e a conversa principal continua sendo avisada se o host MCP fechar inesperadamente (PR #543, PR #556)
-
-<details>
-<summary>v2.21.0-beta.4 / v2.20.0</summary>
 
 ### v2.21.0-beta.4
 

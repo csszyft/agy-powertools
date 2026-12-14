@@ -998,3 +998,75 @@ for (const [type, makeEvent] of [['drop', makeDropEvent], ['paste', makePasteEve
     assert.equal(env.dispatchedOnTarget.length, dispatchedBefore);
   });
 }
+
+test('Issue #597: local paste aligns text/code/log files with native drag-drop @file mentions while preserving PDF, Office, media, and non-local attachments', async () => {
+  const env = makeMockEnv();
+  const forwarded = [];
+  const referenced = [];
+  const notices = [];
+  installComposerOversizedDrop(env.doc, {
+    nativeHandlesNonMediaOversized: () => true,
+    forwardNormalFiles(files) { forwarded.push(files.map(f => f.name)); return { ok: true }; },
+    insertReferences(entries) { referenced.push(entries.map(e => ({ name: e.name, uri: e.uri, oversized: e.oversized }))); },
+    notify(payload) { notices.push(payload); }
+  });
+
+  // Pasting Finder local text/structured/log files (including 1.5 MB .log with empty MIME) inserts @file mentions silently
+  const localTextPaste = makePasteEvent({
+    target: env.composerInput,
+    files: [
+      makeTrappedFile({ name: 'test-50kb.txt', type: 'text/plain', size: 50_300, path: '/Users/alice/test-50kb.txt' }),
+      makeTrappedFile({ name: 'test-500kb.csv', type: 'text/csv', size: 601_900, path: '/Users/alice/test-500kb.csv' }),
+      makeTrappedFile({ name: 'test-850kb.json', type: 'application/json', size: 848_000, path: '/Users/alice/test-850kb.json' }),
+      makeTrappedFile({ name: 'test-1500kb.log', type: '', size: 1_560_000, path: '/Users/alice/test-1500kb.log' })
+    ]
+  });
+  await env.fire('paste', localTextPaste);
+  assert.equal(localTextPaste.defaultPrevented, true);
+  assert.deepEqual(forwarded, []);
+  assert.deepEqual(referenced.splice(0), [[
+    { name: 'test-50kb.txt', uri: 'file:///Users/alice/test-50kb.txt', oversized: false },
+    { name: 'test-500kb.csv', uri: 'file:///Users/alice/test-500kb.csv', oversized: false },
+    { name: 'test-850kb.json', uri: 'file:///Users/alice/test-850kb.json', oversized: false },
+    { name: 'test-1500kb.log', uri: 'file:///Users/alice/test-1500kb.log', oversized: false }
+  ]]);
+  assert.equal(notices.length, 0, 'non-oversized local paste alignment must not emit the oversized-file toast');
+
+  // Pasting PDF, Office docs, and <= 20 MB images stays native (not intercepted)
+  const docAndMediaPaste = makePasteEvent({
+    target: env.composerInput,
+    files: [
+      makeTrappedFile({ name: 'test-2mb.pdf', type: 'application/pdf', size: 2_000_000, path: '/Users/alice/test-2mb.pdf' }),
+      makeTrappedFile({ name: 'test-100kb.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: 104_300, path: '/Users/alice/test-100kb.docx' }),
+      makeTrappedFile({ name: 'shot.png', type: 'image/png', size: 300_000, path: '/Users/alice/shot.png' })
+    ]
+  });
+  await env.fire('paste', docAndMediaPaste);
+  assert.equal(docAndMediaPaste.defaultPrevented, false);
+  assert.deepEqual(forwarded, []);
+  assert.deepEqual(referenced, []);
+
+  // Mixed local paste splits text/log into @file mention and forwards image + PDF natively
+  const mixedPaste = makePasteEvent({
+    target: env.composerInput,
+    files: [
+      makeTrappedFile({ name: 'shot.png', type: 'image/png', size: 200_000, path: '/Users/alice/shot.png' }),
+      makeTrappedFile({ name: 'app.log', type: '', size: 1_500_000, path: '/Users/alice/app.log' }),
+      makeTrappedFile({ name: 'spec.pdf', type: 'application/pdf', size: 1_800_000, path: '/Users/alice/spec.pdf' })
+    ]
+  });
+  await env.fire('paste', mixedPaste);
+  assert.equal(mixedPaste.defaultPrevented, true);
+  assert.deepEqual(forwarded.splice(0), [['shot.png', 'spec.pdf']]);
+  assert.deepEqual(referenced.splice(0), [[
+    { name: 'app.log', uri: 'file:///Users/alice/app.log', oversized: false }
+  ]]);
+
+  // Drag-drop is still left to native Antigravity 2.40 handling for <= 20 MB text files
+  const localTextDrop = makeDropEvent({
+    target: env.composerInput,
+    files: [makeTrappedFile({ name: 'test-1500kb.log', type: '', size: 1_560_000, path: '/Users/alice/test-1500kb.log' })]
+  });
+  await env.fire('drop', localTextDrop);
+  assert.equal(localTextDrop.defaultPrevented, false);
+});

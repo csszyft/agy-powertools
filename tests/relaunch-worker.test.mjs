@@ -1758,6 +1758,157 @@ test('credential switch process discovery never uses an unscoped PID list after 
   assert.throws(() => enumerate({}), /process-list-unavailable/);
 });
 
+test('Issue #606: listWindowsImagePids scopes CJK and halfwidth/fullwidth-parenthesized usernames but still rejects filter metacharacters', () => {
+  const scoped = user => {
+    const calls = [];
+    const pids = listWindowsImagePids('language_server.exe', {
+      env: { USERNAME: user },
+      runCommand: (_cmd, args) => {
+        calls.push(args);
+        return { status: 0, stdout: '"language_server.exe","64001","Console","1","40,000 K"\r\n' };
+      }
+    });
+    return { pids, calls };
+  };
+
+  for (const user of ['测试用户', 'User(Test)', 'User（示例）', '张 三（示例）', 'A'.repeat(64)]) {
+    const label = JSON.stringify(user);
+    const { pids, calls } = scoped(user);
+    assert.deepEqual(pids, [64001], `expected the scoped PID for ${label}`);
+    assert.equal(calls.length, 1, `expected exactly one scoped query for ${label}`);
+    assert.ok(calls[0].includes(`USERNAME eq ${user}`), `missing USERNAME eq filter for ${label}: ${JSON.stringify(calls[0])}`);
+    assert.ok(calls[0].includes('IMAGENAME eq language_server.exe'));
+  }
+
+  // Quote, comma, semicolon, backslash, control chars and over-long names must never reach the /FI value
+  const unsafeUsers = ['bad"user', 'bad,user', 'bad;user', 'DOMAIN\\user', 'bad\u0001user', 'bad\nuser', 'A'.repeat(65)];
+  for (const user of unsafeUsers) {
+    const label = JSON.stringify(user);
+    const calls = [];
+    const pids = listWindowsImagePids('Antigravity.exe', {
+      env: { USERNAME: user },
+      runCommand: (_cmd, args) => {
+        calls.push(args);
+        return { status: 0, stdout: '"Antigravity.exe","64002","Console","1","90,000 K"\r\n' };
+      }
+    });
+    assert.deepEqual(pids, [64002], `expected the unfiltered fallback PID for ${label}`);
+    assert.equal(calls.length, 1, `unsafe USERNAME ${label} must skip the USERNAME query entirely`);
+    assert.equal(
+      calls[0].some(arg => arg.startsWith('USERNAME eq')),
+      false,
+      `unsafe USERNAME ${label} leaked into the tasklist filter: ${JSON.stringify(calls[0])}`
+    );
+    assert.ok(calls[0].includes('IMAGENAME eq Antigravity.exe'));
+  }
+});
+
+test('Issue #606: listWindowsCredentialWriters narrows CJK and parenthesized USERNAME/USERDOMAIN while rejecting " and ,', () => {
+  const processes = [
+    '"Antigravity.exe","1001","Console","1","250,000 K"',
+    '"language_server_windows_x64.exe","2001","Console","2","80,000 K"',
+    '"agy.exe","3001","Console","2","30,000 K"'
+  ].join('\r\n');
+  const assertNeverUnscoped = args => {
+    if (args.some(arg => arg.startsWith('USERNAME eq '))) {
+      assert.ok(args.some(arg => arg.startsWith('IMAGENAME eq ')), `USERNAME filter without IMAGENAME: ${JSON.stringify(args)}`);
+    }
+  };
+
+  // 1. requireUser: false accepts CJK and fullwidth parentheses and narrows per matched image
+  for (const user of ['测试用户', 'User（示例）']) {
+    const calls = [];
+    const writers = listWindowsCredentialWriters({
+      env: { USERNAME: user },
+      runCommand: (_cmd, args) => {
+        calls.push(args);
+        assertNeverUnscoped(args);
+        if (!args.includes('/FI')) return { status: 0, stdout: processes };
+        if (args.includes('IMAGENAME eq Antigravity.exe')) {
+          return { status: 0, stdout: '"Antigravity.exe","1001","Console","1","250,000 K"\r\n' };
+        }
+        if (args.includes('IMAGENAME eq agy.exe')) {
+          return { status: 0, stdout: '"agy.exe","3001","Console","2","30,000 K"\r\n' };
+        }
+        return { status: 0, stdout: '信息: 没有运行的任务匹配指定标准。\r\n' };
+      }
+    });
+    assert.deepEqual(writers, [1001, 3001], `expected per-image narrowing for ${JSON.stringify(user)}`);
+    assert.equal(calls.length, 4);
+    assert.deepEqual(calls[0], ['/FO', 'CSV', '/NH']);
+    for (const args of calls.slice(1)) assert.ok(args.includes(`USERNAME eq ${user}`), `missing narrowing filter for ${JSON.stringify(user)}`);
+  }
+
+  // 2. requireUser: false rejects quote/comma and falls back to the unfiltered PIDs without narrowing
+  for (const user of ['bad"user', 'bad,user']) {
+    const calls = [];
+    const writers = listWindowsCredentialWriters({
+      env: { USERNAME: user },
+      runCommand: (_cmd, args) => {
+        calls.push(args);
+        return { status: 0, stdout: processes };
+      }
+    });
+    assert.deepEqual(writers, [1001, 2001, 3001], `unfiltered fallback expected for ${JSON.stringify(user)}`);
+    assert.deepEqual(calls, [['/FO', 'CSV', '/NH']], `unsafe USERNAME ${JSON.stringify(user)} must not trigger a narrowed query`);
+  }
+
+  // 3. requireUser: true accepts Chinese + fullwidth/halfwidth parentheses in USERNAME and USERDOMAIN
+  const domainCalls = [];
+  const domainWriters = listWindowsCredentialWriters({
+    requireUser: true,
+    env: { USERNAME: 'User（示例）', USERDOMAIN: '公司(总部)' },
+    runCommand: (_cmd, args) => {
+      domainCalls.push(args);
+      assertNeverUnscoped(args);
+      if (!args.includes('/FI')) return { status: 0, stdout: processes };
+      if (args.includes('IMAGENAME eq Antigravity.exe')) {
+        return { status: 0, stdout: '"Antigravity.exe","1001","Console","1","250,000 K"\r\n' };
+      }
+      return { status: 0, stdout: 'INFO: No tasks are running which match the specified criteria.\r\n' };
+    }
+  });
+  assert.deepEqual(domainWriters, [1001]);
+  assert.equal(domainCalls.length, 4);
+  for (const args of domainCalls.slice(1)) {
+    assert.ok(args.includes('USERNAME eq 公司(总部)\\User（示例）'), `missing domain-qualified filter: ${JSON.stringify(args)}`);
+  }
+
+  // 4. requireUser: true with whitespace-only USERDOMAIN narrows on the bare username
+  const bareCalls = [];
+  const bareWriters = listWindowsCredentialWriters({
+    requireUser: true,
+    env: { USERNAME: '测试用户', USERDOMAIN: '   ' },
+    runCommand: (_cmd, args) => {
+      bareCalls.push(args);
+      assertNeverUnscoped(args);
+      if (!args.includes('/FI')) return { status: 0, stdout: processes };
+      if (args.includes('IMAGENAME eq Antigravity.exe')) {
+        return { status: 0, stdout: '"Antigravity.exe","1001","Console","1","250,000 K"\r\n' };
+      }
+      return { status: 0, stdout: '信息: 没有运行的任务匹配指定标准。\r\n' };
+    }
+  });
+  assert.deepEqual(bareWriters, [1001]);
+  assert.equal(bareCalls.length, 4);
+  for (const args of bareCalls.slice(1)) assert.ok(args.includes('USERNAME eq 测试用户'), `missing bare username filter: ${JSON.stringify(args)}`);
+
+  // 5. requireUser: true fails closed on quote/comma without ever issuing an unscoped filter query
+  for (const user of ['bad"user', 'bad,user']) {
+    let calls = 0;
+    assert.throws(() => listWindowsCredentialWriters({
+      requireUser: true,
+      env: { USERNAME: user, USERDOMAIN: '公司(总部)' },
+      runCommand: (_cmd, args) => {
+        calls += 1;
+        assert.deepEqual(args, ['/FO', 'CSV', '/NH'], `unsafe USERNAME ${JSON.stringify(user)} must only hit the initial unfiltered scan`);
+        return { status: 0, stdout: processes };
+      }
+    }), /process-list-unavailable/);
+    assert.equal(calls, 1, `unsafe USERNAME ${JSON.stringify(user)} must fail closed right after the unfiltered scan`);
+  }
+});
+
 test('relaunch-worker lives in lib/ with zero static relative imports and scripts/relaunch-worker.mjs is a thin CLI wrapper', () => {
   const libWorkerSrc = readFileSync(resolve('lib/relaunch-worker.mjs'), 'utf8');
   const scriptWorkerSrc = readFileSync(resolve('scripts/relaunch-worker.mjs'), 'utf8');

@@ -339,6 +339,20 @@ test('executable discovery, post-update prompt guards, and relaunch scheduling p
   }
 });
 
+function macRelaunchTestShell() {
+  const shell = process.platform === 'win32' ? 'sh' : '/bin/sh';
+  return spawnSync(shell, ['-c', 'test -x /usr/bin/awk']).status === 0 ? shell : '';
+}
+
+function stubMacRelaunchScript(script, setup) {
+  const syncScript = script.replace(/\)\s*<\/dev\/null >\/dev\/null 2>&1 &$/, ')');
+  assert.notEqual(syncScript, script);
+  return `${setup}\n${syncScript
+    .replaceAll('/bin/ps ', 'fake_ps ')
+    .replaceAll('/usr/bin/open ', 'fake_open ')
+    .replaceAll(/\bkill -/g, 'fake_kill -')}`;
+}
+
 test('macOS account switches restore after shutdown, acknowledge only a successful launch, and block competing relaunches', t => {
   const root = mkdtempSync(join(tmpdir(), 'agy-switch-mac-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -406,24 +420,36 @@ if (phase === 'restore') process.exitCode = Number(process.env.RESTORE_STATUS ||
     enabled: true, macAutoRelaunch: true, now
   }).reason, 'account-switch-pending');
 
-  if (process.platform !== 'win32') {
-    const syntax = spawnSync('/bin/sh', ['-n', '-c', script], { encoding: 'utf8' });
+  const shell = macRelaunchTestShell();
+  if (shell) {
+    const syntax = spawnSync(shell, ['-n', '-c', script], { encoding: 'utf8' });
     assert.equal(syntax.status, 0, syntax.stderr);
-    const openStub = join(root, 'open');
-    writeFileSync(openStub, '#!/bin/sh\nif [ -n "$AGY_SWITCH_EMAIL$AGY_SWITCH_HASH$AGY_ONBOARDING_EMAIL$AGY_RELAUNCH_TARGET" ]; then exit 3; fi\necho open >> "$TRACE_FILE"\ntest -z "$FAIL_OPEN"\n', { mode: 0o700 });
-    const syncScript = script.replace(/\)\s*<\/dev\/null >\/dev\/null 2>&1 &$/, ')');
-    assert.notEqual(syncScript, script);
-    const harness = syncScript.replaceAll('/bin/ps ', '/usr/bin/true ').replaceAll('/usr/bin/open ', '"$OPEN_STUB" ').replace('sleep 1.0', ':');
+    const harness = stubMacRelaunchScript(script, `
+fake_ps() {
+  printf '%s /bin/sh\n' "$$"
+  if [ -n "$LATE_WRITER" ] && [ -s "$TRACE_FILE" ]; then
+    printf '999001 %s/Contents/MacOS/Antigravity\n' "$target"
+  fi
+}
+fake_kill() { return 1; }
+sleep() { :; }
+fake_open() {
+  test "$1" = -n || return 3
+  test -z "$AGY_SWITCH_EMAIL$AGY_SWITCH_HASH$AGY_ONBOARDING_EMAIL$AGY_RELAUNCH_TARGET" || return 3
+  echo open >> "$TRACE_FILE"
+  test -z "$FAIL_OPEN"
+}`);
     const cases = [
       [{}, 0, ['restore', 'open', 'launched']],
       [{ RESTORE_STATUS: '1' }, 1, ['restore', 'open']],
       [{ RESTORE_STATUS: '2' }, 2, ['restore']],
-      [{ FAIL_OPEN: '1' }, 1, ['restore', 'open', 'failedlaunch-failed']]
+      [{ FAIL_OPEN: '1' }, 1, ['restore', 'open', 'failedlaunch-failed']],
+      [{ LATE_WRITER: '1' }, 1, ['restore', 'failedlaunch-failed']]
     ];
-    for (const [flags, status, phases] of cases) {
-      const traceFile = join(root, phases.at(-1) + '.log');
-      const run = spawnSync('/bin/sh', ['-c', harness], {
-        env: { ...captured.env, ...flags, TRACE_FILE: traceFile, OPEN_STUB: openStub }, encoding: 'utf8'
+    for (const [index, [flags, status, phases]] of cases.entries()) {
+      const traceFile = join(root, `${index}.log`);
+      const run = spawnSync(shell, ['-c', harness], {
+        env: { ...process.env, ...captured.env, ...flags, TRACE_FILE: traceFile }, encoding: 'utf8', timeout: 10_000
       });
       assert.equal(run.status, status, run.stderr);
       assert.deepEqual(readFileSync(traceFile, 'utf8').trim().split('\n'), phases);
@@ -431,7 +457,7 @@ if (phase === 'restore') process.exitCode = Number(process.env.RESTORE_STATUS ||
   }
 });
 
-test('macOS relaunch script uses staged graceful shutdown, monitors full Contents/ tree, scrubs env, and omits -n (Issue #128)', () => {
+test('macOS relaunch drains the full bundle, scrubs env, and requests a fresh LaunchServices instance (Issues #128 and #623)', () => {
   const root = mkdtempSync(join(tmpdir(), 'agy-relaunch-mac-'));
   try {
     const appBundle = join(root, 'Antigravity.app');
@@ -464,6 +490,7 @@ test('macOS relaunch script uses staged graceful shutdown, monitors full Content
     assert.equal(spawned[0].cmd, 'sh');
     assert.equal(spawned[0].args[0], '-c');
     assert.equal(spawned[0].opts.detached, true);
+    assert.equal(spawned[0].opts.shell, undefined);
     assert.equal(spawned[0].opts.env.ELECTRON_RUN_AS_NODE, undefined);
     assert.equal(spawned[0].opts.env.NODE_USE_ENV_PROXY, undefined);
     assert.equal(spawned[0].opts.env.AGY_PROXY_URL, undefined);
@@ -489,11 +516,10 @@ test('macOS relaunch script uses staged graceful shutdown, monitors full Content
     assert.ok(script.includes('sleep 1.0'));
     assert.ok(!script.includes('pgrep -f'));
     assert.ok(!script.includes('osascript'));
-    assert.ok(!script.includes('/usr/bin/open -n'));
-    assert.ok(script.includes('/usr/bin/open -a "$target" --args --remote-debugging-port=0 >/dev/null 2>&1'));
+    assert.ok(script.includes('if bundle_alive; then exit 1; fi\n/usr/bin/open -n -a "$target" --args --remote-debugging-port=0 >/dev/null 2>&1'));
     assert.ok(!script.includes('--remote-debugging-port=0 >/dev/null 2>&1 &'));
 
-    // Also verify proxy-enabled macOS launch omits -n on both primary and fallback open commands
+    // The proxy launch and its compatibility fallback both require a drained bundle.
     const proxySpawned = [];
     scheduleRelaunchWithDebugPort({
       dataDir: join(root, 'data'),
@@ -506,9 +532,8 @@ test('macOS relaunch script uses staged graceful shutdown, monitors full Content
     const proxyScript = proxySpawned[0].args[1];
     assert.ok(proxyScript.includes('/bin/ps -axww -o pid=,comm='));
     assert.match(proxyScript, /\(\n[\s\S]+\n\) <\/dev\/null >\/dev\/null 2>&1 &$/);
-    assert.ok(!proxyScript.includes('/usr/bin/open -n'));
-    assert.ok(proxyScript.includes('/usr/bin/open -a "$target" "$@" --args --remote-debugging-port=0'));
-    assert.ok(proxyScript.includes('|| /usr/bin/open -a "$target" --args --remote-debugging-port=0'));
+    assert.ok(proxyScript.includes('if bundle_alive; then exit 1; fi\n/usr/bin/open -n -a "$target" "$@" --args --remote-debugging-port=0'));
+    assert.ok(proxyScript.includes('|| {\nif bundle_alive; then exit 1; fi\n/usr/bin/open -n -a "$target" --args --remote-debugging-port=0'));
 
     // Verify sidecars/inspector/main.mjs waits until missingPortPolls >= 2 before cold-start macAutoRelaunch
     const mainSrc = readFileSync(join(process.cwd(), 'sidecars', 'inspector', 'main.mjs'), 'utf8');
@@ -522,6 +547,103 @@ test('macOS relaunch script uses staged graceful shutdown, monitors full Content
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('macOS cold relaunch skips live bundles and checks again before the proxy fallback (Issue #623)', async t => {
+  const shell = macRelaunchTestShell();
+  if (!shell) return t.skip('POSIX shell and awk required');
+  const root = mkdtempSync(join(tmpdir(), 'agy-mac-cold-relaunch-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const appBundle = join(root, 'Antigravity Test.app');
+  const binDir = join(appBundle, 'Contents', 'Resources', 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const lsExe = join(binDir, 'language_server');
+  writeFileSync(lsExe, '');
+  const proxy = { enabled: true, url: 'http://127.0.0.1:7897', bypass: 'localhost', forceHttp1: true };
+  const launch = proxy => {
+    let captured;
+    scheduleRelaunchWithDebugPort({
+      home: root, platform: 'darwin', env: { ANTIGRAVITY_AGENTAPI_EXE: lsExe }, proxy,
+      spawnProcess(_command, args, opts) { captured = { script: args[1], env: opts.env }; return { unref() {} }; }
+    });
+    return captured;
+  };
+  const plainLaunch = launch({ enabled: false });
+  const proxyLaunch = launch(proxy);
+  const cases = [
+    { name: 'plain launch', calls: 1, status: 0 },
+    { name: 'launch after the original tree exits on TERM', scenario: 'graceful-exit', calls: 1, status: 0, signals: ['kill -TERM 999002'] },
+    { name: 'proxy launch with env', proxy: true, calls: 1, status: 0 },
+    { name: 'proxy fallback on open error', proxy: true, scenario: 'env-unsupported', calls: 2, status: 0 },
+    { name: 'proxy fallback blocked by a new instance', proxy: true, scenario: 'fallback-race', calls: 1, status: 1 },
+    { name: 'main process returns during settling delay', scenario: 'delay-race', calls: 0, status: 1 },
+    { name: 'helper survives escalation', scenario: 'helper-survives', calls: 0, status: 1, signals: ['kill -TERM 999001', 'kill -KILL 999001'] },
+    { name: 'final process query fails', scenario: 'ps-fails', calls: 0, status: 1 },
+    { name: 'final process query is empty', scenario: 'ps-empty', calls: 0, status: 1 }
+  ];
+  for (const [index, scenario] of cases.entries()) {
+    await t.test(scenario.name, () => {
+      const { script, env } = scenario.proxy ? proxyLaunch : plainLaunch;
+      const trace = join(root, `case-${index}.log`);
+      const harness = stubMacRelaunchScript(script, `
+fake_ps() {
+  if [ "$settled" = 1 ]; then
+    case "$SCENARIO" in ps-fails) return 1 ;; ps-empty) return 0 ;; esac
+  fi
+  printf '%s /bin/sh\n' "$$"
+  printf '999000 %s-other/Contents/MacOS/Antigravity\n' "$target"
+  if [ "$SCENARIO" = helper-survives ] || { [ "$SCENARIO" = graceful-exit ] && [ "$signaled" != 1 ]; }; then
+    printf '999001 %s/contents/Frameworks/Antigravity Helper\n' "$target"
+  fi
+  if { [ "$SCENARIO" = graceful-exit ] && [ "$signaled" != 1 ]; } ||
+     { [ "$SCENARIO" = delay-race ] && [ "$settled" = 1 ]; } ||
+     { [ "$SCENARIO" = fallback-race ] && [ "$open_failed" = 1 ]; }; then
+    printf '999002 %s/Contents/MacOS/Antigravity\n' "$target"
+  fi
+}
+fake_kill() { signaled=1; printf 'kill %s %s\n' "$@" >> "$TRACE_FILE"; }
+sleep() { if [ "$1" = 1.0 ]; then settled=1; fi; }
+fake_open() {
+  printf 'open\n' >> "$TRACE_FILE"
+  printf 'arg %s\n' "$@" >> "$TRACE_FILE"
+  printf 'env %s\n' "$HTTPS_PROXY" >> "$TRACE_FILE"
+  case "$SCENARIO" in
+    env-unsupported|fallback-race)
+      if [ "$4" = --env ]; then open_failed=1; return 1; fi ;;
+  esac
+}`);
+      const run = spawnSync(shell, ['-c', harness], {
+        env: { ...process.env, ...env, SCENARIO: scenario.scenario || '', TRACE_FILE: trace },
+        encoding: 'utf8', timeout: 30_000
+      });
+      assert.ifError(run.error);
+      assert.equal(run.status, scenario.status, run.stderr);
+      const lines = existsSync(trace) ? readFileSync(trace, 'utf8').trimEnd().split('\n') : [];
+      const calls = lines.join('\n').split(/^open\n/m).slice(1).map(call => call.trimEnd().split('\n'));
+      assert.equal(calls.length, scenario.calls);
+      for (const [attempt, call] of calls.entries()) {
+        assert.deepEqual(call.slice(0, 3), ['arg -n', 'arg -a', `arg ${appBundle}`]);
+        const debugArgs = ['arg --args', 'arg --remote-debugging-port=0'];
+        if (scenario.proxy) {
+          const argsStart = call.indexOf('arg --args');
+          const envArgs = call.slice(3, argsStart);
+          if (attempt === 0) {
+            assert.ok(envArgs.includes(`arg HTTPS_PROXY=${proxy.url}`));
+            assert.ok(envArgs.includes('arg GODEBUG=http2client=0'));
+            assert.equal(envArgs[0], 'arg --env');
+          } else {
+            assert.deepEqual(envArgs, []);
+          }
+          assert.deepEqual(call.slice(argsStart), [
+            ...debugArgs, 'arg --proxy-server=http://127.0.0.1:7897', 'arg --proxy-bypass-list=localhost;127.0.0.1;[::1]', `env ${proxy.url}`
+          ]);
+        } else {
+          assert.deepEqual(call.slice(3, -1), debugArgs);
+        }
+      }
+      assert.deepEqual(lines.filter(line => line.startsWith('kill ')), scenario.signals || []);
+    });
   }
 });
 
@@ -1406,7 +1528,7 @@ test('relaunch scripts escalate lingering POSIX processes to SIGKILL, resolve Li
     assert.ok(macScript.includes('kill -TERM $pids'));
     assert.ok(macScript.includes('kill -KILL $pids'));
     assert.ok(macScript.includes('$AGY_RELAUNCH_TARGET/Contents/'));
-    assert.ok(!macScript.includes('/usr/bin/open -n'));
+    assert.ok(macScript.includes('/usr/bin/open -n -a'));
     assert.ok(macScript.includes('if [ -n "$AGY_POWERTOOLS_PROXY_SPEC" ]; then unset HTTP_PROXY'));
     if (process.platform !== 'win32') {
       assert.equal(spawnSync('sh', ['-n', '-c', macScript], { encoding: 'utf8' }).status, 0);
