@@ -1,0 +1,71 @@
+name: Auto-Land Sync Branch
+
+on:
+  push:
+    branches:
+      - 'sync/v*'
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Sync branch to verify and land (e.g. sync/v2.21.0-beta.11)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Run full verification only without pushing main or publishing release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-land-sync
+  cancel-in-progress: false
+
+jobs:
+  land:
+    if: github.repository == 'csszyft/agy-powertools'
+    name: Verify, Land & Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout sync branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || github.ref_name }}
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Verify, fast-forward main, tag, and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="${{ inputs.branch || github.ref_name }}"
+          ARGS=(--branch "$BRANCH" --report-path /tmp/auto-land-report.json)
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          node .github/scripts/auto-land-sync.mjs "${ARGS[@]}"
+
+      - name: Upload auto-land report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: auto-land-sync-report
+          path: /tmp/auto-land-report.json
+          if-no-files-found: ignore
+          retention-days: 14

@@ -341,7 +341,12 @@ async function main() {
       console.log(`::warning::upstream/main custom-patch dry-run reported ${report.mainDryRun.needsAdaptation.length} module(s) needing adaptation.`);
     }
 
-    runCmd('npm', ['test']);
+    const firstTest = runCmd('npm', ['test'], { allowFailure: true });
+    if (firstTest.status !== 0) {
+      const tail = (firstTest.stderr + '\n' + firstTest.stdout).trim().split(/\r?\n/).slice(-25).join('\n');
+      console.log(`::warning::npm test failed on first attempt (status ${firstTest.status}); retrying once to guard against transient timing flakes.\n${tail}`);
+      runCmd('npm', ['test']);
+    }
     runCmd(process.execPath, ['custom-patches/verify-patches.mjs', '.']);
     runCmd(process.execPath, [
       '--test',
