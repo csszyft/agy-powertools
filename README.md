@@ -8,7 +8,7 @@
     <a href="https://github.com/csszyft/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/csszyft/agy-powertools?include_prereleases&label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/csszyft/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/csszyft/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -204,6 +204,8 @@ sh ./install.sh
 
 覆盖安装会保留已有设置，不会强制退出客户端。重启 Antigravity 后，左侧栏出现 **Powertools** 即可使用。macOS 正常打开原版客户端若未检测到调试端口，插件会自动带参数重启一次，也可在设置页「系统与维护」生成 `~/Applications/Antigravity (Powertools).app` 直启启动器（因 macOS 按 Bundle ID 关联 Dock 图标，固定启动器后原版应用会另占一个运行图标；不需要时可在设置页点击「删除启动图标」或直接移入废纸篓）。
 
+升级后首次启动时，Powertools 会自动将已启用来源的用量缓存迁移到 `db-events-cache.sqlite` 和 `usage-history-cache.sqlite`。迁移成功后，原 JSON 文件会保留为 `*.json.migrated.bak` 备份，供不支持 SQLite 的环境读取。若迁移中断或目录只读，后续启动或刷新时会重试。原始会话数据库不受影响。
+
 ### 更新与卸载
 
 - **应用内更新**：前往 **Powertools -> 设置 -> 关于 -> 检查更新**，点击 **立即更新**；安装包经过 SHA-256 校验，启动异常会自动回滚旧版。
@@ -325,6 +327,33 @@ sh ./install.sh
 
 ## 更新日志
 
+### v2.21.0-beta.11
+
+**新功能**
+- **ui** 侧边对话新增每轮回复底栏统计，显示模型、Token、缓存比例与估算费用 (#657, PR #628)
+
+**问题修复**
+- **perf** 用量与事件缓存改为本地数据库增量保存，活跃会话新增请求时不再反复整文件重写，首次升级自动迁移并保留旧文件备份 (#658, PR #659)
+- **accounts** 适配 Antigravity 2.40 及以上版本的统一登录凭据格式，保障本机、SSH 与 WSL2 下的多账号识别与切换 (PR #655)
+- **accounts** 无需依赖额度接口即可感知本机账号切换，修复多账号混用时用量统计归属串号的问题 (#632, PR #633)
+- **ui** 窄屏或开启右侧栏导致对话区变窄时，切换会话不再自动弹出「概览」浮层遮挡正文 (#654, PR #664)
+- **ui** 滚动较长的侧栏会话列表时，保留顶部「运行中 / 未读」分组的行高与样式，避免界面跳动 (PR #630)
+- **composer** 输入框已显示意图预测时，重新点击输入框聚焦直接复用现有结果，不再重复计算覆盖 (#652)
+- **subagents** 外部子智能体续跑长会话时保留已测量的上下文大小以减少误压缩，并将大上下文压缩改为分段并发以缩短等待时间 (#634)
+- **subagents** 外部子智能体达到步数上限时保留截断提示，续跑时按本次运行时间而非会话累计时长显示耗时 (#635, PR #639)
+- **update** 修复 Windows 应用内更新时运行环境切换、代理环境变量读取与慢速网络下载超时的问题 (#626, PR #631)
+- **windows** 修复 Windows 后台唤醒挂钩失效问题，并在启动时自动修复旧版挂钩脚本 (PR #629)
+- **wsl** 修复 WSL 环境下「打开所在文件夹」无法调用 Windows 资源管理器打开对应目录的问题 (#650)
+- **ssh** 延长 SSH 远端统计刷新超时并合并并发重复请求，减少慢链路下的远端错误提示 (#636)
+- **macos** 避免本机 macOS 桌面窗口因继承终端 SSH 环境变量而被误判为 SSH 远端连接 (PR #663)
+- **i18n** 优化中英文界面文案与操作区分说明，修复部分缺失翻译回退与英文单复数显示 (PR #641, PR #642)
+
+### v2.21.0-beta.10
+
+**问题修复**
+- **native** 适配 Antigravity 2.41.0 与 2.41.1，修复升级后悬浮提示与侧栏对话列表入口失效、插件界面无法加载的问题 (#648, #660, PR #651, PR #653)
+- **stability** 遇到版本不兼容时停止后台反复重装界面脚本，避免插件界面无法加载后导致客户端内存持续上涨甚至崩溃 (#661, PR #662)
+
 ### v2.21.0-beta.9
 
 **新功能**
@@ -333,6 +362,9 @@ sh ./install.sh
 **问题修复**
 - **macos** 修复 macOS 自动重启或切号后丢失调试端口与代理参数，导致客户端反复重启的问题 (#623)
 - **perf** 输入框工作流光在标签页隐藏、滚出视野或窗口失焦时暂停渲染并遵循帧率限制，降低 GPU 占用 (#625)
+
+<details>
+<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 
@@ -371,9 +403,6 @@ sh ./install.sh
 - **ui** 修复底栏数字跳动和侧栏流光未跟随主题色的问题，统一统计弹窗与原生菜单的字号 (#569, #596, #601)
 - **drafts** 旧草稿不再覆盖新稿或在删除后重新出现，超长输入保留上次保存的草稿，发送结果不明时可手动恢复 (#580)
 - **prompts** 保护读取异常的提示词库，修复输入法选词时误触回车，导入后显示实际数量 (#577)
-
-<details>
-<summary>v2.21.0-beta.6 / v2.20.0</summary>
 
 ### v2.21.0-beta.6
 

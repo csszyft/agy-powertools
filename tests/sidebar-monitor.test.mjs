@@ -3486,11 +3486,187 @@ test('compact group rows use the inactive native row geometry and clear it when 
   state.compact = true;
   inactive.remove();
   monitor.sync(true);
-  for (const name of ['row-height', 'row-radius', 'title-color', 'title-weight']) {
-    assert.equal(metric(name), '', 'an active-only sidebar must use fallback styling');
+  for (const name of ['row-height', 'row-radius']) {
+    assert.equal(metric(name), '', 'compact geometry stays cleared until an inactive row is sampled again');
   }
+  assert.equal(metric('title-color'), 'rgb(88, 88, 92)', 'previously sampled inactive title color is retained when inactive rows unmount');
+  assert.equal(metric('title-weight'), '400', 'previously sampled inactive title weight is retained when inactive rows unmount');
   monitor.dispose();
   assert.equal(document.documentElement.style.length, 0);
+
+  const activeOnly = createNativeGroupMetricsFixture(t);
+  activeOnly.state.activeId = 'main';
+  activeOnly.inactive.remove();
+  activeOnly.monitor.sync(true);
+  for (const name of ['row-height', 'row-radius', 'title-color', 'title-weight', 'title-size', 'title-lh']) {
+    assert.equal(activeOnly.metric(name), '', 'a fresh active-only sidebar must use fallback styling');
+  }
+});
+
+test('syncNativeGroupMetrics retains last-known metrics when virtualized native rows unmount and avoids height oscillation', t => {
+  const { window } = new JSDOM(`
+    <nav aria-label="Sidebar" role="navigation">
+      <div data-testid="sidebar-navigation-items">
+        <a id="nav-link" href="/customizations" style="padding-inline-start:10px">Plugins</a>
+      </div>
+      <button id="heading" aria-expanded="true" style="padding-inline-start:12px">
+        <span class="text-muted-foreground" style="font-size:12px;font-weight:500;line-height:16px;color:rgb(161, 161, 170)">项目</span>
+      </button>
+      <div id="inactive" class="agy-sidebar-row" data-testid="conversation-row-sidebar"
+           style="border-radius:6px;padding-top:5px;padding-bottom:5px;padding-inline-start:14px;padding-inline-end:8px">
+        <a href="/c/inactive"></a>
+        <span class="truncate" style="color:rgb(228, 228, 231);font-size:16px;font-weight:400;line-height:24px">Alpha</span>
+      </div>
+    </nav>
+  `);
+  const { document } = window;
+  document.documentElement.classList.add('dark');
+  const nav = document.querySelector('nav');
+  const navWrap = document.querySelector('[data-testid="sidebar-navigation-items"]');
+  const navLink = document.getElementById('nav-link');
+  const heading = document.getElementById('heading');
+  const headingSpan = heading.querySelector('span');
+  const inactive = document.getElementById('inactive');
+  const titleSpan = inactive.querySelector('span.truncate');
+  inactive.getBoundingClientRect = () => ({ height: 32 });
+  let opts = {
+    enabled: true,
+    sidebarRunningGroup: true,
+    sidebarRunningGroupCompact: false,
+    language: 'zh-CN',
+    customCssEnabled: false,
+    customCssTheme: 'default',
+    customFontWeight: 0
+  };
+  const context = vm.createContext({ console, setTimeout, clearTimeout, window });
+  vm.runInContext(monitorSrc, context);
+  const monitor = context.__agySidebarMonitor({
+    document,
+    window,
+    options: () => opts,
+    adapter: {
+      runningConversations: () => [{ id: 'c-1', title: 'Alpha', status: 'running' }],
+      unreadConversations: () => []
+    },
+    currentId: () => 'other'
+  });
+  t.after(() => {
+    monitor.dispose();
+    window.close();
+  });
+  const metric = name => document.documentElement.style.getPropertyValue(`--pt-run-${name}`);
+
+  let layoutChanges = 0;
+  for (let tick = 0; tick < 6; tick++) {
+    monitor.sync();
+    const shouldMount = metric('title-size') !== '16px';
+    if (shouldMount !== inactive.isConnected) {
+      if (shouldMount) nav.appendChild(inactive);
+      else inactive.remove();
+      layoutChanges++;
+    } else {
+      break;
+    }
+  }
+  assert.equal(layoutChanges, 1, 'virtualized boundary row must converge in one step without oscillating');
+  assert.equal(metric('title-size'), '16px');
+  assert.equal(metric('title-lh'), '24px');
+  assert.equal(metric('title-weight'), '400');
+  assert.equal(metric('title-color'), 'rgb(228, 228, 231)');
+
+  nav.appendChild(inactive);
+  opts = { ...opts, sidebarRunningGroupCompact: true };
+  let compactChanges = 0;
+  for (let tick = 0; tick < 6; tick++) {
+    monitor.sync();
+    const shouldMount = metric('row-height') !== '32px';
+    if (shouldMount !== inactive.isConnected) {
+      if (shouldMount) nav.appendChild(inactive);
+      else inactive.remove();
+      compactChanges++;
+    } else {
+      break;
+    }
+  }
+  assert.equal(compactChanges, 1, 'compact virtualized boundary row must converge in one step without oscillating');
+  assert.equal(metric('row-height'), '32px');
+  assert.equal(metric('row-radius'), '6px');
+  assert.equal(metric('compact-pad-start'), '14px');
+
+  navLink.remove();
+  heading.remove();
+  monitor.sync();
+  assert.equal(metric('pad-x'), '10px', 'padding must stay cached when nav anchor is absent');
+  assert.equal(metric('head-size'), '12px', 'head size must stay cached when section header is absent');
+  assert.equal(metric('head-weight'), '500', 'head weight must stay cached when section header is absent');
+  assert.equal(metric('head-color'), 'rgb(161, 161, 170)');
+
+  document.documentElement.classList.remove('dark');
+  monitor.sync();
+  assert.equal(metric('title-color'), '', 'stale title color must clear on theme change');
+  assert.equal(metric('head-color'), '', 'stale head color must clear on theme change');
+  assert.equal(metric('title-size'), '16px', 'title size must stay stable across theme change');
+  assert.equal(metric('title-lh'), '24px', 'title line-height must stay stable across theme change');
+  assert.equal(metric('row-height'), '32px', 'compact row height must stay stable across theme change');
+
+  opts = { ...opts, customFontWeight: 500 };
+  monitor.sync();
+  assert.equal(metric('title-weight'), '', 'stale title weight must clear on customFontWeight change');
+  assert.equal(metric('head-weight'), '', 'stale head weight must clear on customFontWeight change');
+  assert.equal(metric('title-size'), '16px');
+
+  navWrap.appendChild(navLink);
+  nav.appendChild(heading);
+  nav.appendChild(inactive);
+  titleSpan.style.fontSize = '14px';
+  titleSpan.style.fontWeight = '500';
+  titleSpan.style.lineHeight = '20px';
+  titleSpan.style.color = 'rgb(39, 39, 42)';
+  headingSpan.style.color = 'rgb(82, 82, 91)';
+  context.__agyCustomCssAppliedActive = true;
+  context.__agyCustomCssAppliedTheme = 'ocean';
+  context.__agyCustomCssAppliedRev = 1;
+  monitor.sync();
+  assert.equal(metric('title-size'), '14px');
+  assert.equal(metric('title-weight'), '500');
+  assert.equal(metric('title-lh'), '20px');
+  assert.equal(metric('title-color'), 'rgb(39, 39, 42)');
+  assert.equal(metric('head-color'), 'rgb(82, 82, 91)');
+
+  inactive.remove();
+  heading.remove();
+  context.__agyCustomCssAppliedRev = 2;
+  monitor.sync();
+  assert.equal(metric('title-color'), '', 'same-theme custom CSS revision change must clear stale title color');
+  assert.equal(metric('head-color'), '', 'same-theme custom CSS revision change must clear stale head color');
+  assert.equal(metric('title-weight'), '', 'same-theme custom CSS revision change must clear stale title weight');
+  assert.equal(metric('head-weight'), '', 'same-theme custom CSS revision change must clear stale head weight');
+  assert.equal(metric('title-size'), '14px', 'custom CSS revision change must keep geometry stable while rows are absent');
+  assert.equal(metric('title-lh'), '20px');
+
+  nav.appendChild(heading);
+  nav.appendChild(inactive);
+  titleSpan.style.lineHeight = 'normal';
+  titleSpan.style.fontWeight = '450';
+  navLink.style.paddingInlineStart = '0px';
+  headingSpan.style.fontSize = '16px';
+  monitor.sync();
+  assert.equal(metric('title-lh'), '', 'live sample with line-height: normal must clear stale --pt-run-title-lh');
+  assert.equal(metric('title-weight'), '', 'live sample with out-of-set fontWeight must clear stale --pt-run-title-weight');
+  assert.equal(metric('pad-x'), '', 'live nav anchor with 0px padding must clear stale --pt-run-pad-x');
+  assert.equal(metric('head-size'), '', 'live section header with out-of-range fontSize must clear stale --pt-run-head-size');
+  assert.equal(metric('title-size'), '14px');
+
+  opts = { ...opts, sidebarRunningGroup: false };
+  monitor.sync();
+  assert.equal(document.documentElement.style.length, 0, 'disabling sidebarRunningGroup must clear all --pt-run-* variables');
+
+  inactive.remove();
+  navLink.remove();
+  heading.remove();
+  opts = { ...opts, sidebarRunningGroup: true };
+  monitor.sync();
+  assert.equal(document.documentElement.style.length, 0, 're-enabling with no mounted samples must not resurrect cleared cache');
 });
 
 test('PR #440 sibling: NativeConversationMenuItems resolves flat __agyNativeBindings.convActions and closure-scoped convActions', async () => {

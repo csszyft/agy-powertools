@@ -1225,3 +1225,272 @@ test('Codex quota RPC is opt-in and observed worker completion publishes a dedic
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Issue #661: compatibility error for current version+bundleHash stops poll() from re-injecting nativeSource indefinitely', async () => {
+  const pkgVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  const expectedHash = nativeBundleHash();
+  const origin = 'http://127.0.0.1:41999';
+  const dir = mkdtempSync(join(tmpdir(), 'agy-compat-loop-'));
+  const portFile = join(dir, 'DevToolsActivePort');
+  writeFileSync(portFile, '12456\n/devtools/browser/test\n');
+  const originalFetch = globalThis.fetch;
+
+  let bridgeCalls = 0;
+  const rendererGlobals = {
+    location: { origin },
+    document: { readyState: 'complete', head: {}, body: {} },
+    ReactDOM: { createRoot() {} },
+    createFileRoute: () => () => ({}),
+    console: { error() {} },
+    navigator: { userAgent: 'Mozilla/5.0 Antigravity/2.41.1' },
+    setTimeout,
+    clearTimeout,
+    __agyPowertoolsHost(raw) {
+      const msg = JSON.parse(raw);
+      if (msg.method === 'native.bridgeScope') {
+        bridgeCalls += 1;
+        queueMicrotask(() => rendererGlobals.__agyPowertoolsReceive?.(msg.id, { ok: true }));
+      }
+    }
+  };
+  rendererGlobals.window = rendererGlobals;
+  rendererGlobals.top = rendererGlobals;
+  rendererGlobals.globalThis = rendererGlobals;
+  const rendererCtx = vm.createContext(rendererGlobals);
+
+  let nativeInjects = 0;
+  let pollChecks = 0;
+  let stop;
+  try {
+    globalThis.fetch = async url => {
+      if (String(url).includes('/json/list')) {
+        return {
+          ok: true,
+          async json() {
+            return [{
+              id: 'win-compat',
+              type: 'page',
+              title: 'Antigravity',
+              url: `${origin}/workspace`,
+              webSocketDebuggerUrl: 'ws://127.0.0.1:12456/devtools/page/win-compat'
+            }];
+          }
+        };
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    };
+    stop = startNativeIntegration({
+      parseSessionData: () => ({}),
+      portFile,
+      dataDir: dir,
+      onStatus() {},
+      discover: async () => [],
+      connect: async () => ({
+        socket: { addEventListener() {}, close() {} },
+        onEvent() {},
+        async send(method, params = {}) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame-1' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script-1' };
+          if (method === 'Runtime.evaluate') {
+            const expr = String(params.expression || '');
+            if (expr.includes('navigator.userAgent') && expr.includes('isHub')) {
+              return { result: { value: { ua: 'Mozilla/5.0 Antigravity/2.41.1', isHub: true, sshKind: '', sshHost: '', title: 'Antigravity' } } };
+            }
+            if (expr.includes(`globalThis.__agyBundleHash=${JSON.stringify(expectedHash)};`)) {
+              nativeInjects += 1;
+              vm.runInContext(expr, rendererCtx);
+              return { result: { value: true } };
+            }
+            if (expr.includes('__agyPowertoolsPending')) {
+              pollChecks += 1;
+              const value = vm.runInContext(`(${expr})`, rendererCtx);
+              return { result: { value } };
+            }
+            if (expr.includes('compatibilityError')) {
+              const value = vm.runInContext(`(${expr})`, rendererCtx);
+              return { result: { value } };
+            }
+          }
+          return {};
+        }
+      })
+    });
+    await stop.ready;
+    // Wait for async native.bridgeScope resolution + catch/finally settlement.
+    for (let i = 0; i < 20 && rendererGlobals.__agyNativeBootPending; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(nativeInjects, 1, 'initial attach injects nativeSource once');
+    assert.equal(bridgeCalls, 1, 'initial failed resolve triggers native.bridgeScope once');
+    assert.equal(rendererGlobals.__agyNativeBootPending, undefined);
+    assert.match(rendererGlobals.__agyCompatibilityError || '', /^Antigravity compatibility:/);
+    assert.equal(rendererGlobals.__agyCompatibilityErrorVersion, pkgVersion);
+    assert.equal(rendererGlobals.__agyCompatibilityErrorBundleHash, expectedHash);
+
+    await stop.check();
+    await stop.check();
+    assert.ok(pollChecks >= 2, 'subsequent poll checks ran');
+    assert.equal(nativeInjects, 1, 'poll() must NOT re-inject nativeSource after compatibility error for same version+bundleHash');
+    assert.equal(bridgeCalls, 1, 'native.bridgeScope must NOT be triggered repeatedly');
+
+    const health = await stop.health();
+    assert.equal(health.healthy, false);
+    assert.match(health.compatibilityError, /^Antigravity compatibility:/);
+
+    // Top-level guard in nativeSource also skips re-booting for the same version+bundleHash.
+    const directSource = nativeSource(origin, [], { dataDir: dir });
+    vm.runInContext(directSource, rendererCtx);
+    assert.equal(rendererGlobals.__agyNativeBootPending, undefined, 'nativeSource top-level guard must not re-enter boot after same version+bundleHash compatibility error');
+    assert.equal(bridgeCalls, 1);
+
+    // Changing bundleHash (e.g., plugin update) allows restore to retry once.
+    rendererGlobals.__agyCompatibilityErrorBundleHash = 'different-hash';
+    await stop.check();
+    for (let i = 0; i < 20 && rendererGlobals.__agyNativeBootPending; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.equal(nativeInjects, 2, 'poll() must retry when compatibility error came from a different bundleHash');
+    assert.equal(bridgeCalls, 2);
+    assert.equal(rendererGlobals.__agyCompatibilityErrorBundleHash, expectedHash);
+    await stop.check();
+    assert.equal(nativeInjects, 2, 'after failing again on the new bundleHash, poll() stops retrying');
+  } finally {
+    await stop?.();
+    globalThis.fetch = originalFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #661: transient bridge failure retries up to 3 attempts then blocks without false restore logs', async () => {
+  const expectedHash = nativeBundleHash();
+  const origin = 'http://127.0.0.1:41998';
+  const dir = mkdtempSync(join(tmpdir(), 'agy-compat-transient-'));
+  const portFile = join(dir, 'DevToolsActivePort');
+  writeFileSync(portFile, '12457\n/devtools/browser/test\n');
+  const originalFetch = globalThis.fetch;
+
+  let bridgeCalls = 0;
+  const rendererGlobals = {
+    location: { origin },
+    document: { readyState: 'complete', head: {}, body: {} },
+    ReactDOM: { createRoot() {} },
+    createFileRoute: () => () => ({}),
+    console: { error() {} },
+    navigator: { userAgent: 'Mozilla/5.0 Antigravity/2.41.1' },
+    setTimeout,
+    clearTimeout,
+    __agyPowertoolsHost(raw) {
+      const msg = JSON.parse(raw);
+      if (msg.method === 'native.bridgeScope') {
+        bridgeCalls += 1;
+        queueMicrotask(() => rendererGlobals.__agyPowertoolsReceive?.(msg.id, { ok: false, reason: 'transient_timeout' }));
+      }
+    }
+  };
+  rendererGlobals.window = rendererGlobals;
+  rendererGlobals.top = rendererGlobals;
+  rendererGlobals.globalThis = rendererGlobals;
+  const rendererCtx = vm.createContext(rendererGlobals);
+
+  const statuses = [];
+  let nativeInjects = 0;
+  let stop;
+  try {
+    globalThis.fetch = async url => {
+      if (String(url).includes('/json/list')) {
+        return {
+          ok: true,
+          async json() {
+            return [{
+              id: 'win-transient',
+              type: 'page',
+              title: 'Antigravity',
+              url: `${origin}/workspace`,
+              webSocketDebuggerUrl: 'ws://127.0.0.1:12457/devtools/page/win-transient'
+            }];
+          }
+        };
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    };
+    stop = startNativeIntegration({
+      parseSessionData: () => ({}),
+      portFile,
+      dataDir: dir,
+      onStatus(msg) { statuses.push(msg); },
+      discover: async () => [],
+      connect: async () => ({
+        socket: { addEventListener() {}, close() {} },
+        onEvent() {},
+        async send(method, params = {}) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame-1' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script-1' };
+          if (method === 'Runtime.evaluate') {
+            const expr = String(params.expression || '');
+            if (expr.includes('navigator.userAgent') && expr.includes('isHub')) {
+              return { result: { value: { ua: 'Mozilla/5.0 Antigravity/2.41.1', isHub: true, sshKind: '', sshHost: '', title: 'Antigravity' } } };
+            }
+            if (expr.includes(`globalThis.__agyBundleHash=${JSON.stringify(expectedHash)};`)) {
+              nativeInjects += 1;
+              const value = vm.runInContext(expr, rendererCtx);
+              return { result: { value } };
+            }
+            if (expr.includes('__agyPowertoolsPending') || expr.includes('compatibilityError')) {
+              const value = vm.runInContext(`(${expr})`, rendererCtx);
+              return { result: { value } };
+            }
+          }
+          return {};
+        }
+      })
+    });
+    await stop.ready;
+    const settleBoot = async () => {
+      for (let i = 0; i < 20 && rendererGlobals.__agyNativeBootPending; i++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    };
+    await settleBoot();
+    assert.equal(nativeInjects, 1);
+    assert.equal(bridgeCalls, 1);
+    assert.equal(rendererGlobals.__agyCompatibilityErrorCount, 1);
+    assert.equal(rendererGlobals.__agyCompatibilityBlocked, false);
+
+    // Attempt 2: transient error still allowed to retry.
+    await stop.check();
+    await settleBoot();
+    assert.equal(nativeInjects, 2);
+    assert.equal(bridgeCalls, 2);
+    assert.equal(rendererGlobals.__agyCompatibilityErrorCount, 2);
+    assert.equal(rendererGlobals.__agyCompatibilityBlocked, false);
+
+    // Attempt 3: final retry transitions into blocked state.
+    await stop.check();
+    await settleBoot();
+    assert.equal(nativeInjects, 3);
+    assert.equal(bridgeCalls, 3);
+    assert.equal(rendererGlobals.__agyCompatibilityErrorCount, 3);
+    assert.equal(rendererGlobals.__agyCompatibilityBlocked, true);
+
+    const restoreLogsBeforeBlock = statuses.filter(msg => msg.includes('已恢复原生输入框控件')).length;
+    assert.equal(restoreLogsBeforeBlock, 1, 'restore status logs once (deduplicated) when transient retries actually execute');
+
+    // Attempt 4+: poll skips injection and top-level nativeSource guard evaluates to undefined.
+    await stop.check();
+    await stop.check();
+    assert.equal(nativeInjects, 3);
+    assert.equal(bridgeCalls, 3);
+    assert.equal(statuses.filter(msg => msg.includes('已恢复原生输入框控件')).length, 1);
+
+    const guardedResult = vm.runInContext(nativeSource(origin, [], { dataDir: dir }), rendererCtx);
+    assert.equal(guardedResult, undefined, 'blocked nativeSource returns undefined instead of true');
+
+    const health = await stop.health();
+    assert.equal(health.healthy, false);
+    assert.match(health.compatibilityError, /transient_timeout/);
+  } finally {
+    await stop?.();
+    globalThis.fetch = originalFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

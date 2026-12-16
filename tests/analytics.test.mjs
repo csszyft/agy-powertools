@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -10,11 +12,63 @@ import vm from 'node:vm';
 import { parseChecklist } from '../lib/progress.mjs';
 import { createPricingStore, estimateCost, parseOfficialPricing, parsePartnerPricing, resolveRate } from '../lib/pricing.mjs';
 import { createQuotaTracker } from '../lib/quota.mjs';
-import { flushPendingAnalyticsWrites, requestEvents, resolveUsageDataDirs, usageDashboard } from '../lib/analytics.mjs';
+import { flushPendingAnalyticsWrites, requestEvents, resolveUsageDataDirs, usageDashboard, warmAnalyticsCaches } from '../lib/analytics.mjs';
+import {
+  readDbEventsSqlite, readUsageArchiveSqlite, writeDbEventsSqliteAsync, writeDbEventsSqliteSync,
+  writeUsageArchiveSqliteAsync, writeUsageArchiveSqliteSync
+} from '../lib/analytics-cache-store.mjs';
 import { classifyCheckpoint, readDatabase } from '../lib/database.mjs';
 import { annotateCacheAnomalies, robustPeakTps, summarizeRequests } from '../lib/dashboard.mjs';
 import { conversationStateFilesStamp, startNativeIntegration } from '../lib/native-host.mjs';
 import { buildPeerSnapshot, writePeerSnapshot } from '../lib/usage-sync.mjs';
+
+function readSqliteDbCache(pluginDir) {
+  const dbPath = join(pluginDir, 'db-events-cache.sqlite');
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const version = Number(db.prepare("SELECT value FROM meta WHERE key = 'version'").get()?.value);
+    const files = {};
+    for (const row of db.prepare('SELECT file_name, stamp FROM cached_files').all()) {
+      files[row.file_name] = { stamp: row.stamp, events: [] };
+    }
+    for (const row of db.prepare('SELECT file_name, payload FROM cached_events ORDER BY file_name, seq').all()) {
+      if (files[row.file_name]) files[row.file_name].events.push(JSON.parse(row.payload));
+    }
+    return { version, files };
+  } finally {
+    db.close();
+  }
+}
+
+function readSqliteArchiveCache(pluginDir) {
+  const dbPath = join(pluginDir, 'usage-history-cache.sqlite');
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    return db.prepare('SELECT payload FROM archive_events ORDER BY timestamp_ms DESC').all().map(r => JSON.parse(r.payload));
+  } finally {
+    db.close();
+  }
+}
+
+function writeSqliteArchiveCache(pluginDir, records) {
+  const dbPath = join(pluginDir, 'usage-history-cache.sqlite');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(
+      'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS archive_events (conversation_id TEXT NOT NULL, id TEXT NOT NULL, timestamp_ms INTEGER NOT NULL, source TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (conversation_id, id));'
+    );
+    db.exec('BEGIN IMMEDIATE; DELETE FROM archive_events;');
+    const ins = db.prepare('INSERT OR REPLACE INTO archive_events(conversation_id, id, timestamp_ms, source, payload) VALUES (?, ?, ?, ?, ?)');
+    for (const r of records) {
+      ins.run(r.conversationId || '', r.id, Number.isFinite(r.timestampMs) ? r.timestampMs : 0, r.source || 'app', JSON.stringify(r));
+    }
+    db.prepare('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)').run('version', '1');
+    db.exec('COMMIT');
+  } finally {
+    db.close();
+  }
+}
 test('buffered provider responses use whole-request timing while genuine streamed responses exclude TTFT',()=>{
  const events=requestEvents({generations:[
   {requestId:'same-id',stepIndices:[8],modelName:'model',inputTokens:100,cacheReadTokens:0,outputTokens:1000,thinkingTokens:800,responseTokens:200,ttftMs:9990,streamingMs:10},
@@ -222,13 +276,16 @@ test('usageDashboard merges Desktop and Antigravity CLI SQLite conversations, up
     assert.equal(merged.errors[0].source,'cli');
 
     const cliPluginDir = join(cliDir, 'plugin_data', 'agy-powertools');
-    const cliCachePath = join(cliPluginDir, 'db-events-cache.json');
-    const legacyCache = JSON.parse(readFileSync(cliCachePath, 'utf8'));
+    const cliCachePath = join(cliPluginDir, 'db-events-cache.sqlite');
+    const cliLegacyCachePath = join(cliPluginDir, 'db-events-cache.json');
+    const legacyCache = readSqliteDbCache(cliPluginDir);
     delete legacyCache.files['shared-conv-1.db'].events[0].source;
-    writeFileSync(cliCachePath, JSON.stringify(legacyCache));
+    rmSync(cliCachePath, { force: true });
+    writeFileSync(cliLegacyCachePath, JSON.stringify(legacyCache));
     assert.equal(usageDashboard(isolatedDir, { env: {} }).totalRequests, 0);
     assert.deepEqual(usageDashboard(appDir, { env: {} }).requests, merged.requests);
-    assert.equal(JSON.parse(readFileSync(cliCachePath, 'utf8')).files['shared-conv-1.db'].events[0].source, 'cli');
+    assert.equal(readSqliteDbCache(cliPluginDir).files['shared-conv-1.db'].events[0].source, 'cli');
+    assert.equal(existsSync(cliLegacyCachePath), false);
 
     // Identical directory lists with different classifications must rebuild the dashboard.
     const extra = usageDashboard(appDir, { env: {}, cliDataDir: '', extraDirs: [cliDir] });
@@ -247,9 +304,11 @@ test('usageDashboard merges Desktop and Antigravity CLI SQLite conversations, up
 
     rmSync(join(cliDir, 'conversations', 'shared-conv-1.db'));
     rmSync(join(cliDir, 'conversations', 'cli-conv-2.db'));
+    const cliArchiveSqlitePath = join(cliPluginDir, 'usage-history-cache.sqlite');
     const cliArchivePath = join(cliPluginDir, 'usage-history-cache.json');
-    const legacyArchive = JSON.parse(readFileSync(cliArchivePath, 'utf8'));
+    const legacyArchive = readSqliteArchiveCache(cliPluginDir);
     for (const row of legacyArchive) delete row.source;
+    rmSync(cliArchiveSqlitePath, { force: true });
     writeFileSync(cliArchivePath, JSON.stringify(legacyArchive));
     const disabled = usageDashboard(appDir, { includeCli: false, env: {} });
     assert.deepEqual(disabled.requests.map(r => [r.id, r.source]), [['req-app-1', 'app']]);
@@ -257,7 +316,8 @@ test('usageDashboard merges Desktop and Antigravity CLI SQLite conversations, up
     const restored = usageDashboard(appDir, { force: true, env: {} });
     assert.deepEqual(restored.requests, updated.requests);
     assert.deepEqual(restored.errors, updated.errors);
-    assert.ok(JSON.parse(readFileSync(cliArchivePath, 'utf8')).every(row => row.source === 'cli'));
+    assert.ok(readSqliteArchiveCache(cliPluginDir).every(row => row.source === 'cli'));
+    assert.equal(existsSync(cliArchivePath), false);
     seedDb(cliDir, 'shared-conv-1', { requestId:'replacement', model:'Gemini', inTok:1, cacheTok:0, outTok:1, sec:daySec });
     const replacementFile = join(cliDir, 'conversations', 'shared-conv-1.db');
     utimesSync(replacementFile, daySec, daySec);
@@ -391,9 +451,10 @@ test('usage archive expires old rows and retains the newest 20000 records per pr
     const result = usageDashboard(profile, { includeCli: false, force: true });
     assert.equal(result.totalRequests, 20000);
     assert.equal(result.requests.at(-1).id, 'r19999');
-    const saved = JSON.parse(readFileSync(path));
+    const saved = readSqliteArchiveCache(dir);
     assert.equal(saved.length, 20000);
-    writeFileSync(path, JSON.stringify([records[0], records.at(-1)]));
+    assert.equal(existsSync(path), false);
+    writeSqliteArchiveCache(dir, [records[0], records.at(-1)]);
     assert.deepEqual(usageDashboard(profile, { includeCli: false, force: true }).requests, [{ ...records[0], source: 'app' }]);
   } finally { rmSync(profile, { recursive: true, force: true }); }
 });
@@ -455,10 +516,11 @@ test('usage archive normalizes stale buffered-tail rows in place without wiping 
     assert.equal(kept.tps, 143.2);
     assert.equal(kept.tpsDurationMs, 9248);
 
-    const persisted = JSON.parse(readFileSync(path, 'utf8'));
+    const persisted = readSqliteArchiveCache(dir);
     assert.equal(persisted.length, 2);
     assert.equal(persisted.find(r => r.id === 'archived-buffered-tail').tpsMode, 'whole');
     assert.equal(persisted.find(r => r.id === 'archived-buffered-tail').tps, 92.3);
+    assert.equal(existsSync(path), false);
   } finally { rmSync(profile, { recursive: true, force: true }); }
 });
 
@@ -521,9 +583,10 @@ test('usageDashboard persists db-events-cache incrementally, purges deleted DBs,
 
     const initial = usageDashboard(profile, { includeCli: false, maxAgeMs: 0 });
     assert.equal(initial.totalRequests, 2);
-    const dbCachePath = join(profile, 'plugin_data', 'agy-powertools', 'db-events-cache.json');
+    const pluginDir = join(profile, 'plugin_data', 'agy-powertools');
+    const dbCachePath = join(pluginDir, 'db-events-cache.sqlite');
     assert.equal(existsSync(dbCachePath), true);
-    const savedInitial = JSON.parse(readFileSync(dbCachePath, 'utf8'));
+    const savedInitial = readSqliteDbCache(pluginDir);
     assert.equal(savedInitial.version, 4);
     assert.deepEqual(Object.keys(savedInitial.files).sort(), ['conv-a.db', 'conv-b.db']);
 
@@ -543,15 +606,15 @@ test('usageDashboard persists db-events-cache incrementally, purges deleted DBs,
     // force:true continues to bypass stamp check, reread all SQLite files, and flush updated cache immediately
     const forced = usageDashboard(profile, { includeCli: false, force: true });
     assert.equal(forced.requests.find(r => r.id === 'req-a').inputTokens, 120);
-    const savedAfterForce = JSON.parse(readFileSync(dbCachePath, 'utf8'));
+    const savedAfterForce = readSqliteDbCache(pluginDir);
     assert.equal(savedAfterForce.files['conv-a.db'].events[0].inputTokens, 120);
     assert.equal(savedAfterForce.files['conv-b.db'].events[0].inputTokens, 125);
 
-    // Deleting all DBs purges stale entries from db-events-cache.json
+    // Deleting all DBs purges stale entries from db-events-cache.sqlite
     rmSync(dbA);
     rmSync(dbB);
     usageDashboard(profile, { includeCli: false, maxAgeMs: 0 });
-    const savedPurged = JSON.parse(readFileSync(dbCachePath, 'utf8'));
+    const savedPurged = readSqliteDbCache(pluginDir);
     assert.deepEqual(savedPurged.files, {});
   } finally {
     rmSync(profile, { recursive: true, force: true });
@@ -628,21 +691,33 @@ test('usageDashboard hydrates from valid db-events-cache across cold key switche
       }
     }));
 
-    // Switch cacheKey away and back to force cold hydration from disk cache
+    // Switch cacheKey away and back to force cold hydration from legacy disk cache (and auto-migrate to SQLite)
+    const dbSqlitePath = join(pluginDataDir, 'db-events-cache.sqlite');
     usageDashboard(profileB, { includeCli: false });
     const hydrated = usageDashboard(profileA, { includeCli: false, maxAgeMs: 0 });
     assert.equal(hydrated.requests.length, 1);
     assert.equal(hydrated.requests[0].id, 'from-disk-cache');
     assert.equal(hydrated.requests[0].source, 'app');
+    assert.equal(existsSync(dbSqlitePath), true);
+    assert.equal(existsSync(dbCachePath), false);
 
-    // Corrupt JSON must fall back cleanly to reading SQLite
+    // Corrupt SQLite file must fall back cleanly to reading conversation DBs and rebuild
     usageDashboard(profileB, { includeCli: false });
+    writeFileSync(dbSqlitePath, 'not-a-valid-sqlite-database');
+    const recoveredFromCorruptSqlite = usageDashboard(profileA, { includeCli: false, maxAgeMs: 0 });
+    assert.equal(recoveredFromCorruptSqlite.requests[0].id, 'from-sqlite');
+    assert.equal(readSqliteDbCache(pluginDataDir).files['conv-cold.db'].events[0].id, 'from-sqlite');
+
+    // Corrupt legacy JSON (when SQLite is absent) must fall back cleanly to reading SQLite
+    usageDashboard(profileB, { includeCli: false });
+    rmSync(dbSqlitePath, { force: true });
     writeFileSync(dbCachePath, '{corrupt-json');
     const recoveredFromCorrupt = usageDashboard(profileA, { includeCli: false, maxAgeMs: 0 });
     assert.equal(recoveredFromCorrupt.requests[0].id, 'from-sqlite');
 
-    // Unsupported cache version must also fall back cleanly
+    // Unsupported legacy cache version must also fall back cleanly
     usageDashboard(profileB, { includeCli: false });
+    rmSync(dbSqlitePath, { force: true });
     writeFileSync(dbCachePath, JSON.stringify({ version: 999, files: { 'conv-cold.db': { stamp, events: [] } } }));
     const recoveredFromVersion = usageDashboard(profileA, { includeCli: false, maxAgeMs: 0 });
     assert.equal(recoveredFromVersion.requests[0].id, 'from-sqlite');
@@ -728,7 +803,7 @@ test('usageDashboard hardens db-events-cache against unsafe keys, malformed even
     usageDashboard(profileB, { includeCli: false });
     const afterColdReload = usageDashboard(profileA, { includeCli: false, maxAgeMs: 0 });
     assert.equal(afterColdReload.requests.find(r => r.id === 'sqlite-good-v2')?.inputTokens, 120);
-    const persisted = JSON.parse(readFileSync(dbCachePath, 'utf8'));
+    const persisted = readSqliteDbCache(pluginDataDir);
     assert.equal(Object.hasOwn(persisted.files, '../evil.db'), false);
     assert.equal(persisted.files['conv-good.db'].events[0].id, 'sqlite-good-v2');
   } finally {
@@ -759,7 +834,10 @@ test('usageDashboard honors maxAgeMs cache TTL and invalidates archiveMemCache w
     assert.deepEqual(usageDashboard(profile, { includeCli: false, maxAgeMs: 0 }).requests.map(r => r.id), ['r1']);
 
     // Mutate archive on disk; large maxAgeMs serves summary cache, while maxAgeMs:0 invalidates archiveMemCache via fileStamp
-    writeFileSync(archivePath, JSON.stringify([makeRec('r1', 1000), makeRec('r2-extra-long', 500)]));
+    const archiveSqlitePath = join(dir, 'usage-history-cache.sqlite');
+    const prevMtime = statSync(archiveSqlitePath).mtimeMs;
+    writeSqliteArchiveCache(dir, [makeRec('r1', 1000), makeRec('r2-extra-long', 500)]);
+    utimesSync(archiveSqlitePath, (prevMtime + 2000) / 1000, (prevMtime + 2000) / 1000);
     assert.deepEqual(usageDashboard(profile, { includeCli: false, maxAgeMs: 60000 }).requests.map(r => r.id), ['r1']);
     assert.deepEqual(usageDashboard(profile, { includeCli: false, maxAgeMs: 0 }).requests.map(r => r.id), ['r2-extra-long', 'r1']);
   } finally {
@@ -1299,7 +1377,7 @@ test('workspace metadata extraction handles file/vscode-remote URIs, Windows pat
     assert.equal(projectIdentity(genEvt).id, '/work/projects/demo-repo');
 
     // Verify that the rebuilt cache retains project fields.
-    const persisted = JSON.parse(readFileSync(dbCachePath, 'utf8'));
+    const persisted = readSqliteDbCache(pluginDataDir);
     assert.equal(persisted.version, 4);
     assert.equal(persisted.files['conv-proj.db'].events[0].projectName, 'demo-repo');
     assert.equal(persisted.files['conv-proj.db'].events[0].projectPath, '/work/projects/demo-repo');
@@ -1314,8 +1392,8 @@ test('usageDashboard drains chunked DB and archive writes and preserves newer sn
   const profile = mkdtempSync(join(tmpdir(), 'agy-async-harden-'));
   const otherProfile = mkdtempSync(join(tmpdir(), 'agy-async-harden-other-'));
   const pluginDataDir = join(profile, 'plugin_data', 'agy-powertools');
-  const readDbCache = () => JSON.parse(readFileSync(join(pluginDataDir, 'db-events-cache.json'), 'utf8'));
-  const readArchive = () => JSON.parse(readFileSync(join(pluginDataDir, 'usage-history-cache.json'), 'utf8'));
+  const readDbCache = () => readSqliteDbCache(pluginDataDir);
+  const readArchive = () => readSqliteArchiveCache(pluginDataDir);
   const options = { includeCli: false, maxAgeMs: 0 };
   const scan = opts => usageDashboard(profile, { ...options, ...opts });
   let now = Date.now();
@@ -1393,7 +1471,7 @@ test('usageDashboard drains chunked DB and archive writes and preserves newer sn
     assert.equal(scan().requests.some(r => r.id === 'req-batch-81'), true);
 
     const mainSrc = readFileSync(new URL('../sidecars/inspector/main.mjs', import.meta.url), 'utf8');
-    assert.match(mainSrc, /destroyProxyPools\(\);\s*await flushPendingAnalyticsWrites\(\{ timeoutMs: 2000 \}\)/);
+    assert.match(mainSrc, /destroyProxyPools\(\);\s*await flushPendingAnalyticsWrites\(\{ timeoutMs: 2000, flushDirty: true \}\)/);
     assert.match(mainSrc, /serveRuntime\([\s\S]*stop:\s*stopWithFlush/);
   } finally {
     await flushPendingAnalyticsWrites({ timeoutMs: 0 });
@@ -1484,7 +1562,7 @@ test('unknown WAL stats bypass cached events and omit that database from disk wr
     code = 'EIO';
     assert.notEqual(conversationStateFilesStamp(id, profile), previousStamp);
     assert.equal(usageDashboard(profile, { includeCli: false, force: true }).requests.find(r => r.conversationId === id)?.source, 'app');
-    const { files } = JSON.parse(readFileSync(cachePath, 'utf8'));
+    const { files } = readSqliteDbCache(cacheDir);
     assert.ok(files['other.db']);
     assert.equal(files[`${id}.db`], undefined);
   } finally {
@@ -1529,17 +1607,20 @@ test('refreshActive fills missing routing metadata from a previously cached data
   const options = { includeCli: false, maxAgeMs: 0, scanProcesses: false };
   writeSyntheticConversationDb(profile, 'active', { requestId: 'request', inTok: 300, sec, responseModel: 'carbon-b' });
   usageDashboard(profile, options);
-  const path = join(profile, 'plugin_data', 'agy-powertools', 'db-events-cache.json');
-  const cached = JSON.parse(readFileSync(path, 'utf8'));
+  const pluginDir = join(profile, 'plugin_data', 'agy-powertools');
+  const sqlitePath = join(pluginDir, 'db-events-cache.sqlite');
+  const legacyPath = join(pluginDir, 'db-events-cache.json');
+  const cached = readSqliteDbCache(pluginDir);
   delete cached.files['active.db'].events[0].responseModel;
-  writeFileSync(path, JSON.stringify(cached));
+  rmSync(sqlitePath, { force: true });
+  writeFileSync(legacyPath, JSON.stringify(cached));
   usageDashboard(join(profile, 'other'), options);
   assert.equal(usageDashboard(profile, options).requests[0].responseModel, undefined);
   now += 301_000;
   const refreshed = usageDashboard(profile, { ...options, refreshActive: true });
   await flushPendingAnalyticsWrites({ timeoutMs: 0 });
   assert.equal(refreshed.requests[0].responseModel, 'carbon-b');
-  assert.equal(JSON.parse(readFileSync(path, 'utf8')).files['active.db'].events[0].responseModel, 'carbon-b');
+  assert.equal(readSqliteDbCache(pluginDir).files['active.db'].events[0].responseModel, 'carbon-b');
 });
 
 test('refreshActive skips redundant db-events-cache dirty flushes and reuses cached event arrays when active conversation events are unchanged', async t => {
@@ -1548,7 +1629,7 @@ test('refreshActive skips redundant db-events-cache dirty flushes and reuses cac
   const id = 'active-unchanged';
   const sec = Math.floor(Date.now() / 1000);
   writeSyntheticConversationDb(profile, id, { requestId: 'req-1', inTok: 500, outTok: 80, sec });
-  const cachePath = join(profile, 'plugin_data', 'agy-powertools', 'db-events-cache.json');
+  const cachePath = join(profile, 'plugin_data', 'agy-powertools', 'db-events-cache.sqlite');
 
   const initial = usageDashboard(profile, { includeCli: false, force: true });
   assert.equal(initial.requests.length, 1);
@@ -1563,7 +1644,7 @@ test('refreshActive skips redundant db-events-cache dirty flushes and reuses cac
   assert.equal(statSync(cachePath).mtimeMs, initialCacheMtime);
 });
 
-test('Issue #617: idle polling across multiple 5-minute intervals and unchanged WAL ticks skip rewriting usage-history-cache.json and db-events-cache.json', async t => {
+test('Issue #617: idle polling across multiple 5-minute intervals and unchanged WAL ticks skip rewriting usage-history-cache.sqlite and db-events-cache.sqlite', async t => {
   const profile = mkdtempSync(join(tmpdir(), 'agy-idle-write-amp-'));
   t.after(() => rmSync(profile, { recursive: true, force: true }));
   let now = Date.now();
@@ -1573,8 +1654,8 @@ test('Issue #617: idle polling across multiple 5-minute intervals and unchanged 
   writeSyntheticConversationDb(profile, id, { requestId: 'req-idle-1', inTok: 400, outTok: 60, sec });
 
   const pluginDataDir = join(profile, 'plugin_data', 'agy-powertools');
-  const archivePath = join(pluginDataDir, 'usage-history-cache.json');
-  const dbCachePath = join(pluginDataDir, 'db-events-cache.json');
+  const archivePath = join(pluginDataDir, 'usage-history-cache.sqlite');
+  const dbCachePath = join(pluginDataDir, 'db-events-cache.sqlite');
   const walPath = join(profile, 'conversations', `${id}.db-wal`);
   const options = { includeCli: false, maxAgeMs: 0, scanProcesses: false };
 
@@ -1592,8 +1673,8 @@ test('Issue #617: idle polling across multiple 5-minute intervals and unchanged 
     const idleRes = usageDashboard(profile, { ...options, refreshActive: true });
     await flushPendingAnalyticsWrites({ timeoutMs: 0 });
     assert.equal(idleRes.requests.length, 1);
-    assert.equal(statSync(archivePath).mtimeMs, initialArchiveMtime, `usage-history-cache.json must not rewrite on idle cycle ${i}`);
-    assert.equal(statSync(dbCachePath).mtimeMs, initialDbCacheMtime, `db-events-cache.json must not rewrite on unchanged WAL cycle ${i}`);
+    assert.equal(statSync(archivePath).mtimeMs, initialArchiveMtime, `usage-history-cache.sqlite must not rewrite on idle cycle ${i}`);
+    assert.equal(statSync(dbCachePath).mtimeMs, initialDbCacheMtime, `db-events-cache.sqlite must not rewrite on unchanged WAL cycle ${i}`);
   }
 
   // Once a real new event arrives and 5 minutes pass, both caches flush once and then go idle again.
@@ -1614,4 +1695,682 @@ test('Issue #617: idle polling across multiple 5-minute intervals and unchanged 
   await flushPendingAnalyticsWrites({ timeoutMs: 0 });
   assert.equal(statSync(archivePath).mtimeMs, updatedArchiveMtime);
   assert.equal(statSync(dbCachePath).mtimeMs, updatedDbCacheMtime);
+});
+
+test('SQLite analytics cache updates only dirty conversations incrementally without replacing file inode or rewriting cold rows', async t => {
+  const profile = mkdtempSync(join(tmpdir(), 'agy-sqlite-inc-write-'));
+  const otherProfile = mkdtempSync(join(tmpdir(), 'agy-sqlite-inc-other-'));
+  t.after(() => {
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(otherProfile, { recursive: true, force: true });
+  });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const baseSec = Math.floor(now / 1000) - 7200;
+  const options = { includeCli: false, maxAgeMs: 0, scanProcesses: false };
+
+  // Seed 25 cold conversations + 1 active conversation
+  for (let i = 0; i < 25; i++) {
+    const p = writeSyntheticConversationDb(profile, `cold-${i}`, { requestId: `req-cold-${i}`, inTok: 100 + i, sec: baseSec + i });
+    utimesSync(p, baseSec + i, baseSec + i);
+  }
+  const activePath = writeSyntheticConversationDb(profile, 'active-0', { requestId: 'req-active-1', inTok: 500, sec: baseSec + 100 });
+  utimesSync(activePath, baseSec + 100, baseSec + 100);
+
+  const pluginDir = join(profile, 'plugin_data', 'agy-powertools');
+  const dbCachePath = join(pluginDir, 'db-events-cache.sqlite');
+  const archivePath = join(pluginDir, 'usage-history-cache.sqlite');
+
+  assert.equal(usageDashboard(profile, options).totalRequests, 26);
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+
+  const initialDbIno = statSync(dbCachePath).ino;
+  const initialArchiveIno = statSync(archivePath).ino;
+
+  // Record cold row rowids before active update to prove cold rows are untouched in place
+  const getColdRowIds = () => {
+    const db = new DatabaseSync(dbCachePath, { readOnly: true });
+    try {
+      return db.prepare("SELECT file_name, rowid FROM cached_events WHERE file_name LIKE 'cold-%' ORDER BY file_name, seq").all();
+    } finally {
+      db.close();
+    }
+  };
+  const coldRowIdsBefore = getColdRowIds();
+  assert.equal(coldRowIdsBefore.length, 25);
+
+  // Update only active-0 after 5 minutes
+  now += 310_000;
+  writeSyntheticConversationDb(profile, 'active-0', { requestId: 'req-active-2', inTok: 777, sec: Math.floor(now / 1000) });
+  const updated = usageDashboard(profile, { ...options, refreshActive: true });
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.equal(updated.requests.find(r => r.id === 'req-active-2')?.inputTokens, 777);
+
+  // Same SQLite inode (in-place incremental update, not full-file temp+rename) and all cold rowids intact
+  assert.equal(statSync(dbCachePath).ino, initialDbIno);
+  assert.equal(statSync(archivePath).ino, initialArchiveIno);
+  assert.deepEqual(getColdRowIds(), coldRowIdsBefore);
+  assert.equal(readSqliteDbCache(pluginDir).files['active-0.db'].events[0].id, 'req-active-2');
+  assert.equal(readSqliteArchiveCache(pluginDir).some(r => r.id === 'req-active-2'), true);
+
+  // Cold restart hydrates cleanly from SQLite
+  usageDashboard(otherProfile, options);
+  const reloaded = usageDashboard(profile, options);
+  assert.equal(reloaded.totalRequests, 26);
+  assert.equal(reloaded.requests.find(r => r.id === 'req-active-2')?.inputTokens, 777);
+
+  // Corrupt archive SQLite self-heals cleanly
+  writeFileSync(archivePath, 'corrupt-archive-bytes');
+  usageDashboard(otherProfile, options);
+  const healed = usageDashboard(profile, options);
+  assert.equal(healed.totalRequests, 26);
+  assert.equal(readSqliteArchiveCache(pluginDir).length, 26);
+});
+
+test('first startup after upgrade auto-migrates legacy JSON caches (including forked duplicate request IDs and empty profiles) to SQLite and backs up legacy files', async t => {
+  const profile = mkdtempSync(join(tmpdir(), 'agy-upgrade-migrate-'));
+  const emptyProfile = mkdtempSync(join(tmpdir(), 'agy-upgrade-empty-'));
+  t.after(() => {
+    rmSync(profile, { recursive: true, force: true });
+    rmSync(emptyProfile, { recursive: true, force: true });
+  });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const sec = Math.floor(now / 1000) - 600;
+  const options = { includeCli: false, maxAgeMs: 0, scanProcesses: false };
+
+  // Two forked conversations sharing the same pre-fork requestId
+  const db1 = writeSyntheticConversationDb(profile, 'fork-a', { requestId: 'shared-req-1', inTok: 150, sec });
+  const db2 = writeSyntheticConversationDb(profile, 'fork-b', { requestId: 'shared-req-1', inTok: 150, sec });
+  utimesSync(db1, sec, sec);
+  utimesSync(db2, sec, sec);
+  const stampOf = p => { const s = statSync(p); return `${s.mtimeMs}:${s.size}|`; };
+
+  const pluginDir = join(profile, 'plugin_data', 'agy-powertools');
+  mkdirSync(pluginDir, { recursive: true });
+  const legacyDbJson = join(pluginDir, 'db-events-cache.json');
+  const legacyArcJson = join(pluginDir, 'usage-history-cache.json');
+  const makeEvt = (convId, id) => ({
+    id, conversationId: convId, timestampMs: sec * 1000, model: 'Gemini 4 Neon (High)',
+    inputTokens: 150, cacheReadTokens: 0, outputTokens: 10, retryErrors: [], status: 'success', error: '', source: 'app'
+  });
+  writeFileSync(legacyDbJson, JSON.stringify({
+    version: 4,
+    files: {
+      'fork-a.db': { stamp: stampOf(db1), events: [makeEvt('fork-a', 'shared-req-1')] },
+      'fork-b.db': { stamp: stampOf(db2), events: [makeEvt('fork-b', 'shared-req-1')] }
+    }
+  }));
+  writeFileSync(legacyArcJson, JSON.stringify([
+    makeEvt('fork-a', 'shared-req-1'),
+    makeEvt('fork-b', 'shared-req-1'),
+    makeEvt('deleted-fork', 'shared-req-1')
+  ]));
+
+  // First boot after upgrade migrates both legacy JSON files to SQLite and backs up legacy JSON files
+  const migrated = usageDashboard(profile, options);
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.equal(migrated.totalRequests, 1); // deduplicated in dashboard output
+  assert.equal(existsSync(legacyDbJson), false);
+  assert.equal(existsSync(legacyArcJson), false);
+  const dbSqlite = join(pluginDir, 'db-events-cache.sqlite');
+  const arcSqlite = join(pluginDir, 'usage-history-cache.sqlite');
+  assert.equal(existsSync(dbSqlite), true);
+  assert.equal(existsSync(arcSqlite), true);
+  // Forked rows across distinct conversationIds are preserved losslessly without triggering false diffs
+  assert.equal(readSqliteArchiveCache(pluginDir).length, 3);
+  const mtimeAfterMigrate = statSync(arcSqlite).mtimeMs;
+  await new Promise(r => setTimeout(r, 20));
+  now += 310_000;
+  usageDashboard(profile, options);
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.equal(statSync(arcSqlite).mtimeMs, mtimeAfterMigrate, 'forked archive rows must not cause spurious rewrites on idle poll');
+  // Also verify after refreshActive stabilizes full DB metadata, subsequent refreshActive polls skip rewrites
+  usageDashboard(profile, { ...options, refreshActive: true });
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  now += 310_000;
+  usageDashboard(profile, { ...options, refreshActive: true });
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  const mtimeAfterStabilize = statSync(arcSqlite).mtimeMs;
+  await new Promise(r => setTimeout(r, 20));
+  now += 310_000;
+  usageDashboard(profile, { ...options, refreshActive: true });
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.equal(statSync(arcSqlite).mtimeMs, mtimeAfterStabilize, 'forked archive rows must not cause spurious rewrites after refreshActive');
+
+  rmSync(db1);
+  rmSync(db2);
+  assert.equal(usageDashboard(profile, options).totalRequests, 1);
+  assert.deepEqual(readSqliteArchiveCache(pluginDir).map(r => r.conversationId).sort(), ['deleted-fork', 'fork-a', 'fork-b']);
+
+  // Empty conversations profile with leftover legacy db-events-cache.json backs up legacy JSON on first scan
+  const emptyPluginDir = join(emptyProfile, 'plugin_data', 'agy-powertools');
+  mkdirSync(emptyPluginDir, { recursive: true });
+  const emptyLegacyDbJson = join(emptyPluginDir, 'db-events-cache.json');
+  writeFileSync(emptyLegacyDbJson, JSON.stringify({ version: 4, files: {} }));
+  usageDashboard(emptyProfile, options);
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.equal(existsSync(emptyLegacyDbJson), false);
+  assert.equal(existsSync(join(emptyPluginDir, 'db-events-cache.sqlite')), true);
+});
+
+function cacheFixture(t) {
+  const profile = mkdtempSync(join(tmpdir(), 'agy-cache-'));
+  const dir = join(profile, 'plugin_data', 'agy-powertools');
+  mkdirSync(dir, { recursive: true });
+  t.after(async () => {
+    await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+    rmSync(profile, { recursive: true, force: true });
+  });
+  const event = { id: 'old', conversationId: 'past', source: 'app', timestampMs: Date.now(), retryErrors: [] };
+  return {
+    profile, dir, event,
+    db: join(dir, 'db-events-cache.sqlite'), archive: join(dir, 'usage-history-cache.sqlite'),
+    scan: options => usageDashboard(profile, { includeCli: false, maxAgeMs: 0, ...options })
+  };
+}
+
+test('an interrupted or corrupt SQLite migration recovers archived-only rows from JSON before cleanup', t => {
+  const { dir, archive, db, event, scan } = cacheFixture(t);
+  const legacy = join(dir, 'usage-history-cache.json');
+  writeFileSync(legacy, JSON.stringify([event]));
+  writeSqliteArchiveCache(dir, [{ ...event, id: 'partial' }]);
+  const partial = new DatabaseSync(archive);
+  partial.exec("UPDATE meta SET value = '0'");
+  partial.close();
+  writeFileSync(db, 'not sqlite');
+  writeFileSync(join(dir, 'db-events-cache.json'), JSON.stringify({ version: 4, files: {
+    'gone.db': { stamp: '1:1|', events: [{ ...event, id: 'gone', conversationId: 'gone' }] }
+  } }));
+  assert.deepEqual(scan().requests.map(r => r.id).sort(), ['gone', 'old']);
+  assert.deepEqual(readSqliteArchiveCache(dir).map(r => r.id).sort(), ['gone', 'old']);
+  assert.equal(existsSync(legacy), false);
+  writeFileSync(archive, 'not sqlite');
+  writeFileSync(legacy, JSON.stringify([event]));
+  assert.equal(scan({ force: true }).requests[0]?.id, 'old');
+  assert.equal(readSqliteArchiveCache(dir)[0]?.id, 'old');
+});
+
+test('an exclusive SQLite lock preserves the file and history and retries after release', t => {
+  const { archive, dir, event, scan } = cacheFixture(t);
+  writeSqliteArchiveCache(dir, [event]);
+  const before = statSync(archive).ino;
+  const owner = new DatabaseSync(archive);
+  try {
+    owner.exec('BEGIN EXCLUSIVE');
+    scan();
+    assert.equal(statSync(archive).ino, before);
+  } finally {
+    owner.exec('ROLLBACK');
+    owner.close();
+  }
+  assert.equal(scan().requests[0]?.id, event.id);
+  assert.equal(readSqliteArchiveCache(dir)[0]?.id, event.id);
+});
+
+test('aborting after 5000 rows rolls back both caches and a sync write can supersede the batch', async t => {
+  const { db, archive, event } = cacheFixture(t);
+  const entries = events => [['past.db', { stamp: 'test', events }]];
+  const dbBase = writeDbEventsSqliteSync(db, 4, entries([event]), null).committedMap;
+  const arcBase = writeUsageArchiveSqliteSync(archive, [event], null).committedMap;
+  const many = Array.from({ length: 5002 }, (_, i) => ({ ...event, id: String(i) }));
+  let abort = false;
+  const opts = { shouldAbort: () => abort };
+  const oldDb = writeDbEventsSqliteAsync(db, 4, entries(many), dbBase, opts);
+  const oldArc = writeUsageArchiveSqliteAsync(archive, many, arcBase, opts);
+  await new Promise(resolve => setImmediate(resolve));
+  abort = true;
+  assert.ok((await oldDb).aborted);
+  assert.ok((await oldArc).aborted);
+  assert.deepEqual(readDbEventsSqlite(db, 4).files, dbBase);
+  assert.deepEqual(readUsageArchiveSqlite(archive).records, [event]);
+
+  abort = false;
+  const racing = writeDbEventsSqliteAsync(db, 4, entries(many), dbBase, opts);
+  await new Promise(resolve => setImmediate(resolve));
+  abort = true;
+  const latest = { ...event, inputTokens: 99 };
+  writeDbEventsSqliteSync(db, 4, entries([latest]), dbBase);
+  await racing;
+  assert.deepEqual(readDbEventsSqlite(db, 4).files.get('past.db').events, [latest]);
+});
+
+test('Issue #617: correcting an early row does not rewrite the remainder of a long conversation', t => {
+  const { db, event } = cacheFixture(t);
+  const events = Array.from({ length: 100 }, (_, i) => ({ ...event, id: String(i) }));
+  const entries = rows => [['past.db', { stamp: 'test', events: rows }]];
+  const base = writeDbEventsSqliteSync(db, 4, entries(events), null).committedMap;
+  const observer = new DatabaseSync(db);
+  try {
+    observer.exec(
+      'CREATE TABLE writes(seq INTEGER);' +
+      'CREATE TRIGGER count_inserts AFTER INSERT ON cached_events BEGIN INSERT INTO writes VALUES (NEW.seq); END;' +
+      'CREATE TRIGGER count_updates AFTER UPDATE ON cached_events BEGIN INSERT INTO writes VALUES (NEW.seq); END;'
+    );
+    writeDbEventsSqliteSync(db, 4, entries([{ ...events[0], inputTokens: 8 }, ...events.slice(1)]), base);
+    assert.equal(observer.prepare('SELECT count(*) AS n FROM writes').get().n, 1);
+  } finally { observer.close(); }
+});
+
+test('read-only migration leaves JSON intact and retries once writable', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0
+}, t => {
+  const { dir, scan, event, archive, db } = cacheFixture(t);
+  const oldDb = join(dir, 'db-events-cache.json');
+  const oldArchive = join(dir, 'usage-history-cache.json');
+  writeFileSync(oldDb, JSON.stringify({ version: 4, files: {} }));
+  writeFileSync(oldArchive, JSON.stringify([event]));
+  fs.chmodSync(dir, 0o500);
+  try {
+    assert.equal(scan().requests[0]?.id, event.id);
+    assert.ok(existsSync(oldDb) && existsSync(oldArchive));
+    assert.ok(!existsSync(db) && !existsSync(archive));
+  } finally { fs.chmodSync(dir, 0o700); }
+  assert.equal(scan().requests[0]?.id, event.id);
+  assert.ok(!existsSync(oldDb) && !existsSync(oldArchive));
+  assert.deepEqual(readSqliteArchiveCache(dir), [event]);
+});
+
+test('large first migration survives profile changes during a batch and force supersedes partial writes', async t => {
+  const { dir, scan, event, profile } = cacheFixture(t);
+  const oldDb = join(dir, 'db-events-cache.json');
+  const oldArchive = join(dir, 'usage-history-cache.json');
+  const file = writeSyntheticConversationDb(profile, 'past', { requestId: 'latest', sec: Math.floor(Date.now() / 1000), inTok: 1 });
+  const stat = statSync(file);
+  const events = Array.from({ length: 5001 }, (_, i) => ({ ...event, id: String(i) }));
+  writeFileSync(oldDb, JSON.stringify({ version: 4, files: {
+    'past.db': { stamp: `${stat.mtimeMs}:${stat.size}|`, events }
+  } }));
+  writeFileSync(oldArchive, JSON.stringify([{ ...event, conversationId: 'gone' }]));
+  assert.equal(scan().totalRequests, 5002);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(existsSync(oldDb) && existsSync(oldArchive));
+  usageDashboard(join(profile, 'other'), { includeCli: false });
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.ok(existsSync(oldDb) && existsSync(oldArchive));
+
+  assert.equal(scan().totalRequests, 5002);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(scan({ force: true }).requests.map(r => r.id).sort(), ['latest', 'old']);
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.ok(!existsSync(oldDb) && !existsSync(oldArchive));
+  assert.deepEqual(readSqliteArchiveCache(dir).map(r => r.id).sort(), ['latest', 'old']);
+  assert.deepEqual(readSqliteDbCache(dir).files['past.db'].events.map(r => r.id), ['latest']);
+  assert.ok(!readdirSync(dir).some(n => /-(journal|shm|wal)$|\.tmp$/.test(n)));
+});
+
+test('shutdown persists unscheduled changes without waiting for a five-minute poll', async t => {
+  const { profile, dir, scan } = cacheFixture(t);
+  const sec = Math.floor(Date.now() / 1000);
+  writeSyntheticConversationDb(profile, 'live', { requestId: 'first', sec, inTok: 1 });
+  scan();
+  writeSyntheticConversationDb(profile, 'live', { requestId: 'second', sec, inTok: 2 });
+  assert.equal(scan({ refreshActive: true }).requests[0]?.id, 'second');
+  assert.equal(readSqliteArchiveCache(dir)[0]?.id, 'first');
+  await flushPendingAnalyticsWrites({ timeoutMs: 0, flushDirty: true });
+  assert.equal(readSqliteArchiveCache(dir)[0]?.id, 'second');
+  assert.equal(readSqliteDbCache(dir).files['live.db'].events[0]?.id, 'second');
+});
+
+test('a competing writer cannot revert committed history using a stale diff', t => {
+  const { archive, event } = cacheFixture(t);
+  const first = writeUsageArchiveSqliteSync(archive, [event], null);
+  const second = readUsageArchiveSqlite(archive);
+  const newer = { ...event, inputTokens: 2 };
+  writeUsageArchiveSqliteSync(archive, [newer], first.committedMap);
+  assert.throws(() => writeUsageArchiveSqliteSync(archive, [{ ...event, inputTokens: 3 }], second.committedMap), /changed/);
+  assert.deepEqual(readUsageArchiveSqlite(archive).records, [newer]);
+});
+
+test('a corrupt archive payload does not erase unrelated deleted conversations', t => {
+  const { dir, archive, event, scan } = cacheFixture(t);
+  writeSqliteArchiveCache(dir, [event, { ...event, id: 'bad' }]);
+  const db = new DatabaseSync(archive);
+  db.exec("UPDATE archive_events SET payload = '{' WHERE id = 'bad'");
+  db.close();
+  assert.deepEqual(scan().requests, [event]);
+  assert.deepEqual(readSqliteArchiveCache(dir), [event]);
+});
+
+test('the final archived row is deleted when retention expires even with no live events', async t => {
+  const { dir, scan, event } = cacheFixture(t);
+  let now = event.timestampMs;
+  t.mock.method(Date, 'now', () => now);
+  writeSqliteArchiveCache(dir, [event]);
+  assert.equal(scan().totalRequests, 1);
+  now += 91 * 86400000;
+  assert.equal(scan().totalRequests, 0);
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.deepEqual(readSqliteArchiveCache(dir), []);
+});
+
+test('startup skips disabled and empty profiles, then builds missing caches from live conversations', async t => {
+  const { profile, db, archive, dir } = cacheFixture(t);
+  warmAnalyticsCaches(profile, { includeCliUsage: false });
+  assert.deepEqual(readdirSync(dir), []);
+  writeSyntheticConversationDb(profile, 'active', { requestId: 'live', sec: Math.floor(Date.now() / 1000), inTok: 4 });
+  warmAnalyticsCaches(profile, { enabled: false, includeCliUsage: false });
+  assert.deepEqual(readdirSync(dir), []);
+  warmAnalyticsCaches(profile, { includeCliUsage: false });
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.equal(readSqliteArchiveCache(dir)[0]?.id, 'live');
+  assert.equal(readSqliteDbCache(dir).files['active.db'].events[0].id, 'live');
+  const stamps = [db, archive].map(p => statSync(p).mtimeMs);
+  warmAnalyticsCaches(profile, { includeCliUsage: false });
+  assert.deepEqual([db, archive].map(p => statSync(p).mtimeMs), stamps);
+});
+
+test('legacy history changed between batches is retained and merged on the next scan', async t => {
+  const { dir, event, scan } = cacheFixture(t);
+  const legacy = join(dir, 'usage-history-cache.json');
+  const rows = Array.from({ length: 5001 }, (_, i) => ({ ...event, id: String(i) }));
+  writeFileSync(legacy, JSON.stringify(rows));
+  assert.equal(scan().totalRequests, 5001);
+  await new Promise(resolve => setImmediate(resolve));
+  writeFileSync(legacy, JSON.stringify([event]));
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.ok(existsSync(legacy));
+  assert.equal(scan().totalRequests, 5002);
+  assert.equal(existsSync(legacy), false);
+  assert.equal(readSqliteArchiveCache(dir).length, 5002);
+});
+
+test('a cold async migration cannot replace a database created by another writer before its first batch', async t => {
+  const { archive, event, dir } = cacheFixture(t);
+  const first = writeUsageArchiveSqliteAsync(archive, [event], null);
+  const other = { ...event, id: 'other' };
+  writeSqliteArchiveCache(dir, [other]);
+  await assert.rejects(first, /EEXIST|changed/);
+  assert.deepEqual(readSqliteArchiveCache(dir), [other]);
+});
+
+test('aborting an initial large SQLite build cleans up its zero-byte stub so startup warm retries cleanly', async t => {
+  const { profile, db, dir, event } = cacheFixture(t);
+  const many = Array.from({ length: 5005 }, (_, i) => ({ ...event, id: String(i), conversationId: 'big' }));
+  let abort = false;
+  const writing = writeDbEventsSqliteAsync(db, 4, [['big.db', { stamp: '1:1|', events: many }]], null, {
+    shouldAbort: () => abort
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  abort = true;
+  assert.ok((await writing).aborted);
+  assert.equal(existsSync(db), false);
+  assert.ok(!readdirSync(dir).some(n => n.endsWith('-journal')));
+
+  // Even if a hard crash left zero-byte stubs, warmAnalyticsCaches still rebuilds from live conversations.
+  writeSyntheticConversationDb(profile, 'live', { requestId: 'req-after-stub', sec: Math.floor(Date.now() / 1000), inTok: 12 });
+  writeFileSync(db, '');
+  writeFileSync(join(dir, 'usage-history-cache.sqlite'), '');
+  warmAnalyticsCaches(profile, { includeCliUsage: false });
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.equal(readSqliteDbCache(dir).files['live.db'].events[0].id, 'req-after-stub');
+  assert.equal(readSqliteArchiveCache(dir)[0]?.id, 'req-after-stub');
+});
+
+for (const phase of ['the next poll', 'shutdown']) {
+  test(`an older archive write leaves a newer snapshot dirty until ${phase}`, async t => {
+    const { profile, dir, scan } = cacheFixture(t);
+    let now = Date.now();
+    const sec = Math.floor(now / 1000);
+    t.mock.method(Date, 'now', () => now);
+    const update = requestId => {
+      writeSyntheticConversationDb(profile, 'live', { requestId, sec, inTok: 4 });
+      assert.equal(scan({ refreshActive: true }).requests[0].id, requestId);
+    };
+    update('A');
+    now += 310_000;
+    update('B');
+    update('C');
+    await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+    assert.equal(readSqliteArchiveCache(dir)[0].id, 'B');
+    if (phase === 'the next poll') {
+      now += 310_000;
+      scan();
+    }
+    await flushPendingAnalyticsWrites({ timeoutMs: 0, flushDirty: phase === 'shutdown' });
+    assert.equal(readSqliteArchiveCache(dir)[0].id, 'C');
+    assert.equal(readSqliteDbCache(dir).files['live.db'].events[0].id, 'C');
+  });
+}
+
+test('a flush timeout cancels queued batches as well as the open transaction and permits a later retry', async t => {
+  const { profile, dir, event, archive, scan } = cacheFixture(t);
+  const legacy = join(dir, 'usage-history-cache.json');
+  writeFileSync(legacy, JSON.stringify(Array.from({ length: 5001 }, (_, i) => ({ ...event, id: String(i) }))));
+  assert.equal(scan().totalRequests, 5001);
+  await new Promise(resolve => setImmediate(resolve));
+  writeSyntheticConversationDb(profile, 'live', { requestId: 'queued', sec: Math.floor(Date.now() / 1000), inTok: 4 });
+  assert.equal(scan().totalRequests, 5002);
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const stopping = flushPendingAnalyticsWrites({ timeoutMs: 200, flushDirty: true });
+  t.mock.timers.tick(200);
+  await stopping;
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.ok(existsSync(legacy));
+  assert.ok(!existsSync(archive) && !existsSync(archive + '-journal'));
+
+  assert.equal(scan().totalRequests, 5002);
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.equal(readSqliteArchiveCache(dir).length, 5002);
+  assert.ok(!existsSync(legacy));
+});
+
+test('startup checks for rollback journals even when both cache files have nonzero size', async t => {
+  const { profile, dir, db, archive } = cacheFixture(t);
+  writeSyntheticConversationDb(profile, 'live', { requestId: 'after-crash', sec: Math.floor(Date.now() / 1000), inTok: 4 });
+  for (const path of [db, archive]) {
+    const stub = new DatabaseSync(path);
+    try { stub.exec('PRAGMA user_version=1'); } finally { stub.close(); }
+    assert.ok(statSync(path).size > 0);
+    writeFileSync(path + '-journal', '');
+  }
+  warmAnalyticsCaches(profile, { includeCliUsage: false });
+  await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+  assert.equal(readSqliteDbCache(dir).files['live.db'].events[0].id, 'after-crash');
+  assert.equal(readSqliteArchiveCache(dir)[0].id, 'after-crash');
+});
+
+test('rollback leaves a different empty file at the same path alone', { skip: process.platform === 'win32' }, async t => {
+  const { db, event } = cacheFixture(t);
+  const events = Array.from({ length: 5001 }, (_, i) => ({ ...event, id: String(i) }));
+  let abort = false;
+  const writing = writeDbEventsSqliteAsync(db, 4, [['past.db', { stamp: 'test', events }]], null, {
+    shouldAbort: () => abort
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  fs.renameSync(db, db + '.previous');
+  writeFileSync(db, '');
+  const replacement = statSync(db).ino;
+  abort = true;
+  assert.ok((await writing).aborted);
+  assert.equal(statSync(db).ino, replacement);
+});
+
+for (const mode of ['sync', 'async']) {
+  test(`${mode} DB write retries a revision conflict even when mtime and size are unchanged`, async t => {
+    const { profile, dir, db, scan } = cacheFixture(t);
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const sec = Math.floor(now / 1000);
+    writeSyntheticConversationDb(profile, 'live', { requestId: 'before', sec, inTok: 1 });
+    scan({ force: true });
+    // Load a stamp that utimesSync can restore exactly on every platform.
+    utimesSync(db, sec, sec);
+    scan();
+    const before = statSync(db);
+    const other = new DatabaseSync(db);
+    try {
+      other.exec("UPDATE meta SET value = '00000000-0000-0000-0000-000000000000' WHERE key = 'revision'");
+    } finally { other.close(); }
+    utimesSync(db, sec, sec);
+    assert.equal(statSync(db).mtimeMs, before.mtimeMs);
+    assert.equal(statSync(db).size, before.size);
+
+    now += 310_000;
+    writeSyntheticConversationDb(profile, 'live', { requestId: 'after', sec, inTok: 2 });
+    assert.equal(scan({ force: mode === 'sync', refreshActive: true }).requests[0].id, 'after');
+    await flushPendingAnalyticsWrites({ timeoutMs: 0 });
+    assert.equal(readSqliteDbCache(dir).files['live.db'].events[0].id, 'before');
+    scan({ force: true });
+    assert.equal(readSqliteDbCache(dir).files['live.db'].events[0].id, 'after');
+  });
+}
+
+test('superseding a cold build reserves the path after rollback removes the first stub', async t => {
+  const { dir, archive, event } = cacheFixture(t);
+  const rows = Array.from({ length: 5001 }, (_, i) => ({ ...event, id: String(i) }));
+  const first = writeUsageArchiveSqliteAsync(archive, rows, null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(existsSync(archive));
+  const second = writeUsageArchiveSqliteAsync(archive, [event], null);
+  assert.ok(!existsSync(archive));
+  const other = { ...event, id: 'other' };
+  writeSqliteArchiveCache(dir, [other]);
+  await assert.rejects(second, /EEXIST|changed/);
+  assert.ok((await first).aborted);
+  assert.deepEqual(readSqliteArchiveCache(dir), [other]);
+});
+
+test('rebuilding a corrupt DB removes its empty rollback journal', t => {
+  const { db, event } = cacheFixture(t);
+  writeFileSync(db, 'not sqlite');
+  writeFileSync(db + '-journal', '');
+  writeDbEventsSqliteSync(db, 4, [['past.db', { stamp: 'test', events: [event] }]], null);
+  assert.deepEqual(readDbEventsSqlite(db, 4).files.get('past.db').events, [event]);
+  assert.ok(!existsSync(db + '-journal'));
+});
+
+test('rebuilding a corrupt DB preserves a journal that became active during the rebuild', async t => {
+  const { db, event } = cacheFixture(t);
+  writeFileSync(db, 'not sqlite');
+  writeFileSync(db + '-journal', '');
+  const events = Array.from({ length: 5001 }, (_, i) => ({ ...event, id: String(i) }));
+  const writing = writeDbEventsSqliteAsync(db, 4, [['past.db', { stamp: 'test', events }]], null);
+  await new Promise(resolve => setImmediate(resolve));
+  writeFileSync(db + '-journal', 'in use');
+  await assert.rejects(writing, /changed/);
+  assert.equal(readFileSync(db, 'utf8'), 'not sqlite');
+  assert.equal(readFileSync(db + '-journal', 'utf8'), 'in use');
+});
+
+test('newer schemas are preserved during downgrade, even if the known tables are missing', t => {
+  const { db, archive, dir, event, scan } = cacheFixture(t);
+  const base = writeUsageArchiveSqliteSync(archive, [event], null).committedMap;
+  writeDbEventsSqliteSync(db, 4, [], null);
+  for (const path of [db, archive]) {
+    const conn = new DatabaseSync(path);
+    try {
+      conn.exec("UPDATE meta SET value = '99' WHERE key = 'version'; CREATE TABLE future(value TEXT);");
+      conn.exec(path === db ? 'DROP TABLE cached_events' : 'DROP TABLE archive_events');
+    } finally { conn.close(); }
+  }
+  const before = [db, archive].map(path => readFileSync(path));
+  const legacy = join(dir, 'usage-history-cache.json');
+  writeFileSync(legacy, JSON.stringify([event]));
+  assert.equal(readDbEventsSqlite(db, 4).status, 'unsupported');
+  assert.equal(readUsageArchiveSqlite(archive).status, 'unsupported');
+  assert.throws(() => writeUsageArchiveSqliteSync(archive, [], base, { fullReplace: true }), /changed/);
+  assert.throws(() => writeDbEventsSqliteSync(db, 4, [], null), /changed/);
+  assert.equal(scan({ force: true }).requests[0].id, event.id);
+  assert.deepEqual([db, archive].map(path => readFileSync(path)), before);
+  assert.ok(existsSync(legacy));
+});
+
+test('a runtime without SQLite reads migration backups without changing them or SQLite', t => {
+  const { profile, dir, archive, event, scan } = cacheFixture(t);
+  const legacy = join(dir, 'usage-history-cache.json');
+  const oldDb = join(dir, 'db-events-cache.json');
+  writeFileSync(legacy, JSON.stringify([event]));
+  writeFileSync(oldDb, JSON.stringify({ version: 4, files: {} }));
+  scan();
+  const backup = legacy + '.migrated.bak';
+  assert.ok(existsSync(oldDb + '.migrated.bak'));
+  const before = readFileSync(archive);
+  const script = `
+    import { usageDashboard } from ${JSON.stringify(new URL('../lib/analytics.mjs', import.meta.url).href)};
+    import { hasAnalyticsSqlite } from ${JSON.stringify(new URL('../lib/analytics-cache-store.mjs', import.meta.url).href)};
+    if (hasAnalyticsSqlite) process.exit(1);
+    console.log(JSON.stringify(usageDashboard(process.argv[1], { includeCli: false }).requests.map(r => r.id)));
+  `;
+  const output = execFileSync(process.execPath, ['--no-experimental-sqlite', '--input-type=module', '-e', script, profile]);
+  assert.deepEqual(JSON.parse(output), [event.id]);
+  assert.equal(readFileSync(backup, 'utf8'), JSON.stringify([event]));
+  assert.deepEqual(readFileSync(archive), before);
+});
+
+test('corrupt history without legacy JSON is backed up before recovery', t => {
+  const { archive, dir, scan } = cacheFixture(t);
+  writeFileSync(archive, 'unreadable archive');
+  assert.equal(readUsageArchiveSqlite(archive).status, 'corrupt');
+  scan();
+  const backups = readdirSync(dir).filter(name => name.endsWith('.corrupt.bak'));
+  assert.equal(backups.length, 1);
+  assert.equal(readFileSync(join(dir, backups[0]), 'utf8'), 'unreadable archive');
+  assert.deepEqual(readUsageArchiveSqlite(archive).records, []);
+  assert.ok(!existsSync(join(dir, 'usage-history-cache.json')));
+});
+
+// The child holds the same starting snapshot as the parent until the parent
+// commits. This forces the losing interleaving without relying on a timer.
+for (const mode of ['missing', 'older', 'corrupt', 'ok']) {
+  test(`two processes racing a synchronous ${mode} archive rebuild keep both histories`, { timeout: 15000 }, async t => {
+    const { archive, event, dir } = cacheFixture(t);
+    if (mode === 'corrupt') writeFileSync(archive, 'corrupt data');
+    if (mode === 'older' || mode === 'ok') {
+      writeUsageArchiveSqliteSync(archive, [event], null);
+      if (mode === 'older') {
+        const conn = new DatabaseSync(archive);
+        try { conn.exec("UPDATE meta SET value = '0' WHERE key = 'version'"); } finally { conn.close(); }
+      }
+    }
+    const source = `
+      import { readUsageArchiveSqlite, writeUsageArchiveSqliteSync } from ${JSON.stringify(new URL('../lib/analytics-cache-store.mjs', import.meta.url).href)};
+      const path = process.argv[1];
+      const start = readUsageArchiveSqlite(path);
+      process.send(start.status);
+      process.once('message', row => {
+        writeUsageArchiveSqliteSync(path, [row], start.committedMap, { fullReplace: true, mergeOnConflict: true });
+      });
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', source, archive], {
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc']
+    });
+    t.after(() => { if (child.exitCode == null) child.kill(); });
+    const closed = once(child, 'close');
+    assert.equal((await once(child, 'message'))[0], mode);
+    const start = readUsageArchiveSqlite(archive);
+    writeUsageArchiveSqliteSync(archive, [event], start.committedMap, { fullReplace: true });
+    child.send({ ...event, id: 'other' });
+    assert.equal((await closed)[0], 0);
+    assert.deepEqual(readUsageArchiveSqlite(archive).records.map(r => r.id).sort(), ['old', 'other']);
+    if (mode === 'corrupt') assert.equal(readdirSync(dir).filter(n => n.endsWith('.corrupt.bak')).length, 1);
+  });
+}
+
+test('corrupt repair rechecks file identity after yielding to a competing process', async t => {
+  const { archive, event } = cacheFixture(t);
+  writeFileSync(archive, 'corrupt');
+  const rows = Array.from({ length: 5001 }, (_, i) => ({ ...event, id: String(i) }));
+  const repair = writeUsageArchiveSqliteAsync(archive, rows, readUsageArchiveSqlite(archive).committedMap);
+  await new Promise(resolve => setImmediate(resolve));
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { writeUsageArchiveSqliteSync } from ${JSON.stringify(new URL('../lib/analytics-cache-store.mjs', import.meta.url).href)};
+    writeUsageArchiveSqliteSync(process.argv[1], [${JSON.stringify(event)}], null);
+  `, archive]);
+  await assert.rejects(repair, /changed/);
+  assert.deepEqual(readUsageArchiveSqlite(archive).records, [event]);
+});
+
+test('migration backup restores deleted sessions after corruption but stays dormant for valid SQLite', t => {
+  const { archive, dir, event, scan } = cacheFixture(t);
+  const legacy = join(dir, 'usage-history-cache.json');
+  writeFileSync(legacy, JSON.stringify([event]));
+  scan();
+  writeSqliteArchiveCache(dir, []);
+  assert.deepEqual(scan({ force: true }).requests, []);
+  writeFileSync(archive, 'damaged');
+  assert.deepEqual(scan({ force: true }).requests, [event]);
+  assert.deepEqual(readUsageArchiveSqlite(archive).records, [event]);
+  assert.equal(readFileSync(legacy + '.migrated.bak', 'utf8'), JSON.stringify([event]));
 });

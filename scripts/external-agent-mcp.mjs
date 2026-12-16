@@ -489,9 +489,10 @@ function formatYieldMessage(wakeInfo = null) {
 function buildStillRunningPayload(sessionId, worker = null, job = null, wakeInfo = null) {
   const serviceTier = normalizeOptionalServiceTier(worker?.serviceTier);
   const nowTs = Date.now();
-  const startedAt = Number(worker?.startedAt) || Number(job?.startedAt) || nowTs;
+  const runStartedAt = Number(worker?.runStartedAt);
+  const startedAt = runStartedAt || Number(job?.startedAt) || Number(worker?.startedAt) || nowTs;
   const elapsedMs = Math.max(0, nowTs - startedAt);
-  const durationMs = Math.max(Number(worker?.durationMs) || 0, elapsedMs);
+  const durationMs = runStartedAt ? elapsedMs : Math.max(Number(worker?.durationMs) || 0, elapsedMs);
   const target = worker?.target || job?.target || '';
   const backend = worker?.backend || inferNativeBackend(target, sessionId);
   const effectiveRunId = worker?.runId || job?.runId || '';

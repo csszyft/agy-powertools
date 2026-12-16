@@ -8,7 +8,7 @@
     <a href="https://github.com/csszyft/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/csszyft/agy-powertools?include_prereleases&label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/csszyft/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/csszyft/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -184,7 +184,7 @@ The following features from `v2.20.0-beta.x` are now included in `v2.20.0` Stabl
 
 Send this prompt to Antigravity or another local coding agent:
 
-> Please install Agy Powertools from https://github.com/WhiteBr1ck/agy-powertools . Read README_EN.md and docs/INSTALL_AGENT.md first, and run the unified installer provided by the project using local Node.js or Antigravity's bundled runtime. Keep all other plugins, account settings, and chat history intact, and do not force-close the running client. Verify the installed version afterward and remind me if a client restart is needed.
+> Please install Agy Powertools from https://github.com/csszyft/agy-powertools . Read README_EN.md and docs/INSTALL_AGENT.md first, and run the unified installer provided by the project using local Node.js or Antigravity's bundled runtime. Keep all other plugins, account settings, and chat history intact, and do not force-close the running client. Verify the installed version afterward and remind me if a client restart is needed.
 
 See [Agent installation guide](docs/INSTALL_AGENT.md) for details.
 
@@ -203,6 +203,8 @@ sh ./install.sh
 ```
 
 Reinstalling keeps saved settings and does not force-close Antigravity. Restart Antigravity after finishing your task; **Powertools** will appear in the left sidebar. On macOS, opening the original app automatically relaunches once with the debug flag when needed, or you can create a direct-launch app at `~/Applications/Antigravity (Powertools).app` from Settings (if pinned to the Dock, the original signed app opens as a separate Dock tile due to macOS bundle ID matching; remove the launcher anytime from **Settings -> System** or by moving it to the Trash).
+
+On the first launch after an upgrade, Powertools moves usage caches for enabled sources to `db-events-cache.sqlite` and `usage-history-cache.sqlite`. After each successful migration, it keeps the original JSON file as a `*.json.migrated.bak` backup for systems without SQLite. If migration is interrupted or the folder is read-only, Powertools retries on a later launch or refresh. The original conversation databases stay unchanged.
 
 ### Updates and uninstall
 
@@ -325,6 +327,33 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.11
+
+**Features**
+- **ui** Display per-turn footer statistics (model, tokens, cache ratio and estimated cost) inside side conversations (#657, PR #628)
+
+**Bug Fixes**
+- **perf** Store usage and event caches incrementally in a local database instead of rewriting full cache files on every new request, with automatic migration and backup of legacy files (#658, PR #659)
+- **accounts** Support the unified sign-in credential format introduced in Antigravity 2.40+ across local, SSH and WSL2 environments (PR #655)
+- **accounts** Track local account switches without relying on quota refresh requests, preventing usage from being attributed to the wrong account (#632, PR #633)
+- **ui** Stop automatically opening the Overview overlay over chat content when switching conversations in narrow or split windows (#654, PR #664)
+- **ui** Keep row heights and styling steady for the sidebar running and unread monitor group while scrolling long conversation lists (PR #630)
+- **composer** Reuse an already ready intent prediction when clicking back into the composer instead of recomputing and replacing it (#652)
+- **subagents** Preserve the measured context size when resuming long external subagent sessions to avoid unnecessary compaction, and speed up large compactions with bounded parallel summarization (#634)
+- **subagents** Preserve the step-limit notice when an external subagent hits its step cap and report the current run duration instead of cumulative session time when resuming (#635, PR #639)
+- **update** Improve Windows in-app update reliability by preserving runtime fallback, honoring environment proxy settings and extending slow-network download timeouts (#626, PR #631)
+- **windows** Fix Windows background wakeup hook failures and automatically repair older wakeup hooks on startup (PR #629)
+- **wsl** Open the corresponding Windows directory in File Explorer when revealing files from a WSL environment (#650)
+- **ssh** Extend the timeout for SSH remote statistics refreshes and merge duplicate concurrent requests to reduce false remote errors (#636)
+- **macos** Stop treating local macOS desktop windows as SSH remote sessions when terminal SSH environment variables are inherited (PR #663)
+- **i18n** Refine Chinese and English interface labels to clarify worktree and conversation actions, and fix missing translation fallbacks and plural forms (PR #641, PR #642)
+
+### v2.21.0-beta.10
+
+**Bug Fixes**
+- **native** Support Antigravity 2.41.0 and 2.41.1, fixing broken tooltip and sidebar conversation list integration that prevented the plugin UI from loading after upgrading (#648, #660, PR #651, PR #653)
+- **stability** Stop repeatedly reinjecting the UI script after a compatibility failure, preventing client memory from growing or crashing when the plugin cannot load (#661, PR #662)
+
 ### v2.21.0-beta.9
 
 **Features**
@@ -333,6 +362,9 @@ The extensions below are maintained and published independently by community aut
 **Bug Fixes**
 - **macos** Keep remote debugging and proxy launch arguments intact when automatically relaunching or switching accounts on macOS to prevent repeated restarts (#623)
 - **perf** Pause the composer working beam animation when the tab is hidden, scrolled out of view, or unfocused, and respect the configured frame rate limit to lower GPU usage (#625)
+
+<details>
+<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 
@@ -371,9 +403,6 @@ The extensions below are maintained and published independently by community aut
 - **ui** Keep footer numbers steady, follow the sidebar accent color and match statistics text to native menus (#569, #596, #601)
 - **drafts** Prevent stale drafts from replacing newer or deleted drafts, keep the last save for long inputs and allow manual recovery when delivery is uncertain (#580)
 - **prompts** Protect unreadable prompt libraries, avoid accidental actions during text composition and show the actual import count (#577)
-
-<details>
-<summary>v2.21.0-beta.6 / v2.20.0</summary>
 
 ### v2.21.0-beta.6
 

@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -204,6 +204,8 @@ sh ./install.sh
 
 Yeniden kurulum kayıtlı ayarları korur ve Antigravity'yi zorla kapatmaz. Görevinizi bitirdikten sonra Antigravity'yi yeniden başlatın; sol kenar çubuğunda **Powertools** görünecektir. macOS'ta özgün uygulamayı açmak gerektiğinde hata ayıklama bayrağıyla bir kez otomatik yeniden başlatma yapar veya Ayarlar'dan `~/Applications/Antigravity (Powertools).app` konumunda doğrudan başlatma uygulaması oluşturabilirsiniz (Dock'a sabitlenirse macOS paket kimliği eşleşmesi nedeniyle özgün imzalı uygulama ayrı bir Dock simgesi olarak açılır; başlatıcıyı istediğiniz zaman **Ayarlar -> Sistem** bölümünden veya Çöp Sepeti'ne taşıyarak kaldırabilirsiniz).
 
+Güncellemeden sonraki ilk açılışta Powertools, etkin kaynakların kullanım önbelleğini `db-events-cache.sqlite` ve `usage-history-cache.sqlite` dosyalarına taşır. Başarıyla taşınan her JSON dosyasının aslını SQLite desteği olmayan sistemler için `*.json.migrated.bak` adıyla yedekler. Aktarım kesilirse veya klasör salt okunursa bir sonraki açılışta ya da yenilemede yeniden dener. Özgün sohbet veritabanları değişmez.
+
 ### Güncelleme ve Kaldırma
 
 - **Uygulama içi güncellemeler**: **Powertools -> Ayarlar -> Hakkında -> Güncellemeleri denetle** yolunu açın ve **Güncellemeyi yükle** seçeneğine tıklayın. Paketler SHA-256 ile doğrulanır ve başlatma başarısız olursa otomatik olarak geri alınır.
@@ -325,6 +327,33 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.21.0-beta.11
+
+**Yeni özellikler**
+- **ui** Yan sohbetlerde de her yanıtın altında model, token, önbellek oranı ve tahmini maliyet istatistikleri gösterilir (#657, PR #628)
+
+**Düzeltmeler**
+- **perf** Kullanım ve olay önbellekleri her yeni istekte tüm dosyayı yeniden yazmak yerine yerel veritabanına artımlı olarak kaydedilir; ilk yükseltmede otomatik taşınır ve eski dosyaların yedeği saklanır (#658, PR #659)
+- **accounts** Antigravity 2.40 ve sonrası sürümlerdeki birleşik oturum kimlik bilgisi biçimi yerel, SSH ve WSL2 ortamlarında desteklenir (PR #655)
+- **accounts** Yerel hesap değişiklikleri kota yenileme isteklerine bağlı kalmadan algılanır; çoklu hesap kullanımında istatistik karışması önlenir (#632, PR #633)
+- **ui** Dar veya bölünmüş pencerelerde sohbet değiştirirken Genel Bakış katmanının otomatik açılıp içeriği kapatması engellendi (#654, PR #664)
+- **ui** Uzun sohbet listeleri kaydırılırken kenar çubuğundaki çalışan ve okunmamış grubunun satır yüksekliği ve görünümü sabit tutulur (PR #630)
+- **composer** Giriş kutusunda hazır bir niyet tahmini varken yeniden odaklanıldığında mevcut sonuç korunur, gereksiz yeniden hesaplama yapılmaz (#652)
+- **subagents** Uzun dış alt ajan oturumları sürdürülürken ölçülen bağlam boyutu korunarak gereksiz sıkıştırma önlenir ve büyük sıkıştırmalar sınırlı paralel özetlemeyle hızlandırılır (#634)
+- **subagents** Dış alt ajan adım sınırına ulaştığında kesilme bildirimi korunur ve sürdürme sırasında toplam oturum süresi yerine mevcut çalışma süresi gösterilir (#635, PR #639)
+- **update** Windows uygulama içi güncellemesinde yedek çalışma ortamı, ortam proxy ayarları ve yavaş ağlarda indirme zaman aşımı iyileştirildi (#626, PR #631)
+- **windows** Windows arka plan uyandırma kancası hataları giderildi ve eski kancalar başlangıçta otomatik onarılır (PR #629)
+- **wsl** WSL ortamında klasörde göster komutu ilgili dizini Windows Dosya Gezgini ile açacak şekilde düzeltildi (#650)
+- **ssh** SSH uzak istatistik yenileme zaman aşımı uzatıldı ve eşzamanlı yinelenen istekler birleştirilerek hatalı uzak uyarılar azaltıldı (#636)
+- **macos** Terminalden SSH ortam değişkenlerini devralan yerel macOS masaüstü pencerelerinin yanlışlıkla uzak SSH oturumu sayılması önlendi (PR #663)
+- **i18n** Worktree ve sohbet işlemlerini netleştirmek için Çince ve İngilizce etiketler düzenlendi; eksik çeviri yedekleri ve çoğul biçimleri düzeltildi (PR #641, PR #642)
+
+### v2.21.0-beta.10
+
+**Düzeltmeler**
+- **native** Antigravity 2.41.0 ve 2.41.1 desteği eklendi; güncelleme sonrasında araç ipuçları ve kenar çubuğu sohbet listesi bozulduğu için eklenti arayüzünün yüklenmemesi sorunu giderildi (#648, #660, PR #651, PR #653)
+- **stability** Uyumluluk hatası sonrasında arayüz betiğinin arka planda tekrar tekrar enjekte edilmesi durdurularak bellek artışı ve istemci çökmesi önlendi (#661, PR #662)
+
 ### v2.21.0-beta.9
 
 **Yeni özellikler**
@@ -333,6 +362,9 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 **Düzeltmeler**
 - **macos** macOS üzerinde otomatik yeniden başlatma veya hesap değiştirme sırasında hata ayıklama portu ve proxy başlatma parametrelerinin kaybolup tekrar eden yeniden başlatmalara yol açması giderildi (#623)
 - **perf** Sekme gizlendiğinde, görünüm dışına kaydırıldığında veya pencere odağı kaybolduğunda giriş alanı ışık animasyonu duraklatılır ve kare hızı sınırına uyularak GPU kullanımı azaltılır (#625)
+
+<details>
+<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 
@@ -371,9 +403,6 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **ui** Alt çubuktaki sayılar kaymaz, kenar çubuğu tema rengini ve istatistikler yerel menünün yazı boyutunu kullanır (#569, #596, #601)
 - **drafts** Eski taslaklar yenilerinin üzerine yazılmaz ve silindikten sonra geri gelmez. Uzun metinlerde son kayıt korunur, gönderim belirsizse elle kurtarılabilir (#580)
 - **prompts** Okunamayan istem kitaplıkları korunur, yazarken yanlışlıkla onaylama önlenir ve içe aktarılan gerçek sayı gösterilir (#577)
-
-<details>
-<summary>v2.21.0-beta.6 / v2.20.0</summary>
 
 ### v2.21.0-beta.6
 

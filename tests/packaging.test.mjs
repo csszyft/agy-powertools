@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { collectPackage, optionalComponentSetting, sha256, validatePackage, writePackage } from '../lib/package.mjs';
 import { atomicJson, installationPaths, installPlugin, resolveWindowsSidecarNodeCommand, updateInstalledComponentSettings } from '../lib/lifecycle.mjs';
 
@@ -43,6 +46,56 @@ test('collectPackage includes non-VBS Windows relaunch/launcher runtime files, c
   assert.equal(paths.has('scripts/relaunch-antigravity.vbs'), false);
   assert.equal([...paths].some(p => p.toLowerCase().endsWith('.vbs')), false);
   assert.equal(existsSync(join(repoRoot, 'scripts', 'relaunch-antigravity.vbs')), false);
+});
+
+test('release packages require the dashboard and SQLite cache store', () => {
+  for (const path of ['lib/analytics.mjs', 'lib/analytics-cache-store.mjs']) {
+    const files = bundle.files.filter(file => file.path !== path);
+    assert.throws(() => validatePackage({ ...bundle, files }), error => error.message.includes(path));
+  }
+});
+
+test('installed sidecar migrates JSON on startup without a dashboard request or debug port', async t => {
+  const { home, paths, clean } = createSandbox();
+  t.after(clean);
+  const app = join(paths.root, 'antigravity');
+  const legacyDb = join(paths.data, 'db-events-cache.json');
+  const legacyArchive = join(paths.data, 'usage-history-cache.json');
+  const archive = join(paths.data, 'usage-history-cache.sqlite');
+  mkdirSync(paths.data, { recursive: true });
+  atomicJson(legacyDb, { version: 4, files: {} });
+  atomicJson(legacyArchive, [{ id: 'historic', conversationId: 'gone', timestampMs: Date.now(), retryErrors: [] }]);
+  createSettingsStore(paths.data).set({ macAutoRelaunch: false, autoCheckUpdates: false, includeCliUsage: false });
+  await installPlugin({ bundle, home, stop: noopStop });
+  assert.ok(existsSync(legacyDb) && existsSync(legacyArchive));
+  const child = spawn(process.execPath, [join(paths.installed, 'sidecars', 'inspector', 'main.mjs')], {
+    cwd: paths.installed,
+    env: {
+      ...process.env, HOME: home, USERPROFILE: home, APPDATA: join(home, 'AppData', 'Roaming'),
+      ANTIGRAVITY_APP_DATA_DIR: app, ANTIGRAVITY_USER_DATA_DIR: join(home, 'userdata'),
+      ANTIGRAVITY_CDP_PORT_FILE: join(home, 'no-debug-port'), ANTIGRAVITY_SIDECAR_WEB_PORT: '0',
+      ANTIGRAVITY_VSCODE_HOST: '1'
+    },
+    stdio: ['ignore', 'ignore', 'pipe']
+  });
+  let stderr = '';
+  child.stderr.on('data', data => { stderr += data; });
+  const closed = once(child, 'close');
+  try {
+    const deadline = Date.now() + 5000;
+    while ((existsSync(legacyDb) || existsSync(legacyArchive)) && child.exitCode == null && Date.now() < deadline) {
+      await delay(25);
+    }
+    assert.equal(existsSync(legacyDb) || existsSync(legacyArchive), false, 'startup migration failed: ' + stderr);
+    assert.ok(existsSync(join(paths.data, 'db-events-cache.sqlite')));
+    const db = new DatabaseSync(archive, { readOnly: true });
+    try {
+      assert.equal(db.prepare('SELECT id FROM archive_events').get().id, 'historic');
+    } finally { db.close(); }
+  } finally {
+    if (child.exitCode == null) child.kill();
+    await closed;
+  }
 });
 
 test('Issue #138: resolveWindowsSidecarNodeCommand is a no-op on non-win32 and on healthy ASCII Windows users', () => {

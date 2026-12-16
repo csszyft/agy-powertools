@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -204,6 +204,8 @@ sh ./install.sh
 
 覆蓋安裝會保留既有設定，不會強制關閉用戶端。重啟 Antigravity 後，左側邊欄出現 **Powertools** 即可使用。macOS 正常開啟原版用戶端若未偵測到除錯連接埠，外掛會自動帶參數重啟一次，也可在設定頁「系統與維護」產生 `~/Applications/Antigravity (Powertools).app` 直啟啟動器（因 macOS 依 Bundle ID 關聯 Dock 圖示，固定啟動器後原版應用會另佔一個執行圖示；不需要時可在設定頁點擊「刪除啟動圖示」或直接移至垃圾桶）。
 
+升級後首次啟動時，Powertools 會自動將已啟用來源的用量快取移轉至 `db-events-cache.sqlite` 和 `usage-history-cache.sqlite`。移轉成功後，原始 JSON 檔會保留為 `*.json.migrated.bak` 備份，供不支援 SQLite 的環境讀取。若移轉中斷或資料夾為唯讀，之後啟動或重新整理時會重試。原始對話資料庫維持不變。
+
 ### 更新與解除安裝
 
 - **應用內更新**：前往 **Powertools -> 設定 -> 關於 -> 檢查更新**，點擊 **立即更新**；安裝套件經過 SHA-256 校驗，啟動異常會自動回滾舊版。
@@ -325,6 +327,33 @@ sh ./install.sh
 
 ## 更新日誌
 
+### v2.21.0-beta.11
+
+**新功能**
+- **ui** 側邊對話新增每輪回覆底欄統計，顯示模型、Token、快取比例與估算費用 (#657, PR #628)
+
+**問題修復**
+- **perf** 用量與事件快取改為本機資料庫增量儲存，活躍對話新增請求時不再反覆整檔重寫，首次升級自動遷移並保留舊檔備份 (#658, PR #659)
+- **accounts** 適配 Antigravity 2.40 及以上版本的統一登入憑證格式，保障本機、SSH 與 WSL2 下的多帳號識別與切換 (PR #655)
+- **accounts** 無需依賴額度介面即可感知本機帳號切換，修復多帳號混用時用量統計歸屬錯帳的問題 (#632, PR #633)
+- **ui** 窄視窗或開啟右側欄導致對話區變窄時，切換對話不再自動彈出「概覽」浮層遮擋正文 (#654, PR #664)
+- **ui** 捲動較長的側欄對話清單時，保留頂部「執行中 / 未讀」分組的列高與樣式，避免介面跳動 (PR #630)
+- **composer** 輸入框已顯示意圖預測時，重新點擊輸入框聚焦直接沿用現有結果，不再重複計算覆蓋 (#652)
+- **subagents** 外部子智能體續跑長對話時保留已測量的上下文大小以減少誤壓縮，並將大上下文壓縮改為分段並發以縮短等待時間 (#634)
+- **subagents** 外部子智能體達到步數上限時保留截斷提示，續跑時按本次執行時間而非對話累計時長顯示耗時 (#635, PR #639)
+- **update** 修復 Windows 應用內更新時執行環境切換、代理環境變數讀取與慢速網路下載逾時的問題 (#626, PR #631)
+- **windows** 修復 Windows 背景喚醒掛鉤失效問題，並在啟動時自動修復舊版掛鉤指令碼 (PR #629)
+- **wsl** 修復 WSL 環境下「開啟所在資料夾」無法呼叫 Windows 檔案總管開啟對應目錄的問題 (#650)
+- **ssh** 延長 SSH 遠端統計重新整理逾時並合併並發重複請求，減少慢速連線下的遠端錯誤提示 (#636)
+- **macos** 避免本機 macOS 桌面視窗因繼承終端機 SSH 環境變數而被誤判為 SSH 遠端連線 (PR #663)
+- **i18n** 優化中英文介面文案與操作區分說明，修復部分缺失翻譯回退與英文單複數顯示 (PR #641, PR #642)
+
+### v2.21.0-beta.10
+
+**問題修復**
+- **native** 適配 Antigravity 2.41.0 與 2.41.1，修復升級後懸浮提示與側欄對話清單入口失效、外掛介面無法載入的問題 (#648, #660, PR #651, PR #653)
+- **stability** 遇到版本不相容時停止背景反覆重裝介面指令碼，避免外掛介面無法載入後導致用戶端記憶體持續上升甚至崩潰 (#661, PR #662)
+
 ### v2.21.0-beta.9
 
 **新功能**
@@ -333,6 +362,9 @@ sh ./install.sh
 **問題修復**
 - **macos** 修復 macOS 自動重啟或切號後遺失除錯連接埠與代理參數，導致用戶端反覆重啟的問題 (#623)
 - **perf** 輸入框工作流光在分頁隱藏、捲出視野或視窗失焦時暫停繪製並遵循幀率限制，降低 GPU 佔用 (#625)
+
+<details>
+<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 
@@ -371,9 +403,6 @@ sh ./install.sh
 - **ui** 修正底欄數字跳動和側欄流光未跟隨主題色的問題，統計視窗字級與原生選單一致 (#569, #596, #601)
 - **drafts** 舊草稿不再覆寫新稿或在刪除後重現，超長輸入保留上次儲存的草稿，傳送結果不明時可手動還原 (#580)
 - **prompts** 保護無法讀取的提示詞庫，避免輸入法選字時誤觸操作，匯入後顯示實際數量 (#577)
-
-<details>
-<summary>v2.21.0-beta.6 / v2.20.0</summary>
 
 ### v2.21.0-beta.6
 

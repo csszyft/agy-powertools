@@ -97,7 +97,7 @@ function normalizeDirectMaxSteps(raw) {
       ['command-timeout-schema', /timeoutMs: \{ type: 'integer', description: (?:'Timeout in ms \(default 60000, max 120000\)'|`Timeout in ms \(default \$\{DEFAULT_EXEC_TIMEOUT_MS\}, max \$\{MAX_EXEC_TIMEOUT_MS\}\)`)\s*\}/,
         "timeoutMs: { type: 'integer', minimum: 0, description: `Timeout in ms (default ${DEFAULT_EXEC_TIMEOUT_MS}, max ${MAX_EXEC_TIMEOUT_MS} for positive values; 0 disables the command timeout)` }"],
       // Newer summarizers already propagate interruptions after their bounded retry loop.
-      ...(s.includes("if (isAbortError(err) || ['ABORTED', 'DEADLINE_EXCEEDED'].includes(err?.code)) throw err;") ? [] : [
+      ...(/if \(isAbortError\(err\) \|\| (?:isTimeoutError\(err\) \|\| )?\['ABORTED', 'DEADLINE_EXCEEDED'\]\.includes\(err\?\.code\)\) throw err;/.test(s) ? [] : [
         ['summary-interruption', "        getRemainingMs();\n        throw makeCodedError('CONTEXT_COMPACTION_FAILED', err?.message", "        getRemainingMs();\n        if (isAbortError(err) || isTimeoutError(err)) throw err;\n        throw makeCodedError('CONTEXT_COMPACTION_FAILED', err?.message"],
       ]),
       ['tracked-timeout', "    if (typeof pollTimer.unref === 'function') pollTimer.unref();", line => `${line}

@@ -1859,6 +1859,70 @@ test('Accepting via Tab and deleting back to empty restores cached suggestion wi
 // ---------------------------------------------------------------------------
 // 15. Option A Triggering: Idle Switch Guard, Pointerdown/Tab Focus, Blur Abort vs Turn-End, Blank Chat
 // ---------------------------------------------------------------------------
+test('Issue #652: composer focus preserves a ready overlay and Escape dismissal across DOM step churn', async t => {
+  const harness = createHarness({ enabled: true, language: 'en', betaComposerPredict: true },
+    { useFakeTimers: true, initialNow: 10000 });
+  const { h, document, api, env, timers, requests, advanceNow, flushMicrotasks } = harness;
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const wrap = h('div', {}, editor);
+  const earlier = h('div', { 'data-testid': 'planner-response-text' }, 'Checking');
+  const steps = h('div', {},
+    h('div', { 'data-testid': 'user-input-step' }, 'Check the build'),
+    h('div', { 'data-testid': 'agent-response' }, earlier),
+    h('div', { 'data-testid': 'user-input-step' }, 'Run tests'));
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' }, steps,
+    h('div', { 'data-testid': 'agent-input-box' }, wrap)));
+  const predictions = () => requests.filter(r => r.method === 'beta.predictIntent');
+  const ghost = () => wrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  const click = () => document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  harness.setRequestHandler(method => method === 'beta.predictIntent'
+    ? { ok: true, suggestion: `Suggestion ${predictions().length}` } : { ok: true });
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+  click();
+  await flushMicrotasks();
+  const ready = ghost();
+  assert.equal(ready?.getAttribute('data-agy-ghost-phase'), 'ready');
+
+  // An empty response changes the number of steps without changing either prompt pair.
+  const response = h('div', { 'data-testid': 'agent-response' });
+  steps.appendChild(response);
+  click();
+  advanceNow(400);
+  document.activeElement = document.body;
+  document.dispatchEvent({ type: 'keydown', key: 'Tab', isTrusted: true, target: document.body });
+  document.dispatchEvent({ type: 'focusin', isTrusted: true, target: editor });
+  timers.advance(200);
+  assert.ok(ghost() === ready);
+  assert.equal(ready.getAttribute('data-agy-ghost-phase'), 'ready');
+  await flushMicrotasks();
+  assert.equal(predictions().length, 1);
+  assert.ok(ghost() === ready);
+
+  // A late update to the older pair matters even if the latest pair is unchanged.
+  earlier.textContent = 'Build passed';
+  click();
+  await flushMicrotasks();
+  assert.equal(predictions().length, 2);
+  assert.equal(ghost()?.querySelector('.agy-beta-ghost-label')?.textContent, 'Suggestion 2');
+
+  document.activeElement = editor;
+  document.dispatchEvent({ type: 'keydown', key: 'Escape', target: editor });
+  response.remove();
+  click();
+  await flushMicrotasks();
+  assert.equal(predictions().length, 2);
+  assert.equal(ghost(), null);
+
+  response.appendChild(h('div', { 'data-testid': 'planner-response-text' }, 'Tests passed'));
+  steps.appendChild(response);
+  click();
+  await flushMicrotasks();
+  assert.equal(predictions().length, 3);
+  assert.equal(ghost()?.querySelector('.agy-beta-ghost-label')?.textContent, 'Suggestion 3');
+});
+
 test('Option A triggering: blank chat and programmatic focus fire 0 RPCs; trusted click/Tab triggers user-focus; blur aborts user-focus without poisoning dedupe but never aborts turn-end', async () => {
   const harness = createHarness({
     enabled: true,

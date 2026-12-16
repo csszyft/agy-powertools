@@ -516,7 +516,7 @@ test('Issue #417 localization parity across all 13 languages without forbidden m
     ['发送首条消息后可设置', 'Send first message to set'],
     ['下次发消息生效', 'Applies on next message'],
     ['跟随全局设置', 'Follows global setting'],
-    ['全局 (默认)', 'Global (Auto)'],
+    ['全局 (默认)', 'Global (Default)'],
     ['全局', 'Global'],
     ['单会话上下文切换', 'Per-session context target'],
     ['在输入框上下文圆环浮窗中显示当前会话上限切换器，可单独覆盖全局目标且不影响后台任务。', 'Show a per-session context target switcher inside the composer context ring popover without affecting background tasks.']

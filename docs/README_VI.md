@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -204,6 +204,8 @@ sh ./install.sh
 
 Cài đặt lại giữ nguyên cấu hình đã lưu và không đóng cưỡng bức Antigravity. Sau khi xong việc, hãy khởi động lại Antigravity; mục **Powertools** sẽ xuất hiện ở thanh bên trái. Trên macOS, mở ứng dụng gốc sẽ tự khởi chạy lại một lần kèm cờ gỡ lỗi khi cần, hoặc bạn có thể tạo ứng dụng khởi chạy trực tiếp tại `~/Applications/Antigravity (Powertools).app` trong Cài đặt (nếu ghim lên Dock, ứng dụng gốc có chữ ký sẽ mở thành một biểu tượng Dock riêng do cơ chế khớp Bundle ID của macOS; bạn có thể xóa trình khởi chạy bất kỳ lúc nào trong **Cài đặt -> Hệ thống** hoặc kéo vào Thùng rác).
 
+Ở lần khởi động đầu tiên sau khi cập nhật, Powertools chuyển bộ nhớ đệm thống kê sử dụng của các nguồn đã bật sang `db-events-cache.sqlite` và `usage-history-cache.sqlite`. Sau khi chuyển thành công từng tệp, Powertools giữ lại tệp JSON gốc dưới dạng `*.json.migrated.bak` để các hệ thống không hỗ trợ SQLite có thể đọc được. Nếu quá trình bị gián đoạn hoặc thư mục ở chế độ chỉ đọc, Powertools sẽ thử lại khi khởi động hoặc làm mới dữ liệu. Cơ sở dữ liệu hội thoại gốc không thay đổi.
+
 ### Cập nhật và gỡ cài đặt
 
 - **Cập nhật trong ứng dụng**: Vào **Powertools -> Cài đặt -> Giới thiệu -> Kiểm tra cập nhật** rồi nhấn **Cài đặt bản cập nhật**. Gói cập nhật được kiểm tra SHA-256 và tự động hoàn tác nếu khởi động gặp lỗi.
@@ -325,6 +327,33 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.11
+
+**Tính năng mới**
+- **ui** Hiển thị thống kê cuối mỗi lượt trả lời (mô hình, token, tỷ lệ bộ nhớ đệm và chi phí ước tính) trong hội thoại phụ (#657, PR #628)
+
+**Sửa lỗi**
+- **perf** Chuyển bộ nhớ đệm mức sử dụng và sự kiện sang lưu tăng dần bằng cơ sở dữ liệu cục bộ thay vì ghi lại toàn bộ tệp sau mỗi yêu cầu mới, tự động chuyển đổi và giữ bản sao lưu tệp cũ (#658, PR #659)
+- **accounts** Hỗ trợ định dạng thông tin đăng nhập hợp nhất từ Antigravity 2.40 trở lên cho môi trường cục bộ, SSH và WSL2 (PR #655)
+- **accounts** Nhận biết chuyển đổi tài khoản cục bộ mà không cần dựa vào yêu cầu làm mới hạn mức, tránh ghi nhầm mức sử dụng giữa các tài khoản (#632, PR #633)
+- **ui** Không còn tự động bật lớp phủ Tổng quan che nội dung trò chuyện khi chuyển hội thoại trong cửa sổ hẹp hoặc chia đôi (#654, PR #664)
+- **ui** Giữ ổn định chiều cao dòng và kiểu hiển thị cho nhóm đang chạy và chưa đọc ở thanh bên khi cuộn danh sách hội thoại dài (PR #630)
+- **composer** Giữ nguyên dự đoán ý định đã sẵn sàng khi bấm lại vào ô nhập thay vì tính lại và ghi đè (#652)
+- **subagents** Giữ lại kích thước ngữ cảnh đã đo khi tiếp tục phiên tác tử phụ bên ngoài dài để tránh nén nhầm, đồng thời tăng tốc nén ngữ cảnh lớn bằng xử lý song song có giới hạn (#634)
+- **subagents** Giữ thông báo khi tác tử phụ bên ngoài chạm giới hạn số bước và hiển thị thời lượng lượt chạy hiện tại thay vì tổng thời gian phiên khi tiếp tục (#635, PR #639)
+- **update** Cải thiện độ ổn định cập nhật trong ứng dụng trên Windows nhờ giữ cơ chế môi trường dự phòng, đọc biến môi trường proxy và kéo dài thời gian chờ tải trên mạng chậm (#626, PR #631)
+- **windows** Sửa lỗi móc đánh thức nền trên Windows và tự động khôi phục móc cũ khi khởi động (PR #629)
+- **wsl** Mở đúng thư mục tương ứng trong Windows File Explorer khi chọn mở thư mục chứa tệp từ môi trường WSL (#650)
+- **ssh** Kéo dài thời gian chờ làm mới thống kê SSH từ xa và gộp các yêu cầu trùng lặp chạy đồng thời để giảm báo lỗi sai (#636)
+- **macos** Tránh nhận nhầm cửa sổ macOS cục bộ là phiên SSH từ xa khi thừa hưởng biến môi trường SSH từ terminal (PR #663)
+- **i18n** Tinh chỉnh nhãn giao diện tiếng Trung và tiếng Anh để phân biệt rõ thao tác worktree và hội thoại, đồng thời sửa lỗi bản dịch dự phòng và số ít số nhiều (PR #641, PR #642)
+
+### v2.21.0-beta.10
+
+**Sửa lỗi**
+- **native** Hỗ trợ Antigravity 2.41.0 và 2.41.1, khắc phục lỗi chú thích nổi và danh sách hội thoại thanh bên khiến giao diện tiện ích không tải được sau khi nâng cấp (#648, #660, PR #651, PR #653)
+- **stability** Dừng nạp lại kịch bản giao diện liên tục khi gặp lỗi tương thích, tránh tình trạng bộ nhớ tăng dần hoặc ứng dụng bị thoát đột ngột (#661, PR #662)
+
 ### v2.21.0-beta.9
 
 **Tính năng mới**
@@ -333,6 +362,9 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 **Sửa lỗi**
 - **macos** Giữ nguyên tham số cổng gỡ lỗi và proxy khi tự khởi động lại hoặc chuyển tài khoản trên macOS để tránh vòng lặp khởi động lại (#623)
 - **perf** Tạm dừng hiệu ứng ánh sáng ở ô nhập khi thẻ bị ẩn, cuộn ra khỏi khung nhìn hoặc cửa sổ mất tiêu điểm và tuân thủ giới hạn tốc độ khung hình để giảm tải GPU (#625)
+
+<details>
+<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 
@@ -371,9 +403,6 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **ui** Giữ ổn định vị trí các số ở thanh dưới, dùng màu chủ đề cho thanh bên và đồng bộ cỡ chữ thống kê với trình đơn gốc (#569, #596, #601)
 - **drafts** Bản nháp cũ không ghi đè bản mới hoặc xuất hiện lại sau khi xóa. Giữ bản lưu cuối khi văn bản quá dài và cho phép khôi phục thủ công nếu chưa rõ trạng thái gửi (#580)
 - **prompts** Bảo vệ thư viện câu lệnh không đọc được, tránh thao tác nhầm khi nhập chữ và hiển thị số mục thực sự đã nhập (#577)
-
-<details>
-<summary>v2.21.0-beta.6 / v2.20.0</summary>
 
 ### v2.21.0-beta.6
 

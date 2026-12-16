@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -204,6 +204,8 @@ sh ./install.sh
 
 다시 설치해도 저장된 설정이 유지되며 Antigravity를 강제 종료하지 않습니다. 현재 작업을 마친 뒤 Antigravity를 다시 시작하면 왼쪽 사이드바에 **Powertools**가 표시됩니다. macOS에서는 원본 앱을 열 때 필요 시 디버그 플래그를 붙여 자동으로 한 번 다시 시작하거나, 설정에서 `~/Applications/Antigravity (Powertools).app` 직접 실행 앱을 생성할 수 있습니다(Dock에 고정할 경우 macOS 번들 ID 매칭으로 인해 서명된 원본 앱이 별도 Dock 아이콘으로 열립니다. 런처는 **설정 -> 시스템**에서 제거하거나 휴지통으로 이동해 언제든 삭제할 수 있습니다).
 
+업데이트 후 처음 실행하면 Powertools가 활성화된 소스의 사용량 캐시를 `db-events-cache.sqlite` 및 `usage-history-cache.sqlite` 파일로 옮깁니다. 이전이 끝난 원본 JSON 파일에는 `*.json.migrated.bak` 확장자를 붙여 SQLite를 지원하지 않는 환경에서도 읽을 수 있도록 보관합니다. 이전이 중단되거나 폴더가 읽기 전용이면 다음 실행 또는 새로 고침 시 다시 시도합니다. 원본 대화 데이터베이스는 변경하지 않습니다.
+
 ### 업데이트 및 제거
 
 - **앱 내 업데이트**: **Powertools -> 설정 -> 정보 -> 업데이트 확인**을 열고 **업데이트 설치**를 클릭합니다. 패키지는 SHA-256으로 검증되며 시작에 실패하면 자동으로 롤백됩니다.
@@ -325,6 +327,33 @@ sh ./install.sh
 
 ## 변경 이력
 
+### v2.21.0-beta.11
+
+**새 기능**
+- **ui** 보조 대화에도 턴별 하단 통계(모델, 토큰, 캐시 비율, 예상 비용)를 표시합니다 (#657, PR #628)
+
+**버그 수정**
+- **perf** 사용량 및 이벤트 캐시를 로컬 데이터베이스 증분 저장으로 전환해 새 요청마다 전체 파일을 다시 쓰지 않도록 개선하고, 첫 업그레이드 시 자동 마이그레이션과 기존 파일 백업을 유지합니다 (#658, PR #659)
+- **accounts** Antigravity 2.40 이상에서 도입된 통합 로그인 자격 증명 형식을 로컬, SSH, WSL2 환경 전반에서 지원합니다 (PR #655)
+- **accounts** 할당량 새로고침 요청 없이도 로컬 계정 전환을 감지해 여러 계정을 함께 쓸 때 사용량이 섞이는 문제를 수정했습니다 (#632, PR #633)
+- **ui** 좁은 창이나 오른쪽 사이드바가 열린 상태에서 대화를 전환할 때 개요 오버레이가 자동으로 열려 본문을 가리지 않도록 수정했습니다 (#654, PR #664)
+- **ui** 긴 사이드바 대화 목록을 스크롤할 때도 상단 실행 중 및 읽지 않음 그룹의 행 높이와 스타일이 흔들리지 않도록 유지합니다 (PR #630)
+- **composer** 입력창에 의도 예측이 이미 표시된 상태에서 다시 클릭해 포커스할 때 기존 결과를 재사용하고 불필요한 재계산을 막았습니다 (#652)
+- **subagents** 외부 서브에이전트가 긴 대화를 이어서 실행할 때 측정된 컨텍스트 크기를 유지해 불필요한 압축을 줄이고, 대용량 압축을 제한된 병렬 요약으로 가속했습니다 (#634)
+- **subagents** 외부 서브에이전트가 단계 제한에 도달했을 때 중단 안내를 유지하고, 재개 시 누적 시간이 아닌 현재 실행 경과 시간을 표시합니다 (#635, PR #639)
+- **update** Windows 앱 내 업데이트에서 런타임 대체, 프록시 환경 변수 적용, 느린 네트워크 다운로드 시간 제한을 개선했습니다 (#626, PR #631)
+- **windows** Windows 백그라운드 깨우기 훅 실패 문제를 수정하고 시작 시 이전 버전 훅을 자동 복구합니다 (PR #629)
+- **wsl** WSL 환경에서 폴더에서 열기를 실행할 때 Windows 파일 탐색기로 해당 경로를 열도록 수정했습니다 (#650)
+- **ssh** SSH 원격 통계 새로고침 시간 제한을 늘리고 중복 동시 요청을 병합해 느린 연결에서의 원격 오류 표시를 줄였습니다 (#636)
+- **macos** 터미널 SSH 환경 변수를 물려받은 로컬 macOS 데스크톱 창이 SSH 원격 연결로 오인되지 않도록 수정했습니다 (PR #663)
+- **i18n** 중국어 및 영어 인터페이스 문구를 다듬어 워크트리와 대화 동작을 명확히 구분하고, 누락된 번역 대체와 영어 단복수 표기를 수정했습니다 (PR #641, PR #642)
+
+### v2.21.0-beta.10
+
+**버그 수정**
+- **native** Antigravity 2.41.0 및 2.41.1을 지원하여 업그레이드 후 툴팁과 사이드바 대화 목록 연동이 깨져 플러그인 화면이 열리지 않던 문제 수정 (#648, #660, PR #651, PR #653)
+- **stability** 호환성 오류 발생 후 화면 스크립트를 반복 재주입하지 않도록 중단해 플러그인 로드 실패 시 메모리 증가와 클라이언트 충돌을 방지 (#661, PR #662)
+
 ### v2.21.0-beta.9
 
 **새 기능**
@@ -333,6 +362,9 @@ sh ./install.sh
 **버그 수정**
 - **macos** macOS에서 자동 재시작이나 계정 전환 시 디버그 포트와 프록시 실행 인수가 유실되어 반복 재시작되는 문제를 수정했습니다 (#623)
 - **perf** 탭이 숨겨지거나 화면 밖으로 스크롤되거나 창 포커스를 잃었을 때 입력창 작업 광선 애니메이션을 일시 중지하고 프레임 속도 제한을 따르도록 하여 GPU 사용량을 줄였습니다 (#625)
+
+<details>
+<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 
@@ -371,9 +403,6 @@ sh ./install.sh
 - **ui** 하단 숫자 위치를 고정하고 사이드바에 테마 색상을 적용하며 통계 글자 크기를 기본 메뉴와 맞췄습니다 (#569, #596, #601)
 - **drafts** 이전 초안의 덮어쓰기와 삭제 후 복원을 방지하고 긴 입력은 마지막 저장본을 유지하며 전송 여부가 불분명하면 수동 복구할 수 있습니다 (#580)
 - **prompts** 읽기 오류가 있는 프롬프트 라이브러리를 보호하고 문자 조합 중 잘못된 실행을 막으며 실제 가져온 개수를 표시합니다 (#577)
-
-<details>
-<summary>v2.21.0-beta.6 / v2.20.0</summary>
 
 ### v2.21.0-beta.6
 

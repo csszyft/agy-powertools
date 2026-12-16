@@ -52,6 +52,23 @@ function createFakeVault(initial = {}, hashOf = v => `H_${String(v)}`) {
   };
 }
 
+test('ordinary observations cannot overwrite a newer identity or backdated switch receipt', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-timeline-order-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tracker = createQuotaTracker(dir);
+  tracker.recordAccount('a@example.com', 1000);
+  tracker.recordAccount('b@example.com', 900);
+  assert.deepEqual(tracker.timeline(), [{ email: 'a@example.com', sinceMs: 0 }]);
+  tracker.recordAccount('b@example.com', 3000, { switchSinceMs: 2000 });
+  tracker.recordAccount('a@example.com', 2500);
+  assert.equal(tracker.emailAt(1999), 'a@example.com');
+  assert.equal(tracker.emailAt(2000), 'b@example.com');
+  assert.equal(tracker.emailAt(3000), 'b@example.com');
+  tracker.recordAccount('a@example.com', 3001);
+  assert.equal(tracker.emailAt(3001), 'a@example.com');
+  assert.equal(tracker.timeline().length, 3);
+});
+
 test('accountBucketStatus, countdowns, and selectAutoSwitchCandidate work accurately without middle dots', () => {
   const now = 1_700_000_000_000;
   const rawOk = { bucketId: 'g-5h', window: '5h', remainingFraction: 0.72, resetTimeMs: now + 3600_000 };
@@ -882,6 +899,7 @@ test('AccountSwitcher, Quotas, and Settings implement master switch risk warning
   assert.equal(popText.includes('刷新全部额度'), false);
   assert.equal(popText.includes('切换账号'), false);
   assert.equal(popText.includes('5H 限额'), false);
+  assert.equal(popText.includes('5 小时限额'), false);
   assert.equal(popText.includes('实时同步'), false);
   assert.equal(popText.includes('已重置'), false);
   assert.equal(listUi.find(swTree, 'agy-account-row-acct-3').props.disabled, true);
@@ -1236,6 +1254,64 @@ test('quota tracker backfills multi-account timeline from existing quota-samples
     } finally {
       rmSync(singleDir, { recursive: true, force: true });
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('quota tracker bounds an empty timeline when offline snapshots already prove multiple accounts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-snapshot-identity-'));
+  try {
+    const base = 1_795_300_000_000;
+    const groups = [{
+      displayName: 'Gemini Models',
+      buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.5, resetTimeMs: base + 5 * 3600_000 }]
+    }];
+    writeFileSync(join(dir, 'quota-snapshots.json'), JSON.stringify({
+      'alice@example.com': { email: 'alice@example.com', observedAt: base, groups },
+      'bob@example.com': { email: 'bob@example.com', observedAt: base + 60_000, groups }
+    }));
+
+    const tracker = createQuotaTracker(dir);
+    assert.deepEqual(tracker.timeline(), []);
+    const recordedAt = base + 3600_000;
+    // knownAccountCount stays 1 on purpose: the persisted snapshots alone must bound the timeline,
+    // otherwise every pre-existing request would be credited to the first observed account.
+    tracker.recordAccount('alice@example.com', recordedAt, { knownAccountCount: 1 });
+    assert.deepEqual(tracker.timeline(), [{ email: 'alice@example.com', sinceMs: recordedAt }]);
+    assert.equal(tracker.emailAt(base - 1000), '');
+    assert.equal(tracker.emailAt(recordedAt + 1000), 'alice@example.com');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('quota tracker attributes a request that spans an account switch to the account that started it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-spanning-request-'));
+  try {
+    const tracker = createQuotaTracker(dir);
+    const base = 1_795_500_000_000;
+    const switchAt = base + 10 * 60_000;
+    const capturedAtMs = switchAt + 10 * 60_000;
+    const rates = [{ model: 'gemini-4-neon', input: 2, output: 12, cache: 0.2 }];
+    // First account claims the whole history; the switch at switchAt introduces the second one.
+    tracker.recordAccount('alice@example.com', base - 3600_000);
+    tracker.recordAccount('bob@example.com', switchAt);
+    const groups = [{
+      displayName: 'Gemini Models',
+      buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.8, resetTimeMs: switchAt + 5 * 3600_000 }]
+    }];
+    // Started under Alice, billed under Bob: attribution must follow timestampMs, like native-host.
+    const spanning = {
+      id: 'spanning', model: 'Gemini 4 Neon (High)', timestampMs: switchAt - 60_000, durationMs: 120_000,
+      inputTokens: 1_000_000, cacheReadTokens: 0, outputTokens: 10_000
+    };
+    const bobRes = tracker.observe(groups, [spanning], rates, capturedAtMs, 'bob@example.com');
+    assert.equal(bobRes.estimates[0].observedRequests, 0);
+    const aliceRes = tracker.observe(groups, [spanning], rates, capturedAtMs, 'alice@example.com');
+    assert.equal(aliceRes.estimates[0].observedRequests, 1);
+    assert.equal(tracker.emailAt(spanning.timestampMs), 'alice@example.com');
+    assert.equal(tracker.emailAt(spanning.timestampMs + spanning.durationMs), 'bob@example.com');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -3624,7 +3700,7 @@ test('v2.17.2 UI: Progress supports failed/skipped & stops spinning when idle, N
     {
       lang: 'en',
       state: { circuitOpen: true },
-      expected: 'Auto-relaunch paused after repeated failures (circuit open). Check your proxy and click Relaunch below to recover.'
+      expected: 'Auto-relaunch paused after repeated failures. Check your proxy and click Relaunch below to resume.'
     },
     {
       lang: 'zh-CN',
@@ -4112,7 +4188,7 @@ test('Issue #135 Settings renders pasteCollapse toggle and subordinate threshold
   const enRowText = `${enUi.collectText(enRow)} ${enRow.props.description || ''}`;
   const enDrawerText = enUi.collectText(enUi.find(enTree, 'agy-setting-row-pasteCollapseThreshold'));
   assert.ok(enRowText.includes('Auto-attach long pasted text'));
-  assert.ok(enRowText.includes('local PowerTools data directory'));
+  assert.ok(enRowText.includes('local Powertools data directory'));
   assert.ok(enRowText.includes('up to 32 MiB'));
   assert.ok(enDrawerText.includes('Threshold'));
   assert.ok(enDrawerText.includes('2,000 chars'));
@@ -6168,6 +6244,69 @@ test('Issue #405: native deferred switches quarantine the restored slot only whe
         assert.equal(store.syncActive({ email: b.email }).canRecordQuota, true);
       });
     }
+  }
+});
+
+test('confirmed deferred switches report confirmedSinceMs from the relaunch receipt so quota attribution starts at the restore', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-acct-confirmed-since-'));
+  const statePath = join(dir, 'accounts.json');
+  const ackPath = join(dir, 'relaunch-ack.json');
+  let clock = 1_797_000_000_000;
+  const a = { id: 'acct-a', email: 'alpha@example.com', exists: true, hash: 'aaaaaaaaaaaa', refreshHash: '111111111111' };
+  const b = { id: 'acct-b', email: 'beta@example.com', exists: true, hash: 'bbbbbbbbbbbb', refreshHash: '222222222222' };
+  const slots = new Map([a, b].map(info => [info.id, info]));
+  let active = a;
+  let launch;
+  const windowsVault = {
+    supported: true,
+    backend: 'win32-credman',
+    targetFor: id => id,
+    inspectSaved: id => slots.get(id),
+    inspectActive: () => active,
+    saveActiveTo(id) { slots.set(id, { ...active }); return { ok: true, ...active }; },
+    restoreToActive() { assert.fail('Host must defer restoration to the relaunch worker'); }
+  };
+  try {
+    writeFileSync(statePath, JSON.stringify({
+      activeId: a.id,
+      accounts: [a, b].map(info => ({ id: info.id, email: info.email, credHash: info.hash, refreshHash: info.refreshHash, hasCredential: true }))
+    }));
+    const store = createAccountsStore(dir, {
+      vault: windowsVault, platform: 'win32', userDataDir: dir, now: () => clock, lsAddress: 'old-session',
+      relaunch(opts) {
+        launch = opts;
+        return { scheduled: true };
+      }
+    });
+
+    // Deferred switch confirmed by the relaunch receipt: attribution starts when the credential was applied.
+    const switchedAt = clock;
+    assert.equal(store.switchAccount(b.id).switchPending, true);
+    const appliedAt = switchedAt + 3000;
+    writeFileSync(ackPath, JSON.stringify({ state: 'launched', ok: true, appliedSwitchId: launch.credentialSwitch.switchId, at: appliedAt }));
+    active = b;
+    clock = switchedAt + 30_000;
+    const confirmed = store.syncActive({ email: b.email });
+    assert.equal(confirmed.canRecordQuota, true);
+    assert.equal(confirmed.confirmedQuotaEmail, b.email);
+    assert.equal(confirmed.confirmedSinceMs, appliedAt);
+
+    // Receipt without a usable timestamp falls back to the pending switch start.
+    const restartedAt = clock;
+    assert.equal(store.switchAccount(a.id).switchPending, true);
+    writeFileSync(ackPath, JSON.stringify({ state: 'launched', ok: true, appliedSwitchId: launch.credentialSwitch.switchId }));
+    active = a;
+    clock = restartedAt + 30_000;
+    const fallback = store.syncActive({ email: a.email });
+    assert.equal(fallback.canRecordQuota, true);
+    assert.equal(fallback.confirmedSinceMs, restartedAt);
+
+    // A settled account without a pending switch reports no boundary at all.
+    const settled = store.syncActive({ email: a.email });
+    assert.equal(settled.canRecordQuota, true);
+    assert.equal(settled.confirmedSinceMs, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -9101,7 +9240,7 @@ test('A mismatch offers to restore the current window account and shows exactly 
   const qui = createPanelHarness(quarantinedStore, { language: 'en' }, { capabilities: pair[0] });
   const quarantinePanel = qui.renderQuotas();
   const banner = qui.collectText(qui.find(quarantinePanel, 'agy-credential-mismatch'));
-  assert.match(banner, /quarantined automatically.*sign in again.*other@example\.com/);
+  assert.match(banner, /automatically quarantined.*sign in again.*other@example\.com/);
   qui.find(quarantinePanel, 'agy-switch-account-other').props.onClick();
   assert.ok(qui.find(qui.renderQuotas(), 'agy-add-account-dialog'));
 });
@@ -9987,10 +10126,10 @@ test('Issue #422: Settings renders externalAllowModelOverride toggle under Exter
 
 test('account switch failure reasons propagate from relaunch-ack to credentialMismatch banners across all locales', async () => {
   const cases = [
-    ['credential-writers-still-running', '外部凭据进程', 'external credential writer'],
+    ['credential-writers-still-running', '外部凭据进程', 'another process may update your credentials'],
     ['profile-cleanup-failed', 'app_storage.json', 'app_storage.json'],
     ['elevated-process-running', '管理员权限', 'Administrator'],
-    ['credential-readback-mismatch', '校验不一致', 'readback verification']
+    ['credential-readback-mismatch', '校验不一致', 'could not verify the credentials']
   ];
 
   for (const [reason, zhSnippet, enSnippet] of cases) {
@@ -10096,10 +10235,10 @@ test('account switch failure reasons propagate from relaunch-ack to credentialMi
   }
 
   const newKeys = [
-    'Last account switch was aborted because an external credential writer (such as agy CLI or another editor extension language_server) was still running. Close it and retry',
-    'Last account switch could not update app_storage.json or credential scope files because another process locked them. Close the conflicting tool and retry',
-    'Last account switch was aborted because an elevated Administrator Antigravity or language_server process could not be closed. Exit it manually and retry',
-    'Last account switch failed credential readback verification (likely overwritten by an external CLI or tool). Close conflicting tools and retry'
+    'Powertools stopped the account switch because another process may update your credentials. Close the process (for example, the agy CLI or another editor’s language_server) and try again.',
+    'Powertools could not switch accounts because another process locked app_storage.json or the credential scope files. Close the application using those files and try again.',
+    'Powertools could not close Antigravity or language_server because it was running as Administrator. Close it manually and try switching accounts again.',
+    'Powertools could not verify the credentials it just saved. Another tool may have overwritten them. Close any tools that manage these credentials and try again.'
   ];
   for (const lang of SUPPORTED_LANGUAGES) {
     if (lang === 'en' || lang === 'zh-CN' || lang === 'zh-TW') continue;

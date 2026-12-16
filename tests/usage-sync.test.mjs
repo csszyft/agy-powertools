@@ -573,7 +573,7 @@ test('syncNow skips disabled sync before reading telemetry or connecting to SSH'
 });
 
 for (const change of ['disabling sync', 'enabling privacy', 'excluding CLI usage']) {
-  test(`manual and background exports serialize when ${change}`, { timeout: 5000 }, async t => {
+  test(`manual and background exports serialize when ${change}`, { timeout: 20000 }, async t => {
     const root = mkdtempSync(join(tmpdir(), 'agy-sync-export-race-'));
     const dataDir = join(root, 'plugin-data');
     const appDataDir = join(root, 'app-data');

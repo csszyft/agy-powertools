@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
@@ -204,6 +204,8 @@ sh ./install.sh
 
 再インストール時も保存済み設定は維持され、Antigravity を強制終了することはありません。作業完了後に Antigravity を再起動すると、左サイドバーに **Powertools** が表示されます。macOS では、元のアプリを開いた際に必要な場合のみデバッグフラグ付きで 1 回自動再起動します。あるいは設定から `~/Applications/Antigravity (Powertools).app` に直接起動アプリを作成することもできます（Dock に固定した場合、macOS のバンドル ID 照合により署名済みの元アプリが別の Dock アイコンとして起動します。ランチャーは **設定 -> システム** またはゴミ箱への移動でいつでも削除できます）。
 
+更新後の初回起動時に、Powertools は有効なソースの使用量キャッシュを `db-events-cache.sqlite` と `usage-history-cache.sqlite` に移行します。移行が完了したファイルごとに、元の JSON を `*.json.migrated.bak` として保存し、SQLite が使えない環境でも読み込めるようにします。移行が中断された場合やフォルダーが読み取り専用の場合は、次回の起動時または再読み込み時に再試行します。元の会話データベースは変更しません。
+
 ### アップデートとアンインストール
 
 - **アプリ内アップデート**: **Powertools -> 設定 -> 情報 -> アップデートを確認** を開き、**アップデートをインストール** をクリックします。パッケージは SHA-256 で検証され、起動に失敗した場合は自動でロールバックします。
@@ -325,6 +327,33 @@ sh ./install.sh
 
 ## 変更履歴
 
+### v2.21.0-beta.11
+
+**新機能**
+- **ui** サイド会話の応答フッターにもターンごとの統計（モデル、トークン数、キャッシュ率、推定コスト）を表示するようになりました (#657, PR #628)
+
+**不具合修正**
+- **perf** 使用量とイベントキャッシュをローカルデータベースの差分保存へ切り替え、新しいリクエストごとの全量書き換えを解消しました。初回更新時に自動移行し旧ファイルのバックアップを保持します (#658, PR #659)
+- **accounts** Antigravity 2.40 以降の統合ログイン資格情報形式に対応し、ローカル、SSH、WSL2 環境での複数アカウント認識と切り替えを安定化しました (PR #655)
+- **accounts** 利用枠更新に依存せずローカルのアカウント切り替えを検知するようにし、複数アカウント併用時の使用量混在を防ぎました (#632, PR #633)
+- **ui** 狭いウィンドウや右サイドバー表示中に会話を切り替えた際、概要オーバーレイが自動で開いて本文を覆う問題を修正しました (#654, PR #664)
+- **ui** 長いサイドバー会話一覧をスクロールしても、上部の実行中と未読グループの行高や見た目が崩れないようにしました (PR #630)
+- **composer** 意図予測が表示済みの入力欄に再フォーカスした際、既存の結果をそのまま再利用して再計算による上書きを防ぎました (#652)
+- **subagents** 外部サブエージェントで長い会話を再開する際に実測コンテキスト量を保持して不要な圧縮を防ぎ、大規模圧縮を分割並列化して待機時間を短縮しました (#634)
+- **subagents** 外部サブエージェントがステップ上限に達した際の打ち切り通知を保持し、再開時は累計ではなく今回実行分の経過時間を表示するようにしました (#635, PR #639)
+- **update** Windows のアプリ内更新で実行ランタイムのフォールバック、環境変数のプロキシ設定、低速回線でのダウンロードタイムアウト処理を改善しました (#626, PR #631)
+- **windows** Windows のバックグラウンド起動フックが失敗する問題を修正し、起動時に古いフックを自動修復するようにしました (PR #629)
+- **wsl** WSL 環境で「フォルダで表示」を実行した際に Windows エクスプローラーで該当フォルダを開けるようにしました (#650)
+- **ssh** SSH リモート統計の更新タイムアウトを延長し、重複する同時リクエストを統合して誤ったリモートエラー表示を減らしました (#636)
+- **macos** 端末から SSH 環境変数を引き継いだローカル macOS デスクトップウィンドウが SSH リモート接続と誤判定されないようにしました (PR #663)
+- **i18n** 中国語と英語のラベル表現を見直して Worktree と会話操作の違いを明確にし、未翻訳時のフォールバックと英語の単数複数表記を修正しました (PR #641, PR #642)
+
+### v2.21.0-beta.10
+
+**不具合修正**
+- **native** Antigravity 2.41.0 および 2.41.1 に対応し、アップデート後にツールチップやサイドバー会話一覧の連携が切れてプラグイン画面が読み込まれない不具合を修正 (#648, #660, PR #651, PR #653)
+- **stability** 互換性エラー発生後に画面スクリプトの再注入を繰り返さないようにし、読み込み失敗時のメモリ増加やクラッシュを防止 (#661, PR #662)
+
 ### v2.21.0-beta.9
 
 **新機能**
@@ -333,6 +362,9 @@ sh ./install.sh
 **不具合修正**
 - **macos** macOS で自動再起動やアカウント切り替えを行う際にデバッグポートとプロキシ引数が失われて再起動を繰り返す問題を修正しました (#623)
 - **perf** 入力欄の動作ライト演出について、タブ非表示や画面外スクロール、ウィンドウ非アクティブ時に描画を停止しフレームレート上限に従うことで GPU 負荷を下げました (#625)
+
+<details>
+<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 
@@ -371,9 +403,6 @@ sh ./install.sh
 - **ui** 下部の数値の位置を安定させ、サイドバーにテーマ色を反映し、統計の文字サイズを標準メニューに合わせました (#569, #596, #601)
 - **drafts** 古い下書きによる上書きや削除後の復活を防ぎ、長すぎる入力では直前の保存内容を維持します。送信結果が不明な場合は手動で復元できます (#580)
 - **prompts** 読み込めないプロンプト集を保護し、変換確定時の誤操作を防ぎ、実際に取り込んだ件数を表示します (#577)
-
-<details>
-<summary>v2.21.0-beta.6 / v2.20.0</summary>
 
 ### v2.21.0-beta.6
 

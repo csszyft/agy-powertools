@@ -2547,6 +2547,7 @@ test('createIntentPredictor is strictly memory-only, caches by full key, dedupli
   const tmpDir = mkdtempSync(join(tmpdir(), 'agy-intent-mem-'));
   try {
     let fetchCalls = 0;
+    let expectedTemperature = 0.25;
     let releaseFirst;
     const firstGate = new Promise(resolve => { releaseFirst = resolve; });
 
@@ -2554,7 +2555,7 @@ test('createIntentPredictor is strictly memory-only, caches by full key, dedupli
       fetchCalls += 1;
       const body = JSON.parse(init.body);
       assert.equal(body.max_output_tokens, 256);
-      assert.equal(body.temperature, 0.25);
+      assert.equal(body.temperature, expectedTemperature);
       if (fetchCalls === 1) await firstGate;
       return makeJsonResponse({
         output_text: `"Next action #${fetchCalls}"`
@@ -2578,7 +2579,7 @@ test('createIntentPredictor is strictly memory-only, caches by full key, dedupli
     };
 
     const p1 = predictor.predict(baseReq);
-    const p2 = predictor.predict(baseReq);
+    const p2 = predictor.predict({ ...baseReq, turnId: 'concurrent-render' });
     releaseFirst();
     const [r1, r2] = await Promise.all([p1, p2]);
     assert.equal(fetchCalls, 1);
@@ -2595,19 +2596,34 @@ test('createIntentPredictor is strictly memory-only, caches by full key, dedupli
 
     const r4 = await predictor.predict({ ...baseReq, turnId: 'turn-2' });
     assert.equal(r4.ok, true);
-    assert.equal(r4.suggestion, 'Next action #2');
-    assert.equal(fetchCalls, 2);
+    assert.equal(r4.cached, true);
+    assert.equal(r4.suggestion, 'Next action #1');
+    assert.equal(fetchCalls, 1);
 
     const skipped = await predictor.predict({ ...baseReq, turnId: 'turn-3', turns: [] });
     assert.deepEqual(skipped, { ok: true, suggestion: '', skipped: true });
-    assert.equal(fetchCalls, 2);
+    assert.equal(fetchCalls, 1);
+
+    for (const change of [
+      { turns: [{ user: 'Build backend', assistant: 'Tests failed.' }] },
+      { forceRefresh: true, turnId: 'manual' },
+      { aiConfig: { ...baseReq.aiConfig, model: 'gpt-4.1' } },
+      { language: 'zh-CN' }
+    ]) {
+      expectedTemperature = change.forceRefresh ? 0.55 : 0.25;
+      const expected = fetchCalls + 1;
+      const result = await predictor.predict({ ...baseReq, ...change });
+      assert.equal(result.cached, false);
+      assert.equal(result.suggestion, `Next action #${expected}`);
+      assert.equal(fetchCalls, expected);
+    }
 
     predictor.clear();
     assert.equal(predictor.cacheSize(), 0);
-    const r5 = await predictor.predict(baseReq);
+    const r5 = await predictor.predict({ ...baseReq, language: 'zh-CN' });
     assert.equal(r5.ok, true);
     assert.equal(r5.cached, false);
-    assert.equal(fetchCalls, 3);
+    assert.equal(fetchCalls, 6);
 
     assert.deepEqual(readdirSync(tmpDir), []);
   } finally {
@@ -2636,7 +2652,8 @@ test('intent prediction redacts credentials in paired and role-based turns befor
     [{ role: 'user', content: user }, { role: 'assistant', text: assistant }],
     [{ user, assistant: assistant + '\npassword="' + 'x '.repeat(1500) + 'fixture-long-secret"\nKeep this note.' }]
   ]) {
-    const result = await predictor.predict({ turnId: String(bodies.length), turns, aiConfig, fetcher });
+    // Exercise each input format even when both normalize to the same prompt.
+    const result = await predictor.predict({ forceRefresh: true, turns, aiConfig, fetcher });
     assert.equal(result.ok, true);
     const body = bodies.at(-1);
     assert.doesNotMatch(body, samples);
@@ -2718,7 +2735,7 @@ test('createIntentPredictor forceRefresh bypasses cache, supersedes late in-flig
   const old = predictor.predict({ ...args, forceRefresh: true });
   const joined = predictor.predict(args);
   assert.equal(pending.length, 2);
-  const fresh = predictor.predict({ ...args, forceRefresh: true, previousSuggestion: 'Initial suggestion password=secret-x' });
+  const fresh = predictor.predict({ ...args, turnId: 'rerender', forceRefresh: true, previousSuggestion: 'Initial suggestion password=secret-x' });
   assert.equal(pending.length, 3);
   assert.equal(pending[1].signal.aborted, true);
   assert.equal((await old).aborted, true);
@@ -2888,13 +2905,14 @@ test('Issue #152: createIntentPredictor emits zero unhandledRejection on abort o
       return makeJsonResponse({ choices: [{ message: { content: '<think>done</think>\nRun integration tests' } }] });
     };
     const beforeCacheSize = predictor.cacheSize();
-    const emptyRes = await predictor.predict({ ...baseReq, turnId: 'turn-empty', fetcher: emptyThenValidFetcher });
+    const emptyReq = { ...baseReq, turns: [{ user: 'Check integration' }], fetcher: emptyThenValidFetcher };
+    const emptyRes = await predictor.predict(emptyReq);
     assert.equal(emptyRes.ok, true);
     assert.equal(emptyRes.suggestion, '');
     assert.equal(emptyRes.cached, false);
     assert.equal(predictor.cacheSize(), beforeCacheSize);
 
-    const recoveredRes = await predictor.predict({ ...baseReq, turnId: 'turn-empty', fetcher: emptyThenValidFetcher });
+    const recoveredRes = await predictor.predict(emptyReq);
     assert.equal(recoveredRes.ok, true);
     assert.equal(recoveredRes.suggestion, 'Run integration tests');
     assert.equal(recoveredRes.cached, false);

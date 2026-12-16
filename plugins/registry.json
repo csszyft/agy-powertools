@@ -15,7 +15,7 @@
       "category": "models",
       "summary": {
         "zh-CN": "将本地配置的第三方供应商模型接入 Antigravity 2.0 对话与代理流程。",
-        "en": "Bridge locally configured third-party supplier models into Antigravity 2.0."
+        "en": "Use locally configured models from third-party providers in Antigravity 2.0."
       },
       "riskNote": {
         "zh-CN": "第三方独立维护插件。请在安装前审阅仓库源码、运行时权限与上游服务条款，Powertools 不对其代码执行或网络请求负责。",

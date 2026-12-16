@@ -25,6 +25,10 @@ const subscriptionContext = String.raw`  ${marker}
     }
     return false;
   }
+  function isPlanUiContext(element) {
+    return isSubscriptionPlan(element)
+      || Boolean(element?.closest?.('[data-testid*="plan-mode"],[data-testid*="mode-picker"],[data-testid*="artifact"],[data-testid*="file-card"]'));
+  }
 ${anchor}
     // DOM context must stay outside the source-only translation cache.
     if (source === 'Plan' && (language === 'zh-CN' || language === 'zh-TW')
@@ -32,12 +36,16 @@ ${anchor}
       return language === 'zh-TW' ? tw('套餐') : '套餐';
     }`;
 
+const scopeAnchor = "  const isBlockedByScope=(trimmed,el,lang)=>(menuOnlyLabels.has(trimmed)&&!el?.closest?.(menuContext))||(controlOnlyLabels.has(trimmed)&&!el?.closest?.(controlContext))||((lang==='zh-CN'||lang==='zh-TW')&&zhControlOnlyLabels.has(trimmed)&&!el?.closest?.(zhControlContext));";
+const scopeReplacement = "  const isBlockedByScope=(trimmed,el,lang)=>(menuOnlyLabels.has(trimmed)&&!el?.closest?.(menuContext))||(controlOnlyLabels.has(trimmed)&&!el?.closest?.(controlContext))||((lang==='zh-CN'||lang==='zh-TW')&&zhControlOnlyLabels.has(trimmed)&&!el?.closest?.(zhControlContext)&&!(trimmed==='Plan'&&isPlanUiContext(el)));";
+
 function patchI18n(text) {
   if (!text.includes(marker) && !text.includes("['Plan','套餐']") && text.includes("['Plan','计划']")) {
     return superseded('Upstream no longer translates standalone Plan as a subscription');
   }
   return applyAnchorEdits(text, { marker, edits: [
     ['plan-default', "['Plan','套餐']", "['Plan','计划']"],
+    ...(text.includes('zhControlOnlyLabels') ? [['plan-zh-scope', scopeAnchor, scopeReplacement]] : []),
     ['plan-dom-context', anchor, subscriptionContext]
   ] });
 }

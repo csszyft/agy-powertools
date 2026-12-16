@@ -1641,3 +1641,17 @@ test('startNativeIntegration uses adaptive cold-start polling (<2s attach) while
   assert.equal(fetchCalls, 3);
   assert.equal(missingPortCalls, 1, 'onMissingDebugPort must remain throttled to >=4s cadence');
 });
+
+test('WSL revealUri validates before requesting host fallback and keeps SSH blocked', async t => {
+  const options = { wsl: true };
+  const { rpc, localFile } = await startHost(t, {
+    platform: 'linux', options, evaluateProbe: () => ({ result: { value: { isHub: true } } })
+  });
+  const uri = pathToFileURL(localFile).href;
+  assert.deepEqual(await rpc('file.revealUri', `${uri}:12:3`), { ok: true, path: localFile, uri: '' });
+  assert.match((await rpc('file.revealUri', `${uri}.missing`)).error, /不存在/);
+  const ssh = await startHost(t, {
+    platform: 'linux', options, evaluateProbe: () => ({ result: { value: { isHub: true, sshKind: 'ssh' } } })
+  });
+  for (const method of ['file.revealUri', 'file.reveal']) assert.match((await ssh.rpc(method, uri)).error, /SSH/);
+});

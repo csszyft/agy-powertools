@@ -402,6 +402,86 @@ test('weeklyQuota resolves exact native reset windows, per-pool cycle boundaries
   assert.equal(placeholderUnstarted.resetTimeMs, null);
 });
 
+test('weekly quota falls back to the offline quota snapshot for an inactive account missing from the accounts store', () => {
+  const day = 86_400_000;
+  const now = 20 * day;
+  const liveResetMs = now + 3 * day;
+  const liveAccount = {
+    groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.9, resetTimeMs: liveResetMs }] }]
+  };
+  const bob = 'bob@example.com';
+  const bobObservedAt = now - 4 * 3600_000;
+  const bobResetMs = now + 2 * day;
+  const snapshots = {
+    [bob]: {
+      email: bob,
+      observedAt: bobObservedAt,
+      groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.7, resetTimeMs: bobResetMs }] }],
+      buckets: []
+    }
+  };
+  const range = resolveWeeklyQuotaWindow({
+    account: liveAccount,
+    accounts: { activeId: 'a1', accounts: [] },
+    estimates: [{ bucketId: 'gemini-weekly', cycleStartMs: now - day, resetTimeMs: liveResetMs }],
+    quotaSamples: [{ bucketId: 'gemini-weekly', resetTimeMs: liveResetMs, lastAt: now - 5000 }],
+    quotaSnapshots: snapshots,
+    email: bob,
+    activeEmail: 'alice@example.com',
+    fetchedAtMs: now,
+    now
+  });
+  assert.equal(range.source, 'cached-snapshot');
+  assert.equal(range.status, 'active');
+  assert.equal(range.resetTimeMs, bobResetMs);
+  assert.equal(range.start, bobResetMs - 7 * day);
+
+  // Without a snapshot the inactive account still falls back instead of borrowing the live window.
+  const missing = resolveWeeklyQuotaWindow({
+    account: liveAccount,
+    accounts: { activeId: 'a1', accounts: [] },
+    quotaSnapshots: {},
+    email: 'charlie@example.com',
+    activeEmail: 'alice@example.com',
+    fetchedAtMs: now,
+    now
+  });
+  assert.equal(missing.source, 'fallback');
+  assert.equal(missing.status, 'fallback');
+  assert.equal(missing.resetTimeMs, null);
+
+  // The accounts store keeps priority over a stale snapshot for the same inactive account.
+  const fromStore = resolveWeeklyQuotaWindow({
+    account: liveAccount,
+    accounts: {
+      activeId: 'a1',
+      accounts: [{ id: 'a2', email: bob, syncedAtMs: now - 60_000, groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.4, resetTimeMs: now + day }] }] }]
+    },
+    quotaSnapshots: snapshots,
+    email: bob,
+    activeEmail: 'alice@example.com',
+    fetchedAtMs: now,
+    now
+  });
+  assert.equal(fromStore.source, 'cached-account');
+  assert.equal(fromStore.resetTimeMs, now + day);
+
+  // The snapshot's own observation time seeds an untouched pool instead of the live fetchedAtMs.
+  const untouched = resolveWeeklyQuotaWindow({
+    account: liveAccount,
+    accounts: { activeId: 'a1', accounts: [] },
+    quotaSnapshots: {
+      [bob]: { email: bob, observedAt: bobObservedAt, groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: null, description: '' }] }] }
+    },
+    email: bob,
+    activeEmail: 'alice@example.com',
+    fetchedAtMs: now,
+    now
+  });
+  assert.equal(untouched.status, 'unstarted');
+  assert.equal(untouched.start, bobObservedAt);
+});
+
 test('weekly quota can apply the active account window to requests from every account', () => {
   const day = 86_400_000;
   const now = 10 * day;

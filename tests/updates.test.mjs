@@ -1,16 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, parse, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { atomicJson, installPlugin, maintenancePaths } from '../lib/lifecycle.mjs';
+import { gzipSync } from 'node:zlib';
+import { UPDATE_TIMEOUT_MS, atomicJson, installPlugin, maintenancePaths } from '../lib/lifecycle.mjs';
 import { collectPackage, encodePackage, releaseName, sha256 } from '../lib/package.mjs';
 import { waitForRuntime } from '../lib/runtime-control.mjs';
-import { awaitUpdateWorkerGrant, isSupportedUpdateNodeVersion, launchWindowsUpdateWorker, recoverUpdateJob, runUpdateJob, runUpdateWorkerCli, startUpdate, updateStatus } from '../lib/update-manager.mjs';
+import { CHECKSUM_ATTEMPT_TIMEOUT_MS, DOWNLOAD_ATTEMPT_TIMEOUT_MS, awaitUpdateWorkerGrant, isSupportedUpdateNodeVersion, launchWindowsUpdateWorker, recoverUpdateJob, runUpdateJob, runUpdateWorkerCli, startUpdate, updateStatus } from '../lib/update-manager.mjs';
 import { checkForUpdates, compareVersions, createUpdateCheckStore, extractChangelogSection, extractReleaseNotesForLanguage, fetchLocalizedReleaseNotes, githubRepository, isSameMajorVersion } from '../lib/updates.mjs';
+import { DEFAULT_PROXY_BYPASS } from '../lib/proxy.mjs';
 
 test('release comparison uses version numbers and stable/prerelease ordering',()=>{
   assert.equal(compareVersions('v2.11.0','2.9.9'),1);assert.equal(compareVersions('2.11.0','2.11.0'),0);
@@ -1178,7 +1181,7 @@ test('Windows update launches static cmd via Explorer with Node fallback and wai
   };
   const launch = (opts = {}) => launchWindowsUpdateWorker(scriptPath, planPath, home, {
     spawnProcess, timeoutMs: 260, env: {
-      ...process.env,
+      SystemRoot: process.env.SystemRoot,
       ELECTRON_RUN_AS_NODE: '1',
       AGY_UPDATE_FROM_CMD: '1',
       AGY_UPDATE_ALLOW_GIT_HOME: '1',
@@ -1220,6 +1223,18 @@ test('Windows update launches static cmd via Explorer with Node fallback and wai
   assert.match(calls[0].command, /explorer\.exe$/i);
 });
 
+function readySupervisor(pid, unref) {
+  const child = Object.assign(new EventEmitter(), {
+    pid, unref,
+    send(message, callback) {
+      assert.equal(message, 'start');
+      callback(null);
+    }
+  });
+  queueMicrotask(() => child.emit('message', 'ready'));
+  return child;
+}
+
 test('runUpdateWorkerCli enforces Node >= 22.13, detaches hidden supervisor on Windows, and recovers crashed workers', async t => {
   assert.equal(isSupportedUpdateNodeVersion('v18.20.4'), false);
   assert.equal(isSupportedUpdateNodeVersion('20.12.2'), false);
@@ -1242,7 +1257,7 @@ test('runUpdateWorkerCli enforces Node >= 22.13, detaches hidden supervisor on W
   // 2. AGY_UPDATE_FROM_CMD and AGY_UPDATE_DETACH_SELF detach a hidden --supervise child and exit 0 immediately
   for (const flag of ['AGY_UPDATE_FROM_CMD', 'AGY_UPDATE_DETACH_SELF']) {
     const unref = t.mock.fn();
-    const spawnProcess = t.mock.fn(() => ({ pid: 4321, once: () => {}, unref }));
+    const spawnProcess = t.mock.fn(() => readySupervisor(4321, unref));
     const exitProcess = t.mock.fn();
     const supervise = t.mock.fn();
     const code = await runUpdateWorkerCli(scriptPath, {
@@ -1254,8 +1269,8 @@ test('runUpdateWorkerCli enforces Node >= 22.13, detaches hidden supervisor on W
     assert.equal(spawnProcess.mock.callCount(), 1);
     assert.deepEqual(spawnProcess.mock.calls[0].arguments, [
       process.execPath,
-      [scriptPath, planPath, '--supervise'],
-      { cwd: tmpdir(), detached: true, stdio: 'ignore', windowsHide: true, env: { ELECTRON_RUN_AS_NODE: '1' } }
+      [scriptPath, planPath, '--supervise-ipc'],
+      { cwd: tmpdir(), detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true, env: { ELECTRON_RUN_AS_NODE: '1' } }
     ]);
     assert.equal(unref.mock.callCount(), 1);
     assert.deepEqual(exitProcess.mock.calls.map(c => c.arguments), [[0]]);
@@ -1632,4 +1647,651 @@ test('an installer that exits during verification leaves its enabled candidate r
       if (!legacy) assert.equal(marker.phase, 'verifying');
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Issue #626: Windows update worker runtime continuity, env proxy continuity and
+// aligned download attempt timeouts.
+// ---------------------------------------------------------------------------
+
+function copyNodeExe(target) {
+  mkdirSync(dirname(target), { recursive: true });
+  copyFileSync(process.execPath, target);
+}
+
+function runStaticWorkerCmd(cmdPath, planPath, env) {
+  const sysRoot = process.env.SystemRoot;
+  return spawnSync(join(sysRoot, 'System32', 'cmd.exe'), ['/d', '/s', '/c', `""${cmdPath}" "${planPath}""`], {
+    encoding: 'utf8',
+    windowsHide: true,
+    windowsVerbatimArguments: true,
+    env: {
+      SystemRoot: sysRoot,
+      ComSpec: join(sysRoot, 'System32', 'cmd.exe'),
+      PATHEXT: '.COM;.EXE;.BAT;.CMD',
+      TEMP: tmpdir(),
+      ...env
+    }
+  });
+}
+
+function staticWorkerProbeScript(workerPath, { markerPath, attemptsPath, brokenRuntime, brokenExit = 72 }) {
+  writeFileSync(workerPath, `
+    import { appendFileSync, rmSync, writeFileSync } from 'node:fs';
+    const runtime = process.execPath;
+    appendFileSync(${JSON.stringify(attemptsPath)}, runtime + '\\n');
+    if (runtime.toLowerCase() === ${JSON.stringify(String(brokenRuntime).toLowerCase())}) process.exit(${brokenExit});
+    writeFileSync(${JSON.stringify(markerPath)}, JSON.stringify({ runtime, fromCmd: process.env.AGY_UPDATE_FROM_CMD || '' }));
+    rmSync(process.argv[2], { force: true });
+  `);
+}
+
+function staticWorkerCmdFixture(t) {
+  // The static .cmd reads the recorded runtime with `set /p`, which decodes the file in the OEM
+  // code page, so this live test needs an ASCII-only workspace even when the profile is not.
+  const isAscii = value => typeof value === 'string' && value.length > 0 && /^[\x20-\x7e]+$/.test(value);
+  let root = '';
+  for (const base of [tmpdir(), process.env.PUBLIC, process.env.ProgramData]) {
+    if (!isAscii(base)) continue;
+    try {
+      root = mkdtempSync(join(base, 'agy-update-cmd-'));
+      break;
+    } catch {}
+  }
+  if (!root) return null;
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home');
+  const paths = maintenancePaths(home);
+  const job = join(paths.data, 'jobs', 'test');
+  const scriptsDir = join(job, 'bootstrap', 'scripts');
+  mkdirSync(scriptsDir, { recursive: true });
+  const planPath = join(job, 'plan.json');
+  const plan = { format: 1, home, expectedRoot: paths.root, expectedAppRoot: paths.appRoot, job, lockNonce: 'nonce' };
+  atomicJson(planPath, plan);
+  const cmdPath = join(scriptsDir, 'run-update-worker.cmd');
+  writeFileSync(cmdPath, readFileSync(new URL('../scripts/run-update-worker.cmd', import.meta.url), 'utf8'));
+  const sysRoot = process.env.SystemRoot;
+  const fakePath = join(job, 'fake-path');
+  const pathNode = join(fakePath, 'node.exe');
+  const preferred = join(job, 'Program Files (x86)', 'Antigravity', 'Antigravity.exe');
+  copyNodeExe(pathNode);
+  copyNodeExe(preferred);
+  const markerPath = join(job, 'selected-runtime.json');
+  const attemptsPath = join(job, 'runtime-attempts.txt');
+  const runtimeFile = join(job, 'worker-runtime.txt');
+  const scriptPath = join(scriptsDir, 'update-worker.mjs');
+  const env = {
+    PATH: `${fakePath};${join(sysRoot, 'System32')}`,
+    APPDATA: join(job, 'appdata'),
+    LOCALAPPDATA: join(job, 'localappdata'),
+    ProgramFiles: join(job, 'progfiles'),
+    'ProgramFiles(x86)': join(job, 'progfiles86')
+  };
+  const attempts = () => readFileSync(attemptsPath, 'utf8').trim().split(/\r?\n/).map(line => line.toLowerCase());
+  return { home, paths, job, planPath, plan, cmdPath, pathNode, preferred, markerPath, attemptsPath, runtimeFile, scriptPath, env, attempts };
+}
+
+test('run-update-worker.cmd prefers worker-runtime.txt over PATH node.exe for a path with spaces and parentheses', { skip: process.platform !== 'win32' }, t => {
+  const fixture = staticWorkerCmdFixture(t);
+  if (!fixture) return t.skip('No ASCII-only writable workspace is available for the static cmd handoff');
+  staticWorkerProbeScript(fixture.scriptPath, {
+    markerPath: fixture.markerPath, attemptsPath: fixture.attemptsPath, brokenRuntime: join(fixture.job, 'never.exe')
+  });
+  writeFileSync(fixture.runtimeFile, fixture.preferred + '\r\n');
+  const result = runStaticWorkerCmd(fixture.cmdPath, fixture.planPath, fixture.env);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const recorded = JSON.parse(readFileSync(fixture.markerPath, 'utf8'));
+  assert.equal(recorded.fromCmd, '1');
+  assert.equal(recorded.runtime.toLowerCase(), fixture.preferred.toLowerCase());
+  assert.deepEqual(fixture.attempts(), [fixture.preferred.toLowerCase()]);
+});
+
+test('run-update-worker.cmd retries a preferred GUI runtime exiting zero without a handoff', { skip: process.platform !== 'win32' }, t => {
+  const fixture = staticWorkerCmdFixture(t);
+  if (!fixture) return t.skip('No ASCII-only writable workspace is available for the static cmd handoff');
+  staticWorkerProbeScript(fixture.scriptPath, { ...fixture, brokenRuntime: fixture.preferred, brokenExit: 0 });
+  writeFileSync(fixture.runtimeFile, fixture.preferred + '\r\n');
+  const result = runStaticWorkerCmd(fixture.cmdPath, fixture.planPath, fixture.env);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.deepEqual(fixture.attempts(), [fixture.preferred.toLowerCase(), fixture.pathNode.toLowerCase()]);
+});
+
+test('run-update-worker.cmd falls through an unsupported or missing preferred runtime to PATH node.exe', { skip: process.platform !== 'win32' }, t => {
+  const fixture = staticWorkerCmdFixture(t);
+  if (!fixture) return t.skip('No ASCII-only writable workspace is available for the static cmd handoff');
+  staticWorkerProbeScript(fixture.scriptPath, {
+    markerPath: fixture.markerPath, attemptsPath: fixture.attemptsPath, brokenRuntime: fixture.preferred
+  });
+
+  // 1. The recorded runtime is present but reports an unsupported runtime (exit 72)
+  writeFileSync(fixture.runtimeFile, fixture.preferred + '\r\n');
+  let result = runStaticWorkerCmd(fixture.cmdPath, fixture.planPath, fixture.env);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.deepEqual(fixture.attempts(), [fixture.preferred.toLowerCase(), fixture.pathNode.toLowerCase()]);
+  assert.equal(JSON.parse(readFileSync(fixture.markerPath, 'utf8')).runtime.toLowerCase(), fixture.pathNode.toLowerCase());
+
+  // 2. The recorded runtime disappeared, so the next runtime in the chain wins immediately
+  rmSync(fixture.attemptsPath, { force: true });
+  rmSync(fixture.markerPath, { force: true });
+  atomicJson(fixture.planPath, fixture.plan);
+  writeFileSync(fixture.runtimeFile, join(fixture.job, 'Program Files (x86)', 'Antigravity', 'Missing.exe') + '\r\n');
+  result = runStaticWorkerCmd(fixture.cmdPath, fixture.planPath, fixture.env);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.deepEqual(fixture.attempts(), [fixture.pathNode.toLowerCase()]);
+  assert.equal(JSON.parse(readFileSync(fixture.markerPath, 'utf8')).runtime.toLowerCase(), fixture.pathNode.toLowerCase());
+});
+
+function detachPlan(fixture, overrides = {}) {
+  const plan = {
+    format: 1, home: fixture.home, expectedRoot: fixture.paths.root, expectedAppRoot: fixture.paths.appRoot,
+    version: '2.99.0', job: fixture.job, lockNonce: fixture.plan.lockNonce, ...overrides
+  };
+  atomicJson(fixture.planPath, plan);
+  return plan;
+}
+
+test('runUpdateWorkerCli detach honours plan.runtimeExecPath from a CJK directory and forces ELECTRON_RUN_AS_NODE', async t => {
+  const fixture = workerFixture(t);
+  const runtimeExe = join(fixture.job, '运行 环境', 'Antigravity.exe');
+  mkdirSync(dirname(runtimeExe), { recursive: true });
+  writeFileSync(runtimeExe, 'runtime');
+  detachPlan(fixture, { runtimeExecPath: runtimeExe });
+  const scriptPath = resolve('scripts/update-worker.mjs');
+  const unref = t.mock.fn();
+  const calls = [];
+  const spawnProcess = t.mock.fn((command, args, options) => {
+    calls.push([command, args, options]);
+    return readySupervisor(4321, unref);
+  });
+  const exitProcess = t.mock.fn();
+  const code = await runUpdateWorkerCli(scriptPath, {
+    planPath: fixture.planPath, platform: 'win32', nodeVersion: '22.14.0',
+    env: { AGY_UPDATE_FROM_CMD: '1' },
+    execPath: process.execPath, spawnProcess, exitProcess, supervise: t.mock.fn(async () => 1)
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(calls, [[runtimeExe, [scriptPath, fixture.planPath, '--supervise-ipc'], {
+    cwd: tmpdir(), detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true, env: { ELECTRON_RUN_AS_NODE: '1' }
+  }]]);
+  assert.equal(unref.mock.callCount(), 1);
+  assert.deepEqual(exitProcess.mock.calls.map(call => call.arguments), [[0]]);
+});
+
+test('a preferred runtime exiting before authorization falls back exactly once even with a PID', async t => {
+  const fixture = workerFixture(t);
+  const preferred = join(fixture.job, '旧版.exe');
+  writeFileSync(preferred, 'runtime');
+  detachPlan(fixture, { runtimeExecPath: preferred });
+  for (const exitCode of [0, 1, 72]) {
+    const calls = [];
+    const broken = Object.assign(new EventEmitter(), { pid: 123, send: t.mock.fn() });
+    const code = await runUpdateWorkerCli(resolve('scripts/update-worker.mjs'), {
+      planPath: fixture.planPath, platform: 'win32', env: { AGY_UPDATE_FROM_CMD: '1' },
+      exitProcess: t.mock.fn(), spawnProcess(command) {
+        calls.push(command);
+        if (command !== preferred) return readySupervisor(456, t.mock.fn());
+        queueMicrotask(() => broken.emit('exit', exitCode));
+        return broken;
+      }
+    });
+    broken.emit('message', 'ready');
+    assert.equal(code, 0);
+    assert.deepEqual(calls, [preferred, process.execPath]);
+    assert.equal(broken.send.mock.callCount(), 0);
+  }
+});
+
+test('runUpdateWorkerCli detach falls back to execPath when the plan runtime throws, exits without a pid, or is untrustworthy', async t => {
+  const fixture = workerFixture(t);
+  const runtimeExe = join(fixture.job, 'runtime', 'Antigravity.exe');
+  mkdirSync(dirname(runtimeExe), { recursive: true });
+  writeFileSync(runtimeExe, 'runtime');
+  const scriptPath = resolve('scripts/update-worker.mjs');
+
+  const run = async planOverrides => {
+    detachPlan(fixture, planOverrides);
+    const calls = [];
+    const spawnProcess = t.mock.fn((command, args, options) => {
+      calls.push([command, args, options]);
+      if (command !== process.execPath) throw Error('blocked by security software');
+      return readySupervisor(777, t.mock.fn());
+    });
+    const exitProcess = t.mock.fn();
+    const supervise = t.mock.fn(async () => 0);
+    const code = await runUpdateWorkerCli(scriptPath, {
+      planPath: fixture.planPath, platform: 'win32', nodeVersion: '22.14.0',
+      env: { AGY_UPDATE_DETACH_SELF: '1' },
+      execPath: process.execPath, spawnProcess, exitProcess, supervise
+    });
+    return { code, calls, exitProcess, supervise };
+  };
+
+  // 1. Spawning the preferred runtime throws; the worker retries with its own execPath
+  const thrown = await run({ runtimeExecPath: runtimeExe });
+  assert.equal(thrown.code, 0);
+  assert.deepEqual(thrown.calls.map(call => call[0]), [runtimeExe, process.execPath]);
+  assert.deepEqual(thrown.calls[0][2].env, { ELECTRON_RUN_AS_NODE: '1' });
+  assert.deepEqual(thrown.calls[1][2].env, {});
+  assert.equal(thrown.exitProcess.mock.callCount(), 1);
+
+  // 2. Spawning reports no pid; the worker retries with its own execPath
+  detachPlan(fixture, { runtimeExecPath: runtimeExe });
+  const noPidCalls = [];
+  const noPidSpawn = t.mock.fn((command, args, options) => {
+    noPidCalls.push([command, args, options]);
+    if (command !== process.execPath) return { pid: 0, once: () => {} };
+    return readySupervisor(888, t.mock.fn());
+  });
+  const noPidExit = t.mock.fn();
+  assert.equal(await runUpdateWorkerCli(scriptPath, {
+    planPath: fixture.planPath, platform: 'win32', nodeVersion: '22.14.0',
+    env: { AGY_UPDATE_DETACH_SELF: '1' }, execPath: process.execPath,
+    spawnProcess: noPidSpawn, exitProcess: noPidExit, supervise: t.mock.fn(async () => 0)
+  }), 0);
+  assert.deepEqual(noPidCalls.map(call => call[0]), [runtimeExe, process.execPath]);
+  assert.equal(noPidExit.mock.callCount(), 1);
+
+  // 3. No candidate produces a pid, so the worker supervises inline exactly as before
+  detachPlan(fixture, { runtimeExecPath: runtimeExe });
+  const inlineSpawn = t.mock.fn(() => ({ pid: 0, once: () => {} }));
+  const inlineSupervise = t.mock.fn(async () => 0);
+  const inlineExit = t.mock.fn();
+  assert.equal(await runUpdateWorkerCli(scriptPath, {
+    planPath: fixture.planPath, platform: 'win32', nodeVersion: '22.14.0',
+    env: { AGY_UPDATE_DETACH_SELF: '1' }, execPath: process.execPath,
+    spawnProcess: inlineSpawn, exitProcess: inlineExit, supervise: inlineSupervise
+  }), 0);
+  assert.equal(inlineSpawn.mock.callCount(), 2);
+  assert.equal(inlineExit.mock.callCount(), 0);
+  assert.equal(inlineSupervise.mock.callCount(), 1);
+
+  // 4. Invalid candidates (non-.exe, missing, directory, tampered job, legacy plan) fall back to execPath
+  writeFileSync(join(fixture.job, 'runtime', 'Antigravity.cmd'), '@echo off\r\n');
+  mkdirSync(join(fixture.job, 'runtime', 'folder.exe'), { recursive: true });
+  const scenarios = [
+    { name: 'non-exe', overrides: { runtimeExecPath: join(fixture.job, 'runtime', 'Antigravity.cmd') } },
+    { name: 'missing', overrides: { runtimeExecPath: join(fixture.job, 'runtime', 'Missing.exe') } },
+    { name: 'directory', overrides: { runtimeExecPath: join(fixture.job, 'runtime', 'folder.exe') } },
+    { name: 'tampered-job', overrides: { runtimeExecPath: runtimeExe, job: join(fixture.paths.data, 'jobs', 'other') } },
+    { name: 'legacy-plan', overrides: { runtimeExecPath: runtimeExe, format: 0 } }
+  ];
+  for (const scenario of scenarios) {
+    detachPlan(fixture, scenario.overrides);
+    const commands = [];
+    const spawnProcess = t.mock.fn(command => {
+      commands.push(command);
+      return readySupervisor(999, t.mock.fn());
+    });
+    assert.equal(await runUpdateWorkerCli(scriptPath, {
+      planPath: fixture.planPath, platform: 'win32', nodeVersion: '22.14.0',
+      env: { AGY_UPDATE_DETACH_SELF: '1' }, execPath: process.execPath,
+      spawnProcess, exitProcess: t.mock.fn(), supervise: t.mock.fn(async () => 0)
+    }), 0, scenario.name);
+    assert.deepEqual(commands, [process.execPath], scenario.name);
+  }
+});
+
+function startUpdateWithLaunch(t, overrides = {}) {
+  const fixture = automaticUpdateFixture(t);
+  let plan;
+  const started = startUpdate({
+    ...fixture.options,
+    ...overrides,
+    launch: async (_script, planPath) => {
+      plan = fixture.ready(planPath);
+      return process.pid;
+    }
+  });
+  return { fixture, started, plan: () => plan };
+}
+
+test('Windows startUpdate records the runtime path, runtime handoff file, and GUI env proxy in the plan', async t => {
+  const env = { HTTPS_PROXY: 'http://127.0.0.1:7890', NO_PROXY: 'internal.example' };
+  const execPath = join(parse(tmpdir()).root, 'nodejs', 'node.exe');
+  const { started, plan } = startUpdateWithLaunch(t, { platform: 'win32', env, execPath });
+  assert.equal((await started).status, 'preparing');
+  assert.equal(plan().runtimeExecPath, execPath);
+  assert.deepEqual(plan().envProxy, { proxyUrl: 'http://127.0.0.1:7890', bypass: `${DEFAULT_PROXY_BYPASS},internal.example` });
+  assert.equal(readFileSync(join(plan().job, 'worker-runtime.txt'), 'utf8'), execPath + '\r\n');
+  assert.equal(JSON.parse(readFileSync(join(plan().job, 'plan.json'), 'utf8')).envProxy.proxyUrl, 'http://127.0.0.1:7890');
+});
+
+test('Windows startUpdate keeps non-ASCII runtimes in the plan but never lets the static cmd select them', async t => {
+  const execPath = join(tmpdir(), '程序 文件', 'Antigravity.exe');
+  const { started, plan } = startUpdateWithLaunch(t, {
+    platform: 'win32', env: { HTTPS_PROXY: 'http://127.0.0.1:7890' }, execPath
+  });
+  assert.equal((await started).status, 'preparing');
+  assert.equal(plan().runtimeExecPath, execPath);
+  assert.equal(existsSync(join(plan().job, 'worker-runtime.txt')), false);
+});
+
+test('Windows directly launches a Unicode runtime without PATH Node and completes the supervisor handshake', { skip: process.platform !== 'win32' }, async t => {
+  const fixture = workerFixture(t);
+  const execPath = join(fixture.job, '运行 环境', 'Antigravity.exe');
+  copyNodeExe(execPath);
+  detachPlan(fixture, { runtimeExecPath: execPath });
+  const script = join(fixture.job, 'worker.mjs');
+  writeFileSync(join(fixture.job, 'run-update-worker.cmd'), 'exit /b 1');
+  writeFileSync(script, `
+    import { runUpdateWorkerCli } from ${JSON.stringify(new URL('../lib/update-manager.mjs', import.meta.url).href)};
+    import { writeFileSync, rmSync } from 'node:fs';
+    process.exitCode = await runUpdateWorkerCli(process.argv[1], {
+      runJob: async () => { rmSync(process.argv[2]); writeFileSync(${JSON.stringify(join(fixture.job, 'done'))}, process.execPath); }
+    });
+  `);
+  const pid = await launchWindowsUpdateWorker(script, fixture.planPath, fixture.home, {
+    execPath, env: { SystemRoot: process.env.SystemRoot, PATH: fixture.job, TEMP: tmpdir() },
+    spawnProcess(command, args, options) {
+      assert.equal(command, execPath);
+      return spawn(command, args, options);
+    }
+  });
+  atomicJson(join(fixture.paths.data, 'update.lock'), { nonce: fixture.plan.lockNonce, pid });
+  atomicJson(join(fixture.job, 'worker-grant.json'), { nonce: fixture.plan.lockNonce, pid });
+  for (let i = 0; i < 100 && !existsSync(join(fixture.job, 'done')); i++) await new Promise(r => setTimeout(r, 30));
+  for (let i = 0; i < 100; i++) {
+    try { rmSync(execPath); break; } catch (error) {
+      if (error.code !== 'EPERM' && error.code !== 'EBUSY') throw error;
+      await new Promise(r => setTimeout(r, 30));
+    }
+  }
+  assert.equal(readFileSync(join(fixture.job, 'done'), 'utf8').toLowerCase(), execPath.toLowerCase());
+});
+
+test('Windows startUpdate omits envProxy when settings.json or the environment already resolves a proxy', async t => {
+  const execPath = join(parse(tmpdir()).root, 'nodejs', 'node.exe');
+  // 1. settings.json already enables a managed proxy, so the GUI env proxy must not be pinned
+  const settingsFixture = automaticUpdateFixture(t);
+  mkdirSync(settingsFixture.paths.data, { recursive: true });
+  atomicJson(join(settingsFixture.paths.data, 'settings.json'), { proxyEnabled: true, proxyUrl: 'http://127.0.0.1:7891' });
+  let managedPlan;
+  assert.equal((await startUpdate({
+    ...settingsFixture.options,
+    platform: 'win32',
+    env: { HTTPS_PROXY: 'http://127.0.0.1:7890' },
+    execPath,
+    launch: async (_script, planPath) => { managedPlan = settingsFixture.ready(planPath); return process.pid; }
+  })).status, 'preparing');
+  assert.equal(managedPlan.envProxy, undefined, 'settings.json proxy must win over the GUI env proxy');
+  assert.equal(managedPlan.runtimeExecPath, execPath);
+
+  // 2. No proxy anywhere in the environment, so there is nothing to carry over
+  const plainFixture = automaticUpdateFixture(t);
+  let plainPlan;
+  assert.equal((await startUpdate({
+    ...plainFixture.options,
+    platform: 'win32',
+    env: { PATH: tmpdir() },
+    execPath,
+    launch: async (_script, planPath) => { plainPlan = plainFixture.ready(planPath); return process.pid; }
+  })).status, 'preparing');
+  assert.equal(plainPlan.envProxy, undefined);
+  assert.equal(existsSync(join(plainPlan.job, 'worker-runtime.txt')), true);
+});
+
+function updateJobPlan(t, overrides = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'agy-update-job-plan-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const paths = maintenancePaths(home);
+  const version = '2.99.0';
+  const job = join(paths.data, 'jobs', 'env-proxy');
+  mkdirSync(job, { recursive: true });
+  const name = releaseName(version);
+  return {
+    home, paths, job, version,
+    plan: {
+      format: 1, home, version, job,
+      asset: { name, sha256: 'b'.repeat(64), url: `https://github.com/test/project/releases/download/v${version}/${name}` },
+      ...overrides
+    }
+  };
+}
+
+async function listenProxy(t, tunnels, statusLine = 'HTTP/1.1 407 Proxy Authentication Required') {
+  const proxy = createServer();
+  proxy.on('connect', (req, socket) => {
+    tunnels.push(req.url);
+    socket.end(`${statusLine}\r\n\r\n`);
+  });
+  await new Promise(listen => proxy.listen(0, '127.0.0.1', listen));
+  t.after(() => new Promise(done => proxy.close(done)));
+  return proxy.address().port;
+}
+
+test('authenticated Windows proxy reaches CONNECT through inherited env without leaking to disk or CLI errors', async t => {
+  const auth = [];
+  const proxy = createServer();
+  proxy.on('connect', (req, socket) => {
+    auth.push(req.headers['proxy-authorization']);
+    socket.end('HTTP/1.1 407 Proxy Authentication Required\r\n\r\n');
+  });
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => proxy.close(resolve)));
+  const proxyUrl = `http://privateUser:privatePass@127.0.0.1:${proxy.address().port}`;
+  const env = { HTTPS_PROXY: proxyUrl, NO_PROXY: 'internal.example' };
+  const execPath = join(parse(tmpdir()).root, 'node.exe');
+  const { fixture, started, plan } = startUpdateWithLaunch(t, { platform: 'win32', env, execPath });
+  await started;
+  const job = plan().job;
+  const planPath = join(job, 'plan.json');
+  const log = join(fixture.paths.data, 'update-worker.log');
+  const state = join(fixture.paths.data, 'update-state.json');
+  const script = join(job, 'bootstrap', 'scripts', 'update-worker.mjs');
+  assert.equal(plan().envProxy, undefined);
+  let inherited;
+  await launchWindowsUpdateWorker(script, planPath, fixture.home, {
+    env, execPath, spawnProcess(command, args, options) {
+      assert.equal(command, execPath);
+      inherited = options.env;
+      return new EventEmitter();
+    }
+  });
+  assert.equal(inherited.HTTPS_PROXY, proxyUrl);
+  assert.equal(inherited.NO_PROXY, env.NO_PROXY);
+  for (const file of [planPath, join(job, 'worker-runtime.txt'), state, log]) {
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /privateUser|privatePass/);
+  }
+  t.mock.method(console, 'error', message => writeFileSync(log, message));
+  t.mock.method(globalThis, 'fetch', async () => { throw Error(`failed via ${proxyUrl}`); });
+  const code = await runUpdateWorkerCli(script, {
+    platform: 'win32', planPath, env: { HTTPS_PROXY: inherited.HTTPS_PROXY, NO_PROXY: inherited.NO_PROXY },
+    awaitGrant: async () => {}, runJob: (plan, options) => runUpdateJob(plan, { ...options, retryDelayMs: 0 })
+  });
+  assert.equal(code, 1);
+  assert.ok(auth.length > 0);
+  assert.equal(auth[0], 'Basic ' + Buffer.from('privateUser:privatePass').toString('base64'));
+  for (const file of [state, log]) assert.doesNotMatch(readFileSync(file, 'utf8'), /privateUser|privatePass/);
+});
+
+test('worker redacts proxy URL userinfo before truncating state errors or logging stacks', async t => {
+  const { plan, paths, job } = updateJobPlan(t);
+  const log = join(paths.data, 'update-worker.log');
+  const state = join(paths.data, 'update-state.json');
+  const planPath = join(job, 'plan.json');
+  atomicJson(planPath, plan);
+  t.mock.method(console, 'error', message => writeFileSync(log, message));
+  const fetcher = async () => { throw Error(`failed via socks5h://privateUser:${'privatePass'.repeat(21)}@localhost`); };
+  assert.equal(await runUpdateWorkerCli('worker.mjs', {
+    planPath, awaitGrant: async () => {}, runJob: plan => runUpdateJob(plan, { fetcher, retryDelayMs: 0 })
+  }), 1);
+  for (const file of [state, log]) {
+    const text = readFileSync(file, 'utf8');
+    assert.doesNotMatch(text, /privateUser|privatePass/);
+    assert.match(text, /redacted/);
+  }
+});
+
+test('runUpdateJob applies the plan envProxy through a real CONNECT proxy while worker NO_PROXY and settings.json keep precedence', async t => {
+  const { plan, paths } = updateJobPlan(t);
+  const planProxyTunnels = [], settingsProxyTunnels = [];
+  const planProxyPort = await listenProxy(t, planProxyTunnels);
+  let directFetches = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    directFetches++;
+    return new Response('invalid package');
+  });
+
+  // 1. A worker without proxy env vars inherits the GUI proxy recorded in the plan
+  await assert.rejects(runUpdateJob({ ...plan, envProxy: { proxyUrl: `http://127.0.0.1:${planProxyPort}`, bypass: DEFAULT_PROXY_BYPASS } }, {
+    env: {}, verify: async () => {}
+  }), /安装包校验失败/);
+  assert.deepEqual(planProxyTunnels, ['github.com:443']);
+  assert.equal(directFetches, 1);
+
+  // 2. A worker that pins github.com in NO_PROXY keeps bypassing the proxy
+  planProxyTunnels.length = 0;
+  directFetches = 0;
+  await assert.rejects(runUpdateJob({ ...plan, envProxy: { proxyUrl: `http://127.0.0.1:${planProxyPort}`, bypass: DEFAULT_PROXY_BYPASS } }, {
+    env: { NO_PROXY: 'github.com' }, verify: async () => {}
+  }), /安装包校验失败/);
+  assert.deepEqual(planProxyTunnels, []);
+  assert.equal(directFetches, 1);
+
+  // 3. settings.json precedence beats the recorded GUI proxy
+  const settingsProxyPort = await listenProxy(t, settingsProxyTunnels);
+  atomicJson(join(paths.data, 'settings.json'), { proxyEnabled: true, proxyUrl: `http://127.0.0.1:${settingsProxyPort}` });
+  planProxyTunnels.length = 0;
+  directFetches = 0;
+  await assert.rejects(runUpdateJob({ ...plan, envProxy: { proxyUrl: `http://127.0.0.1:${planProxyPort}`, bypass: DEFAULT_PROXY_BYPASS } }, {
+    env: {}, verify: async () => {}
+  }), /安装包校验失败/);
+  assert.deepEqual(settingsProxyTunnels, ['github.com:443']);
+  assert.deepEqual(planProxyTunnels, []);
+  assert.equal(directFetches, 1);
+});
+
+function minimalUpdateBundle(version) {
+  const files = [
+    ['package.json', { name: 'agy-powertools', version }],
+    ['plugin.json', { name: 'agy-powertools', version }],
+    ['hooks.json', {}],
+    ['sidecars/inspector/sidecar.json', { env: { AGY_POWERTOOLS_VERSION: version } }]
+  ].map(([path, value]) => {
+    const bytes = Buffer.from(JSON.stringify(value));
+    return { path, data: bytes.toString('base64'), sha256: sha256(bytes) };
+  });
+  return gzipSync(Buffer.from(JSON.stringify({ format: 1, id: 'agy-powertools', version, files })));
+}
+
+test('download attempt timeouts keep the worst-case retry budget inside UPDATE_TIMEOUT_MS', () => {
+  assert.equal(CHECKSUM_ATTEMPT_TIMEOUT_MS, 20_000);
+  assert.equal(DOWNLOAD_ATTEMPT_TIMEOUT_MS, 60_000);
+  const retryDelayMs = 800;
+  const worstCase = 2 * CHECKSUM_ATTEMPT_TIMEOUT_MS + retryDelayMs + 2 * DOWNLOAD_ATTEMPT_TIMEOUT_MS + retryDelayMs;
+  assert.equal(worstCase, 161_600);
+  assert.ok(worstCase < UPDATE_TIMEOUT_MS, `worst case ${worstCase}ms must stay below ${UPDATE_TIMEOUT_MS}ms`);
+});
+
+test('download retries a timed-out attempt, refreshes the state heartbeat, and finishes when the retry succeeds', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-update-timeout-retry-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const paths = maintenancePaths(home);
+  const version = '2.99.0';
+  const job = join(paths.data, 'jobs', 'timeout-retry');
+  mkdirSync(job, { recursive: true });
+  const bytes = minimalUpdateBundle(version);
+  const name = releaseName(version);
+  const plan = {
+    format: 1, home, version, job,
+    asset: { name, sha256: sha256(bytes), url: `https://github.com/test/project/releases/download/v${version}/${name}` }
+  };
+  const statePath = join(paths.data, 'update-state.json');
+  const stateAt = () => JSON.parse(readFileSync(statePath, 'utf8')).at;
+  let calls = 0, atBefore = 0, atAfter = 0;
+  const result = await runUpdateJob(plan, {
+    retryDelayMs: 40,
+    verify: async () => {},
+    fetcher: async () => {
+      calls++;
+      if (calls === 1) {
+        atBefore = stateAt();
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      }
+      atAfter = stateAt();
+      return new Response(bytes);
+    }
+  });
+  assert.equal(calls, 2);
+  assert.ok(atBefore > 0, 'the first attempt must see a persisted heartbeat');
+  assert.ok(atAfter > atBefore, `the retry heartbeat must advance (${atBefore} -> ${atAfter})`);
+  assert.equal(result.version, version);
+  assert.equal((await updateStatus(home)).status, 'completed');
+  assert.equal(JSON.parse(readFileSync(join(paths.installed, 'plugin.json'), 'utf8')).version, version);
+});
+
+test('a package download that times out twice fails with localized guidance, releases the lock, and removes the job', async t => {
+  const fixture = workerFixture(t);
+  const version = '2.99.0';
+  const name = releaseName(version);
+  const plan = detachPlan(fixture, {
+    format: 1, version,
+    asset: { name, sha256: 'b'.repeat(64), url: `https://github.com/test/project/releases/download/v${version}/${name}` }
+  });
+  atomicJson(join(fixture.paths.data, 'update.lock'), { pid: process.pid, nonce: plan.lockNonce });
+  let calls = 0;
+  await assert.rejects(() => runUpdateJob(plan, {
+    env: {},
+    retryDelayMs: 1,
+    downloadTimeoutMs: 50,
+    checksumTimeoutMs: 50,
+    fetcher: async () => {
+      calls++;
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }
+  }), error => {
+    assert.match(error.message, /^下载安装包超时，请检查网络或代理设置后重试$/);
+    assert.doesNotMatch(error.message, /aborted due to timeout/i);
+    return true;
+  });
+  assert.equal(calls, 2);
+  assert.equal(existsSync(join(fixture.paths.data, 'update.lock')), false);
+  assert.equal(existsSync(fixture.job), false);
+  const state = JSON.parse(readFileSync(join(fixture.paths.data, 'update-state.json'), 'utf8'));
+  assert.equal(state.status, 'failed');
+  assert.match(state.error, /下载安装包超时/);
+});
+
+test('a checksum download that times out twice fails with checksum-specific guidance and never retries hard errors', async t => {
+  const fixture = workerFixture(t);
+  const version = '2.99.0';
+  const name = releaseName(version);
+  const plan = detachPlan(fixture, {
+    format: 1, version,
+    asset: { name, checksumUrl: `https://github.com/test/project/releases/download/v${version}/${name}.sha256` }
+  });
+  let calls = 0;
+  await assert.rejects(() => runUpdateJob(plan, {
+    env: {},
+    retryDelayMs: 1,
+    checksumTimeoutMs: 50,
+    fetcher: async () => {
+      calls++;
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }
+  }), error => {
+    assert.match(error.message, /^下载校验文件超时，请检查网络或代理设置后重试$/);
+    assert.doesNotMatch(error.message, /aborted due to timeout/i);
+    return true;
+  });
+  assert.equal(calls, 2);
+  assert.equal((await updateStatus(fixture.home)).status, 'failed');
+
+  // Hard HTTP errors stay non-retryable and keep the original diagnostic
+  const second = workerFixture(t);
+  const hardPlan = detachPlan(second, {
+    format: 1, version,
+    asset: { name, checksumUrl: `https://github.com/test/project/releases/download/v${version}/${name}.sha256` }
+  });
+  let hardCalls = 0;
+  await assert.rejects(() => runUpdateJob(hardPlan, {
+    env: {},
+    retryDelayMs: 1,
+    checksumTimeoutMs: 50,
+    fetcher: async () => {
+      hardCalls++;
+      return new Response('', { status: 404 });
+    }
+  }), /下载安装包失败 \(HTTP 404\)/);
+  assert.equal(hardCalls, 1);
 });

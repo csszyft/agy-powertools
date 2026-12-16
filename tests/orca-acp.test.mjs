@@ -767,7 +767,7 @@ test('Orca account switches preserve recorded usage through reparse, archive rec
 
   const externalDir = join(primary, 'plugin_data', 'agy-powertools', 'external');
   const cacheDir = join(externalDir, fs.readdirSync(externalDir)[0]);
-  rmSync(join(cacheDir, 'db-events-cache.json'));
+  rmSync(join(cacheDir, 'db-events-cache.sqlite'));
   usageDashboard(primary, { includeOrcaAcp: false, force: true });
   assert.equal(emails().get('live-old'), 'old@example.com');
   assert.equal(emails().get('archived-old'), 'old@example.com');

@@ -987,6 +987,140 @@ test('native-bindings resolves 2.34.0 notification hook without type:"add" and s
   assert.equal(resolvedMd.bindings.markdown, nativeMd);
 });
 
+test('native-bindings resolves 2.41.0 CompactTooltip and prefers CompactTooltipBaseUi when both exist', () => {
+  const bindingsSource = readFileSync(new URL('../lib/native-bindings.js', import.meta.url), 'utf8');
+  const resolveWith = extraGlobals => {
+    const ctx = vm.createContext({
+      React: {},
+      createFileRoute: () => opts => opts,
+      HC: () => ({ defaultOpen: 1, matchTriggerWidth: 1, disableMobileSheet: 1 }),
+      IC: () => ({ startDragTracking: 1, tag: 'popover-trigger-element', asChild: 1 }),
+      JC: () => ({ scrollContainerClassName: 1, arrowNavigable: 1, matchTriggerWidth: 1 }),
+      KC: () => ({ asChild: 1, isMobile: 1, setIsOpen: 1 }),
+      GC: () => ({ tooltipPlace: 1, secondaryAction: 1, tag: 'main-row-trigger' }),
+      Uy: () => ({ paddingClassName: 1, computedAriaLabel: 1, asChild: 1 }),
+      XP: () => ({ onCheckedChange: 1, desc: 'aria-describedby', role:"switch" }),
+      UP: ({label: a}) => ({ rightElement: a, extraContent: 1, descriptionId: 1 }),
+      TP: () => 'agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border',
+      VP: () => ({ headerRight: 1, defaultCollapsed: 1, forceExpanded: 1 }),
+      dq: ({name: a}) => ({ cls: 'google-symbols', kind: 'Icon', a }),
+      k0: ({trigger: a}) => ({ triggerVisible: a, onCollapseComplete: 1, defaultExpanded: 1 }),
+      kT: () => ({ ownsHighlight: 1, onHighlightExit: 1, onSearchQueryChange: 1 }),
+      lT: () => ({ asChild: 1, openOnHover: 1, closeDelay: 1, attr: "data-no-drag" }),
+      mT: () => ({ collisionBoundary: 1, pad: 1, alignOffset: 1, keepMounted: 1 }),
+      nT: () => ({ highlighted: 1, selected: 1, action: 1, description: 1, managedHighlight: 1 }),
+      HU: s => s.sourceTrajectoryStepInfo?.stepIndex,
+      Kc: x => x,
+      segmentFn: () => ({ getStepRendererConfig: 1, hasBeenCollapsed: 1, leadingSteps: 1 }),
+      menuFn: function m(a,{onRenameClick:b}) { return { b, onRestoreClick: 1, onCreateGroup: 1 }; },
+      Proto: { CascadeConfigSchema: {} },
+      Wb: x => { const o = Object.create(null); o.$typeName=x.members+'oneof'; return o; },
+      IJ: s => { const x = {}; x._dirtyElements=1; x._dirtyLeaves=1; x._parsed=!0; return JSON.parse(s); },
+      LN: s => JSON.stringify({ version:1, singleParagraph: s, type:"root" }),
+      ...extraGlobals
+    });
+    vm.runInContext(`resolveFn = function(checkpointConfig=void 0){ const x=Kc(Proto.CascadeConfigSchema, checkpointConfig); return { lookupCustomModelInfo: x, customModelInfoOverride: 1 }; };`, ctx);
+    vm.runInContext(bindingsSource, ctx);
+    return ctx.__agyResolveNativeBindings([]);
+  };
+
+  // 2.41.0: CompactTooltipBaseUi removed, renamed to CompactTooltip (wrapped in React.memo or memo(forwardRef))
+  const compact241 = { $$typeof: Symbol.for('react.memo'), type: () => 'tip-241', displayName: 'CompactTooltip' };
+  const resolved241 = resolveWith({ JG: compact241 });
+  assert.equal(resolved241.names.Sy, 'JG');
+  assert.equal(resolved241.bindings.Sy, compact241);
+
+  const forwarded241 = {
+    $$typeof: Symbol.for('react.memo'),
+    type: {
+      $$typeof: Symbol.for('react.forward_ref'),
+      render: () => 'tip-forwarded'
+    },
+    displayName: 'CompactTooltip'
+  };
+  const resolvedForwarded = resolveWith({ JG: forwarded241 });
+  assert.equal(resolvedForwarded.names.Sy, 'JG');
+  assert.equal(resolvedForwarded.bindings.Sy, forwarded241);
+
+  // When both legacy CompactTooltipBaseUi and CompactTooltip exist, prefer CompactTooltipBaseUi regardless of registration order
+  const legacyBaseUi = () => 'tip-legacy'; legacyBaseUi.displayName = 'CompactTooltipBaseUi';
+  const resolvedBoth = resolveWith({ JG: compact241, qzb: legacyBaseUi });
+  assert.equal(resolvedBoth.names.Sy, 'qzb');
+  assert.equal(resolvedBoth.bindings.Sy, legacyBaseUi);
+
+  // Ambiguous CompactTooltipBaseUi must still fail instead of silently falling back
+  const legacyDup = () => 'tip-legacy-dup'; legacyDup.displayName = 'CompactTooltipBaseUi';
+  assert.throws(() => resolveWith({ a: legacyBaseUi, b: legacyDup, JG: compact241 }), /Antigravity compatibility: Sy \(a,b\)/);
+
+  // Ambiguous CompactTooltip when CompactTooltipBaseUi is absent must fail
+  const compactDup = () => 'tip-241-dup'; compactDup.displayName = 'CompactTooltip';
+  assert.throws(() => resolveWith({ JG: compact241, KH: compactDup }), /Antigravity compatibility: Sy \(JG,KH\)/);
+
+  // Missing both must fail with Sy (missing)
+  assert.throws(() => resolveWith({}), /Antigravity compatibility: Sy \(missing\)/);
+});
+
+test('native-bindings resolves 2.41.0 localized sidebarItems via type:"show-more" and prefers legacy See all ( when present', () => {
+  const bindingsSource = readFileSync(new URL('../lib/native-bindings.js', import.meta.url), 'utf8');
+  const resolveWith = extraGlobals => {
+    const Sy = () => null; Sy.displayName = 'CompactTooltipBaseUi';
+    const ctx = vm.createContext({
+      React: {},
+      createFileRoute: () => opts => opts,
+      HC: () => ({ defaultOpen: 1, matchTriggerWidth: 1, disableMobileSheet: 1 }),
+      IC: () => ({ startDragTracking: 1, tag: 'popover-trigger-element', asChild: 1 }),
+      JC: () => ({ scrollContainerClassName: 1, arrowNavigable: 1, matchTriggerWidth: 1 }),
+      KC: () => ({ asChild: 1, isMobile: 1, setIsOpen: 1 }),
+      GC: () => ({ tooltipPlace: 1, secondaryAction: 1, tag: 'main-row-trigger' }),
+      Uy: () => ({ paddingClassName: 1, computedAriaLabel: 1, asChild: 1 }),
+      XP: () => ({ onCheckedChange: 1, desc: 'aria-describedby', role:"switch" }),
+      UP: ({label: a}) => ({ rightElement: a, extraContent: 1, descriptionId: 1 }),
+      TP: () => 'agy-card bg-transparent rounded-xl border border-border overflow-hidden divide-y divide-border',
+      VP: () => ({ headerRight: 1, defaultCollapsed: 1, forceExpanded: 1 }),
+      dq: ({name: a}) => ({ cls: 'google-symbols', kind: 'Icon', a }),
+      k0: ({trigger: a}) => ({ triggerVisible: a, onCollapseComplete: 1, defaultExpanded: 1 }),
+      Sy,
+      kT: () => ({ ownsHighlight: 1, onHighlightExit: 1, onSearchQueryChange: 1 }),
+      lT: () => ({ asChild: 1, openOnHover: 1, closeDelay: 1, attr: "data-no-drag" }),
+      mT: () => ({ collisionBoundary: 1, pad: 1, alignOffset: 1, keepMounted: 1 }),
+      nT: () => ({ highlighted: 1, selected: 1, action: 1, description: 1, managedHighlight: 1 }),
+      HU: s => s.sourceTrajectoryStepInfo?.stepIndex,
+      Kc: x => x,
+      segmentFn: () => ({ getStepRendererConfig: 1, hasBeenCollapsed: 1, leadingSteps: 1 }),
+      menuFn: function m(a,{onRenameClick:b}) { return { b, onRestoreClick: 1, onCreateGroup: 1 }; },
+      Proto: { CascadeConfigSchema: {} },
+      Wb: x => { const o = Object.create(null); o.$typeName=x.members+'oneof'; return o; },
+      IJ: s => { const x = {}; x._dirtyElements=1; x._dirtyLeaves=1; x._parsed=!0; return JSON.parse(s); },
+      LN: s => JSON.stringify({ version:1, singleParagraph: s, type:"root" }),
+      ...extraGlobals
+    });
+    vm.runInContext(`resolveFn = function(checkpointConfig=void 0){ const x=Kc(Proto.CascadeConfigSchema, checkpointConfig); return { lookupCustomModelInfo: x, customModelInfoOverride: 1 }; };`, ctx);
+    vm.runInContext(bindingsSource, ctx);
+    return ctx.__agyResolveNativeBindings([]);
+  };
+
+  // 2.41.0: hardcoded 'See all (' replaced by i18n helper while keeping onlyShowFirstFewConvos, show-more-, and type:"show-more"
+  const sidebar241 = function ndd({ onlyShowFirstFewConvos: p }) { return p ? { type:"show-more", id: `show-more-a` } : null; };
+  const resolved241 = resolveWith({ ndd: sidebar241 });
+  assert.equal(resolved241.names.sidebarItems, 'ndd');
+  assert.equal(resolved241.bindings.sidebarItems, sidebar241);
+
+  // Legacy 'See all (' style is preferred when both exist
+  const legacySidebar = function oldSb({ onlyShowFirstFewConvos: p }) { return p ? { type:"show-more", id: `show-more-a`, label: 'See all (5)' } : null; };
+  const resolvedBoth = resolveWith({ ndd: sidebar241, oldSb: legacySidebar });
+  assert.equal(resolvedBoth.names.sidebarItems, 'oldSb');
+  assert.equal(resolvedBoth.bindings.sidebarItems, legacySidebar);
+
+  // Ambiguous matches degrade gracefully without throwing
+  const sidebarDup = function ndd2({ onlyShowFirstFewConvos: p }) { return p ? { type:"show-more", id: `show-more-b` } : null; };
+  const resolvedDup = resolveWith({ ndd: sidebar241, ndd2: sidebarDup });
+  assert.equal(resolvedDup.bindings.sidebarItems, undefined);
+
+  // Absent sidebarItems stays optional without throwing
+  const resolvedNone = resolveWith({});
+  assert.equal(resolvedNone.bindings.sidebarItems, undefined);
+});
+
 test('overview mounts both progress and overviewQuota in stable order without insertBefore ping-pong', async () => {
   const p = page(true);
   p.context.location.pathname = '/c/conv-ov';
@@ -5331,7 +5465,7 @@ test('accounts.syncActive switchMismatch surfaces a clear error toast without mi
   await env.refreshAccountQuotas('acct-old');
   const enToast = toasts.find(t => t.tag === 'agy-account-switch-mismatch');
   assert.ok(enToast);
-  assert.equal(enToast.message, 'Account switch failed: logged in as another account. Please re-login the target account.');
+  assert.equal(enToast.message, 'You’re still signed in to a different account. Powertools marked the saved credentials for the selected account as invalid. Sign in to the selected account again.');
   assert.doesNotMatch(enToast.message, /[\u00b7\u2022\u2027\u30fb]/);
 
   refreshTokenSwitchFailure = 'wrong-email';
@@ -5872,11 +6006,12 @@ test('PR #102 & macOS direct-launch RPCs: native-host guards quota attribution a
       portFile,
       dataDir,
       platform: 'darwin',
-      home: '/Users/demo',
+      env: {},
+      home: dataDir,
       accountsStore: fakeAccounts,
       macLauncher: {
         inspect: opts => { macCalls.push({ fn: 'inspect', opts }); return { supported: true, exists: false, cliCommand: 'node launch' }; },
-        create: opts => { macCalls.push({ fn: 'create', opts }); return { ok: true, exists: true, appPath: '/Users/demo/Applications/Antigravity (Powertools).app' }; },
+        create: opts => { macCalls.push({ fn: 'create', opts }); return { ok: true, exists: true, appPath: join(dataDir, 'Applications', 'Antigravity (Powertools).app') }; },
         remove: opts => { macCalls.push({ fn: 'remove', opts }); return { ok: true, removed: true, exists: false }; },
         reveal: opts => { macCalls.push({ fn: 'reveal', opts }); return { ok: true, revealed: true }; }
       },
@@ -5932,12 +6067,348 @@ test('PR #102 & macOS direct-launch RPCs: native-host guards quota attribution a
     assert.equal(macCalls[0].opts.pluginDir, resolve('.'));
     assert.equal(macCalls[1].opts.nodePath, process.execPath);
     assert.equal(macCalls[1].opts.platform, 'darwin');
-    assert.equal(macCalls[1].opts.home, '/Users/demo');
+    assert.equal(macCalls[1].opts.home, dataDir);
   } finally {
     await stop?.();
     globalThis.fetch = fetchBefore;
     rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('account.observe records local quota identity without extra RPCs and validates multi-account switches', async t => {
+  const { mkdtempSync, writeFileSync, rmSync, readFileSync: readFs } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { startNativeIntegration } = await import('../lib/native-host.mjs');
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-host-observe-'));
+  const portFile = join(dataDir, 'port');
+  const origin = 'https://127.0.0.1:5131';
+  const fetchBefore = globalThis.fetch;
+  let stop, lastSnapshot, switchPending = false;
+  const replies = new Map();
+  let nextRequestId = 0;
+  const windows = new Map();
+  const storeCalls = [];
+  let confirmed = '';
+  const accountList = [{ id: 'a1', email: 'a@example.com' }, { id: 'b1', email: 'b@example.com' }];
+  const nowBase = Date.now();
+  const firstObservedAtMs = nowBase - 120_000;
+  const switchConfirmedAt = nowBase - 60_000;
+  const fakeAccounts = {
+    hasPendingSwitch: () => switchPending,
+    list: () => { storeCalls.push('list'); return { activeId: 'a1', accounts: accountList, vaultSupported: true }; },
+    count: () => { storeCalls.push('count'); return accountList.length; },
+    confirmedQuotaEmail: () => confirmed,
+    canRecordQuota: (email, { multiAccountEnabled = true } = {}) => {
+      storeCalls.push('canRecordQuota');
+      if (!multiAccountEnabled) return true;
+      const clean = String(email || '').trim().toLowerCase();
+      return Boolean(clean && confirmed && confirmed === clean);
+    },
+    clearConfirmedQuota: () => { confirmed = ''; },
+    syncActive: snapshot => {
+      storeCalls.push('syncActive');
+      lastSnapshot = snapshot;
+      const email = String(snapshot?.email || '').trim().toLowerCase();
+      if (email === 'pending@example.com') {
+        confirmed = '';
+        return { activeId: 'a1', accounts: accountList, confirmedQuotaEmail: '', canRecordQuota: false, pendingSwitchIgnored: true, syncSkipped: true };
+      }
+      confirmed = email;
+      return { activeId: 'a1', accounts: accountList, confirmedQuotaEmail: email, canRecordQuota: Boolean(email), confirmedSinceMs: switchConfirmedAt };
+    },
+    syncActiveAsync(snapshot) { storeCalls.push('syncActiveAsync'); return Promise.resolve(fakeAccounts.syncActive(snapshot)); }
+  };
+  const readTimeline = () => {
+    try { return JSON.parse(readFs(join(dataDir, 'account-timeline.json'), 'utf8')); } catch { return null; }
+  };
+  try {
+    writeFileSync(portFile, '12346\n');
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, multiAccount: false }));
+    globalThis.fetch = async () => ({ json: async () => ['a', 'b'].map(id => ({ id, type: 'page', title: 'Antigravity', url: origin + '/c/' + id, webSocketDebuggerUrl: 'ws://127.0.0.1:12346/devtools/page/' + id })) });
+    stop = startNativeIntegration({
+      portFile,
+      dataDir,
+      platform: 'darwin',
+      env: {},
+      home: dataDir,
+      accountsStore: fakeAccounts,
+      parseSessionData: () => ({}),
+      onStatus: () => {},
+      discover: async () => [],
+      connect: async url => ({
+        socket: { addEventListener() {}, close() {} },
+        onEvent(cb) { windows.set(url.at(-1), cb); },
+        async send(method, params) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+          if (method === 'Runtime.evaluate' && params?.expression?.includes('navigator.userAgent')) return { result: { value: { isHub: true } } };
+          if (params?.expression?.startsWith('globalThis.__agyPowertoolsReceive?.(')) {
+            vm.runInNewContext(params.expression, { __agyPowertoolsReceive: (id, data) => { replies.set(id, JSON.parse(JSON.stringify(data))); } });
+          }
+          return { result: { value: false } };
+        }
+      })
+    });
+    await stop.ready;
+    assert.equal(windows.size, 2);
+    for (const receiveEvent of windows.values()) await receiveEvent({ method: 'Runtime.executionContextCreated', params: { context: { id: 7, origin, auxData: { isDefault: true, frameId: 'frame' } } } });
+    const rpc = async (method, payload = {}, windowId = 'a') => {
+      const id = ++nextRequestId;
+      await windows.get(windowId)({ method: 'Runtime.bindingCalled', params: { name: '__agyPowertoolsHost', executionContextId: 7, payload: JSON.stringify({ id, method, ...payload }) } });
+      return replies.get(id);
+    };
+
+    // multiAccount off: the identity is recorded immediately, without any credential/keyring path.
+    storeCalls.length = 0;
+    const single = await rpc('account.observe', { email: 'A@example.com', observedAtMs: firstObservedAtMs });
+    assert.deepEqual(single, { ok: true, recorded: true, email: 'a@example.com' });
+    assert.equal(storeCalls.includes('syncActive'), false);
+    assert.equal(storeCalls.includes('syncActiveAsync'), false);
+    assert.equal(storeCalls.includes('canRecordQuota'), false);
+    assert.deepEqual(readTimeline(), [{ email: 'a@example.com', sinceMs: firstObservedAtMs }]);
+
+    // Disabled settings: skip completely and leave the timeline untouched.
+    await rpc('settings.set', { settings: { enabled: false } });
+    const disabled = await rpc('account.observe', { email: 'c@example.com', observedAtMs: nowBase - 10_000 });
+    assert.deepEqual(disabled, { ok: false, skipped: true });
+    assert.deepEqual(readTimeline(), [{ email: 'a@example.com', sinceMs: firstObservedAtMs }]);
+
+    // multiAccount on: unconfirmed identities must not reach the timeline.
+    await rpc('settings.set', { settings: { enabled: true, multiAccount: true } });
+    const pending = await rpc('account.observe', { email: 'pending@example.com', observedAtMs: nowBase - 10_000, snapshot: { email: 'pending@example.com', name: 'Pending' } });
+    assert.equal(pending.recorded, false);
+    assert.equal(pending.synced.canRecordQuota, false);
+    assert.deepEqual(readTimeline(), [{ email: 'a@example.com', sinceMs: firstObservedAtMs }]);
+
+    // A confirmed switch records the store-provided boundary instead of the observation time.
+    const synced = await rpc('account.observe', { email: 'b@example.com', observedAtMs: nowBase - 10_000, snapshot: {
+      email: 'a@example.com', name: 'B', signedOut: true, lsAddress: 'ignored', groups: [{}], availableModels: [{}],
+      tier: { id: 'pro', name: 'Pro', unknown: true }
+    } }, 'b');
+    assert.deepEqual(lastSnapshot, { email: 'b@example.com', name: 'B', avatarUrl: '', groups: [], tier: { id: 'pro', name: 'Pro' } });
+    assert.equal(synced.recorded, true);
+    assert.deepEqual(readTimeline(), [
+      { email: 'a@example.com', sinceMs: firstObservedAtMs },
+      { email: 'b@example.com', sinceMs: switchConfirmedAt }
+    ]);
+
+    // Already confirmed: idempotent fast path with zero additional syncActive calls.
+    const syncCalls = storeCalls.filter(call => call === 'syncActive' || call === 'syncActiveAsync').length;
+    // Window A sends a delayed identity, even one newer than the backdated receipt.
+    for (const observedAtMs of [switchConfirmedAt - 1, nowBase - 11_000, nowBase - 10_000]) {
+      assert.equal((await rpc('account.observe', { email: 'a@example.com', observedAtMs })).skipped, true);
+    }
+    assert.equal(confirmed, 'b@example.com');
+    // Hold the switch lock until the other window has queued its observation.
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    fakeAccounts.switchAccount = async () => {
+      started.resolve();
+      await release.promise;
+      switchPending = true;
+      return { ok: true, switchPending };
+    };
+    const switching = rpc('accounts.switch', { accountId: 'a1', relaunch: false }, 'b');
+    await started.promise;
+    const queued = rpc('account.observe', { email: 'a@example.com', observedAtMs: nowBase - 6000 });
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    assert.equal((await switching).switchPending, true);
+    assert.equal((await queued).skipped, true);
+    assert.equal(confirmed, 'b@example.com');
+    switchPending = false;
+    const repeat = await rpc('account.observe', { email: 'b@example.com', observedAtMs: nowBase - 5_000, snapshot: { email: 'b@example.com' } });
+    assert.equal(repeat.recorded, true);
+    assert.equal(storeCalls.filter(call => call === 'syncActive' || call === 'syncActiveAsync').length, syncCalls);
+    assert.deepEqual(readTimeline(), [
+      { email: 'a@example.com', sinceMs: firstObservedAtMs },
+      { email: 'b@example.com', sinceMs: switchConfirmedAt }
+    ]);
+
+    await t.test('steady identity polling makes zero account, timeline or quota history writes', async () => {
+      const { default: fs } = await import('node:fs');
+      const { syncBuiltinESMExports } = await import('node:module');
+      const { createAccountsStore } = await import('../lib/accounts.mjs');
+      const store = createAccountsStore(dataDir, { home: dataDir, vault: { supported: false } });
+      Object.assign(fakeAccounts, store);
+      const files = ['accounts.json', 'account-timeline.json', 'quota-samples.json', 'quota-snapshots.json', 'quota-cycle-history.json'];
+      const writes = [];
+      const original = fs.writeFileSync;
+      fs.writeFileSync = (path, ...args) => {
+        const file = files.find(name => path === join(dataDir, name) || String(path).startsWith(join(dataDir, name) + '.'));
+        if (file) writes.push(file);
+        return original(path, ...args);
+      };
+      syncBuiltinESMExports();
+      try {
+        const email = 'idle@example.com';
+        assert.equal((await rpc('account.observe', { email, observedAtMs: Date.now() })).recorded, true);
+        assert.ok(writes.includes('accounts.json') && writes.includes('account-timeline.json'));
+        writes.length = 0;
+        for (let cycle = 0; cycle < 8; cycle++) {
+          const result = await rpc('account.observe', { email, observedAtMs: Date.now() }, cycle % 2 ? 'a' : 'b');
+          assert.equal(result.recorded, true);
+        }
+        assert.deepEqual(writes, []);
+      } finally {
+        fs.writeFileSync = original;
+        syncBuiltinESMExports();
+      }
+    });
+  } finally {
+    await stop?.();
+    globalThis.fetch = fetchBefore;
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('default settings observe the local account identity on startup and email change without any quota RPC', async t => {
+  const p = page(true);
+  let poll;
+  p.context.setInterval = (callback, ms) => { if (ms === 2000) poll = callback; return 1; };
+  const calls = [];
+  const quotaRpc = [];
+  let quotaServiceCalls = 0;
+  let storeListener = null;
+  let capEmail = 'alice@example.com';
+  let pendingSwitchEmail = '';
+  const accountListReply = { activeId: '', accounts: [] };
+  const settings = { enabled: true, composerQuota: false, overviewQuota: false, multiAccount: false, language: 'zh-CN' };
+  p.context.location.pathname = '/c/conv-observe';
+  p.context.__agyNativeAdapter.subscribeStore = listener => { storeListener = listener; return () => { storeListener = null; }; };
+  p.context.__agyNativeAdapter.capabilities = () => ({ email: capEmail, name: 'Owner' });
+  p.context.__agyNativeAdapter.service = () => ({
+    retrieveUserQuotaSummary: async () => {
+      quotaServiceCalls++;
+      return { response: { groups: [] } };
+    }
+  });
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    calls.push(req);
+    if (req.method === 'quota.observe') quotaRpc.push(req);
+    const reply = req.method === 'settings.get' || req.method === 'settings.set' ? settings
+      : req.method === 'state' ? { conversationId: 'conv-observe', turns: [], requests: [] }
+        : req.method === 'accounts.list' ? accountListReply
+          : req.method === 'account.observe' ? (req.email === pendingSwitchEmail
+              ? { ok: true, recorded: false, synced: { activeId: '', accounts: [], switchPending: true, canRecordQuota: false } }
+              : { ok: true, recorded: true, email: req.email })
+            : { ok: true };
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, reply));
+  };
+  p.context.__agyInitialSettings = settings;
+  vm.runInContext(source, p.context);
+  t.after(() => p.context.__agyPowertools.dispose());
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await flush();
+
+  const observes = () => calls.filter(req => req.method === 'account.observe');
+  assert.equal(observes().length, 1);
+  assert.equal(observes()[0].email, 'alice@example.com');
+  assert.equal(observes()[0].snapshot, undefined);
+  assert.ok(observes()[0].observedAtMs > 0 && observes()[0].observedAtMs <= Date.now());
+
+  // Unchanged identity: store notifications stay purely in memory and never re-send.
+  for (let cycle = 0; cycle < 8; cycle++) {
+    storeListener?.();
+    poll();
+    await flush();
+  }
+  assert.equal(observes().length, 1);
+
+  // An identity change ships exactly one new observation.
+  capEmail = 'bob@example.com';
+  storeListener?.();
+  await flush();
+  assert.equal(observes().length, 2);
+  assert.equal(observes()[1].email, 'bob@example.com');
+
+  // Enabling multiAccount re-observes so the host can validate the identity through the accounts store.
+  // The accounts list is loaded first, otherwise the observer cannot tell a pending switch from a settled one.
+  const callsBeforeToggle = calls.length;
+  await p.context.__agyPowertools.syncSettings({ multiAccount: true });
+  await flush();
+  const toggleCalls = calls.slice(callsBeforeToggle).map(req => req.method);
+  assert.ok(toggleCalls.indexOf('accounts.list') >= 0);
+  assert.ok(toggleCalls.indexOf('accounts.list') < toggleCalls.indexOf('account.observe'));
+  assert.equal(observes().length, 3);
+  assert.equal(observes()[2].email, 'bob@example.com');
+  assert.deepEqual(observes()[2].snapshot, { email: 'bob@example.com', name: 'Owner', avatarUrl: '', tier: { id: '', name: '' } });
+
+  // A pending switch is confirmed by checkPendingAccountSwitch(), so no observation may fire for it:
+  // that would record the outgoing identity and swallow the manual "switch confirmed" refresh.
+  pendingSwitchEmail = 'carol@example.com';
+  capEmail = 'carol@example.com';
+  storeListener?.();
+  await flush();
+  assert.equal(observes().length, 4);
+  assert.equal(p.context.__agyPowertools.accounts?.switchPending, true);
+  capEmail = 'dave@example.com';
+  storeListener?.();
+  await flush();
+  assert.equal(observes().length, 4);
+
+  // None of this may touch live quota state.
+  assert.equal(quotaServiceCalls, 0);
+  assert.equal(quotaRpc.length, 0);
+  assert.equal(calls.some(req => req.method === 'accounts.syncActive'), false);
+});
+
+test('an identity change during an in-flight account.observe re-checks immediately instead of waiting for the next poll', async t => {
+  const p = page(true);
+  const calls = [];
+  const held = [];
+  let storeListener = null;
+  let capEmail = 'alice@example.com';
+  const settings = { enabled: true, composerQuota: false, overviewQuota: false, multiAccount: true, language: 'zh-CN' };
+  p.context.location.pathname = '/c/conv-observe-race';
+  p.context.__agyNativeAdapter.subscribeStore = listener => { storeListener = listener; return () => { storeListener = null; }; };
+  p.context.__agyNativeAdapter.capabilities = () => ({ email: capEmail, name: 'Owner' });
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    calls.push(req);
+    if (req.method === 'account.observe') { held.push(req); return; }
+    const reply = req.method === 'settings.get' ? settings
+      : req.method === 'accounts.list' ? { activeId: 'b', accounts: [{ id: 'b', email: 'bob@example.com' }] }
+      : req.method === 'state' ? { conversationId: 'conv-observe-race', turns: [], requests: [] }
+        : { ok: true };
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, reply));
+  };
+  p.context.__agyInitialSettings = settings;
+  vm.runInContext(source, p.context);
+  t.after(() => p.context.__agyPowertools.dispose());
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  await flush();
+
+  const observes = () => calls.filter(req => req.method === 'account.observe');
+  assert.equal(observes().length, 1);
+  assert.equal(held.length, 1);
+  assert.equal(held[0].email, 'alice@example.com');
+
+  // The identity flips while the first observation is unanswered: nothing new is sent yet.
+  capEmail = 'bob@example.com';
+  storeListener?.();
+  await flush();
+  assert.equal(observes().length, 1);
+
+  // Releasing the stale reply triggers the follow-up right away with a fresh observation time.
+  const beforeRelease = Date.now();
+  p.context.__agyPowertoolsReceive(held[0].id, { ok: true, recorded: true, synced: { activeId: 'a', accounts: [{ id: 'a', email: 'alice@example.com' }] } });
+  await flush();
+  assert.equal(p.context.__agyPowertools.accounts.activeId, 'b');
+  assert.equal(observes().length, 2);
+  assert.equal(observes()[1].email, 'bob@example.com');
+  assert.ok(observes()[1].observedAtMs >= beforeRelease);
+
+  // Disable while B is still in flight. The response must neither update nor cache the snapshot.
+  await p.context.__agyPowertools.syncSettings({ enabled: false });
+  p.context.__agyPowertoolsReceive(held[1].id, { recorded: true, synced: { activeId: 'late', accounts: [] } });
+  await flush();
+  assert.equal(p.context.__agyPowertools.accounts.activeId, 'b');
+  await p.context.__agyPowertools.syncSettings({ enabled: true });
+  await flush();
+  assert.equal(observes().length, 3);
 });
 
 test('Settings renders platform-specific launcher actions and the standalone proxy inheritance toggle', async () => {
@@ -8862,7 +9333,7 @@ test('MultiDeviceSyncSection skips loadSyncStatus while disabled, loads on deman
   collectByType(modelStatsTable, 'th', thNodes);
   assert.deepEqual(
     thNodes.map(th => collectText(th).trim()),
-    ['模型', '请求次数', 'Token', '缓存命中', '费用', 'Avg TTFT', '平均速度', '峰值速度']
+    ['Model', '请求次数', 'Token', '缓存命中', '费用', 'Avg TTFT', '平均速度', '峰值速度']
   );
   const ttftCells = collectAllByTestId(modelStatsTable, 'agy-model-avg-ttft');
   assert.deepEqual(ttftCells.map(td => collectText(td).trim()), ['0.4s', '0.5s']);
@@ -16009,7 +16480,7 @@ test('Issue #285: ComposerQuotaDetails renders weekly linear-pace tick mark and 
   assert.ok(enText.includes('+13% surplus'));
   assert.ok(enText.includes('Avg 21%/day left'));
   assert.ok(enText.includes('Lasts until reset'));
-  assert.ok(enText.includes('41% ahead'));
+  assert.ok(enText.includes('41% over pace'));
   assert.ok(enText.includes('Est. 0.9d left'));
   assert.ok(enText.includes('Final day: 18% left'));
   assert.ok(enText.includes('Cycle started'));
@@ -19935,4 +20406,159 @@ test('ComposerWorkingBeam resets box on collapse, pauses offscreen, and honors a
   p.context.setTimeout = origSetTimeout;
   p.context.clearTimeout = origClearTimeout;
   p.context.__agyPowertools.dispose();
+});
+
+test('Issue #654: keepOverviewOpen skips auto-opening Overview in overlay/dropdown modes and preserves docked intent across narrow chats', async () => {
+  const p = page(true);
+  let env = null;
+  const stored = { enabled: true, keepOverviewOpen: true, pinOverview: false, keepTurnOutline: false, language: 'zh-CN' };
+  const routerListeners = new Map();
+  const calls = { overlay: [], dropdown: [], toggle: [], breakpoint: [] };
+
+  const makePanel = (id, overrides = {}) => {
+    const state = {
+      cascadeId: id,
+      presentation: 'panel',
+      breakpoint: 'medium',
+      hasContent: true,
+      hydrated: true,
+      isOpen: true,
+      overlayOpen: false,
+      isPanelVisible: true,
+      setBreakpoint(bp, targetId) {
+        calls.breakpoint.push({ bp, id: targetId });
+        state.breakpoint = bp;
+        state.isPanelVisible = bp !== 'small' && state.isOpen;
+      },
+      setOverlayOpen(v) {
+        calls.overlay.push({ id: state.cascadeId, v });
+        state.overlayOpen = v;
+      },
+      setDropdownOpen(v) {
+        calls.dropdown.push({ id: state.cascadeId, v });
+      },
+      togglePanel() {
+        calls.toggle.push(state.cascadeId);
+        state.isOpen = !state.isOpen;
+        state.isPanelVisible = state.isOpen && state.breakpoint !== 'small';
+      },
+      ...overrides
+    };
+    return state;
+  };
+
+  let ovState = makePanel('conv-wide-1', { breakpoint: 'medium', isOpen: true, isPanelVisible: true });
+  p.context.location = { pathname: '/c/conv-wide-1' };
+  p.context.__agyPanels = value => { env = value; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+  p.context.__agyNativeAdapter = {
+    wrap: el => el,
+    installPage: () => true,
+    overview: () => ovState,
+    router: () => ({
+      subscribe(eventName, fn) {
+        if (!routerListeners.has(eventName)) routerListeners.set(eventName, new Set());
+        routerListeners.get(eventName).add(fn);
+        return () => routerListeners.get(eventName)?.delete(fn);
+      }
+    }),
+    dispose() {}
+  };
+  p.context.__agyInitialSettings = { ...stored };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    if (req.method === 'settings.set') {
+      Object.assign(stored, req.settings);
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, { ...stored }));
+      return;
+    }
+    if (req.method === 'settings.get') {
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, { ...stored }));
+      return;
+    }
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, {}));
+  };
+
+  const navigateTo = (nextId, nextPanel) => {
+    for (const fn of routerListeners.get('onBeforeNavigate') || []) {
+      fn({ toLocation: { pathname: `/c/${nextId}` } });
+    }
+    p.context.location.pathname = `/c/${nextId}`;
+    ovState = nextPanel;
+    for (const fn of routerListeners.get('onResolved') || []) fn();
+  };
+
+  try {
+    vm.runInContext(source, p.context);
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+
+    // 1. Wide docked chat (open=true) -> narrow/split chat (breakpoint='small', pinOverview=false): must NOT open overlay
+    navigateTo('conv-narrow-1', makePanel('conv-narrow-1', {
+      breakpoint: 'small',
+      isOpen: false,
+      isPanelVisible: false
+    }));
+    assert.deepEqual(calls.overlay, []);
+    assert.deepEqual(calls.dropdown, []);
+    assert.deepEqual(calls.toggle, []);
+
+    // 2. Repeated mount in narrow chat stays suppressed; returning to a wide chat restores docked panel
+    for (const fn of routerListeners.get('onResolved') || []) fn();
+    assert.deepEqual(calls.overlay, []);
+
+    navigateTo('conv-wide-2', makePanel('conv-wide-2', {
+      breakpoint: 'medium',
+      isOpen: false,
+      isPanelVisible: false
+    }));
+    assert.deepEqual(calls.toggle, ['conv-wide-2']);
+    assert.equal(ovState.isPanelVisible, true);
+    assert.deepEqual(calls.overlay, []);
+
+    // 3. Dropdown presentation must NEVER auto-open even when pinOverview=true
+    await env.change({ pinOverview: true });
+    navigateTo('conv-dropdown-1', makePanel('conv-dropdown-1', {
+      presentation: 'dropdown',
+      breakpoint: 'small',
+      isOpen: false,
+      isPanelVisible: false
+    }));
+    assert.deepEqual(calls.dropdown, []);
+    assert.deepEqual(calls.overlay, []);
+    assert.deepEqual(calls.toggle, ['conv-wide-2']);
+
+    // 4. With pinOverview=true on small panel (isOpen=false), promotes breakpoint to 'medium' and toggles docked panel
+    navigateTo('conv-pin-small', makePanel('conv-pin-small', {
+      presentation: 'panel',
+      breakpoint: 'small',
+      isOpen: false,
+      isPanelVisible: false
+    }));
+    assert.deepEqual(calls.breakpoint, [{ bp: 'medium', id: 'conv-pin-small' }]);
+    assert.deepEqual(calls.toggle, ['conv-wide-2', 'conv-pin-small']);
+    assert.deepEqual(calls.overlay, []);
+
+    // 5. Manually closing Overview on a wide chat keeps it closed across narrow -> wide transitions
+    await env.change({ pinOverview: false });
+    ovState.isOpen = false;
+    ovState.isPanelVisible = false;
+    for (const fn of routerListeners.get('onResolved') || []) fn();
+
+    navigateTo('conv-narrow-2', makePanel('conv-narrow-2', {
+      breakpoint: 'small',
+      isOpen: false,
+      isPanelVisible: false
+    }));
+    navigateTo('conv-wide-3', makePanel('conv-wide-3', {
+      breakpoint: 'medium',
+      isOpen: false,
+      isPanelVisible: false
+    }));
+    assert.deepEqual(calls.overlay, []);
+    assert.deepEqual(calls.dropdown, []);
+    assert.deepEqual(calls.toggle, ['conv-wide-2', 'conv-pin-small']);
+    await new Promise(r => setImmediate(r));
+  } finally {
+    p.context.__agyPowertools?.dispose?.();
+  }
 });

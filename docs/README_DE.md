@@ -8,7 +8,7 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT-Lizenz" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.40%2B-0f172a" height="20" alt="Antigravity 2.33-2.40+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Plattform" />
   </p>
@@ -204,6 +204,8 @@ sh ./install.sh
 
 Eine erneute Installation behält gespeicherte Einstellungen bei und schließt Antigravity nicht zwangsweise. Starten Sie Antigravity nach Abschluss Ihrer Aufgabe neu; **Powertools** erscheint in der linken Seitenleiste. Unter macOS startet das Öffnen der Original-App bei Bedarf automatisch einmal mit dem Debug-Flag neu, oder Sie erstellen über die Einstellungen eine Direktstart-App unter `~/Applications/Antigravity (Powertools).app` (wenn diese im Dock angeheftet ist, öffnet sich die original signierte App aufgrund der macOS-Bundle-ID-Zuordnung als eigenes Dock-Symbol; entfernen Sie die Starter-App jederzeit über **Einstellungen -> System** oder durch Verschieben in den Papierkorb).
 
+Beim ersten Start nach einem Update überträgt Powertools die Nutzungsdaten aus dem Cache der aktivierten Quellen in `db-events-cache.sqlite` und `usage-history-cache.sqlite`. Nach erfolgreicher Übertragung bleibt die jeweilige JSON-Datei als Sicherung mit der Endung `*.json.migrated.bak` für Systeme ohne SQLite erhalten. Bei einer Unterbrechung oder einem schreibgeschützten Ordner versucht es Powertools beim nächsten Start oder Aktualisieren erneut. Die ursprünglichen Gesprächsdatenbanken bleiben unverändert.
+
 ### Updates und Deinstallation
 
 - **Updates in der App**: Öffnen Sie **Powertools -> Einstellungen -> Über -> Nach Updates suchen** und klicken Sie auf **Update installieren**. Pakete werden per SHA-256 verifiziert und bei einem Startfehler automatisch zurückgerollt.
@@ -325,6 +327,33 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.11
+
+**Neue Funktionen**
+- **ui** Zeigt jetzt auch in Nebengesprächen pro Antwort Fußzeilen-Statistiken zu Modell, Tokens, Cache-Anteil und geschätzten Kosten an (#657, PR #628)
+
+**Fehlerbehebungen**
+- **perf** Speichert Nutzungs- und Ereignis-Caches inkrementell in einer lokalen Datenbank statt bei jeder neuen Anfrage komplette Dateien neu zu schreiben, samt automatischer Migration und Sicherung alter Dateien (#658, PR #659)
+- **accounts** Unterstützt das ab Antigravity 2.40 eingeführte einheitliche Anmeldeformat für lokale, SSH- und WSL2-Umgebungen (PR #655)
+- **accounts** Erkennt lokale Kontowechsel ohne Kontingentabfragen und verhindert so falsch zugeordnete Nutzungsdaten bei mehreren Konten (#632, PR #633)
+- **ui** Öffnet das Übersichts-Overlay beim Gesprächswechsel in schmalen oder geteilten Fenstern nicht mehr automatisch über dem Chat (#654, PR #664)
+- **ui** Hält Zeilenhöhe und Darstellung der Seitenleisten-Gruppe für laufende und ungelesene Gespräche beim Scrollen langer Listen stabil (PR #630)
+- **composer** Verwendet eine bereits vorliegende Eingabevorhersage beim erneuten Fokussieren des Eingabefelds weiter, statt sie neu zu berechnen (#652)
+- **subagents** Behält beim Fortsetzen langer externer Subagent-Sitzungen die gemessene Kontextgröße bei, vermeidet unnötige Komprimierung und beschleunigt große Komprimierungen durch begrenzte Parallelisierung (#634)
+- **subagents** Behält den Hinweis beim Erreichen des Schrittlimits externer Subagenten bei und zeigt nach dem Fortsetzen die Laufzeit des aktuellen Durchlaufs statt der Gesamtzeit an (#635, PR #639)
+- **update** Verbessert Windows-Updates in der App durch stabilen Laufzeit-Fallback, Übernahme von Proxy-Umgebungsvariablen und längere Download-Timeouts bei langsamen Verbindungen (#626, PR #631)
+- **windows** Behebt fehlgeschlagene Hintergrund-Weck-Hooks unter Windows und repariert veraltete Hooks beim Start automatisch (PR #629)
+- **wsl** Öffnet beim Befehl Im Ordner anzeigen unter WSL das passende Verzeichnis im Windows-Explorer (#650)
+- **ssh** Verlängert das Timeout für SSH-Remote-Statistiken und fasst doppelte gleichzeitige Abrufe zusammen, um Fehlermeldungen bei langsamen Leitungen zu reduzieren (#636)
+- **macos** Verhindert, dass lokale macOS-Desktopfenster wegen vererbter SSH-Umgebungsvariablen fälschlich als SSH-Remote-Sitzung erkannt werden (PR #663)
+- **i18n** Präzisiert chinesische und englische Beschriftungen für Worktree- und Gesprächsaktionen und behebt fehlende Übersetzungs-Fallbacks sowie Pluralformen (PR #641, PR #642)
+
+### v2.21.0-beta.10
+
+**Fehlerbehebungen**
+- **native** Unterstützung für Antigravity 2.41.0 und 2.41.1 ergänzt, sodass Kurzinfos und Seitenleisten-Gesprächsliste nach dem Update wieder laden (#648, #660, PR #651, PR #653)
+- **stability** Wiederholtes Nachladen des Oberflächenskripts nach Kompatibilitätsfehlern gestoppt, um steigenden Speicherverbrauch und Abstürze zu vermeiden (#661, PR #662)
+
 ### v2.21.0-beta.9
 
 **Neue Funktionen**
@@ -333,6 +362,9 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 **Fehlerbehebungen**
 - **macos** Behält Debug-Port- und Proxy-Startparameter beim automatischen Neustart oder Kontowechsel unter macOS bei, um wiederholte Neustarts zu verhindern (#623)
 - **perf** Pausiert die Leuchtanimation im Eingabefeld bei ausgeblendetem Tab, außerhalb des sichtbaren Bereichs oder ohne Fensterfokus und hält das Bildratenlimit ein, um die GPU-Last zu senken (#625)
+
+<details>
+<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 
@@ -371,9 +403,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **ui** Stabile Zahlenbreiten in der Fußleiste, korrekte Akzentfarbe in der Seitenleiste und Menüschriftgröße für Statistiken (#569, #596, #601)
 - **drafts** Alte Entwürfe überschreiben keine neueren und kehren nach dem Löschen nicht zurück. Bei zu langen Eingaben bleibt der letzte Stand erhalten, bei unklarem Versand ist eine manuelle Wiederherstellung möglich (#580)
 - **prompts** Schutz vor dem Überschreiben unlesbarer Prompt-Sammlungen, keine versehentliche Bestätigung bei der Texteingabe und korrekte Importanzahl (#577)
-
-<details>
-<summary>v2.21.0-beta.6 / v2.20.0</summary>
 
 ### v2.21.0-beta.6
 

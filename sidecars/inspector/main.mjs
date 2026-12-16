@@ -2,7 +2,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAppDataDir, listRecentConversations, resolveConversationId, parseSessionData, exportTranscript } from '../../lib/session-parser.mjs';
-import { flushPendingAnalyticsWrites } from '../../lib/analytics.mjs';
+import { flushPendingAnalyticsWrites, warmAnalyticsCaches } from '../../lib/analytics.mjs';
 import { startNativeIntegration } from '../../lib/native-host.mjs';
 import { serveRuntime } from '../../lib/runtime-control.mjs';
 import { handleSidecarExternalWake, isAgentApiWakeAvailable, reconcileDeadWorkerBatches } from '../../lib/external-wakeup.mjs';
@@ -253,7 +253,7 @@ if (isDirectRun) {
       await stop(opts);
     } finally {
       destroyProxyPools();
-      await flushPendingAnalyticsWrites({ timeoutMs: 2000 });
+      await flushPendingAnalyticsWrites({ timeoutMs: 2000, flushDirty: true });
     }
   };
   const runtimeHealth = async () => ({
@@ -272,6 +272,11 @@ if (isDirectRun) {
       wakeToken,
       env: process.env
     })
+  });
+  setImmediate(() => {
+    if (shuttingDown) return;
+    try { warmAnalyticsCaches(getAppDataDir(), settings.get()); }
+    catch (error) { console.warn('[analytics]', error.message); }
   });
   for (const event of ['SIGINT', 'SIGTERM']) {
     process.on(event, async () => {

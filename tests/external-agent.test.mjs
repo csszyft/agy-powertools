@@ -3733,6 +3733,21 @@ test('Direct API workers run past 32 steps by default with unbounded progress', 
   assert.equal(service.getSessionDetail({ sessionId: result.sessionId }).session.maxSteps, 0);
 });
 
+test('Direct API workers keep the step-limit notice when the last step has text and tool calls', async t => {
+  const { cwd, service } = makeDirectWorkerFixture(t, {
+    completeAgentTurnFn: async () => ({
+      text: 'I found a timing issue, checking where it starts.',
+      toolCalls: [{ name: 'list_dir', arguments: { path: '.' } }]
+    })
+  });
+  const result = await service.runWorker({ prompt: 'Review the timing code', cwd, maxSteps: 2 });
+
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.truncatedByMaxSteps, true);
+  assert.match(result.text, /I found a timing issue/);
+  assert.match(result.text, /Reached maximum step limit \(2\) before final completion\./);
+});
+
 test('Direct API workers stop after five identical all-failing tool steps', async t => {
   let modelTurns = 0;
   const { cwd, service, readSession } = makeDirectWorkerFixture(t, {
@@ -6017,4 +6032,48 @@ test('dead host reconciliation skips unsafe IDs in both legacy worker lists befo
   assert.deepEqual(readdirSync(liveDir), [`${validId}.json`]);
   assert.deepEqual(readdirSync(sessionsDir), []);
   assert.deepEqual(readdirSync(workersDir).sort(), ['live-status', 'live-status.json', 'sessions']);
+});
+
+test('direct worker restores measured input from disk and charges only subsequent growth', async t => {
+  const { dir, clean } = makeTempDir();
+  t.after(clean);
+  const sessionId = 'ext_measurement1234';
+  const read = () => JSON.parse(readFileSync(join(dir, 'external-workers', 'sessions', `${sessionId}.json`)));
+  let summaries = 0;
+  let calls = 0;
+  let overflow = false;
+  const run = (resumeSession, prompt, contextWindow = 1_000_000) => runDirectWorker({
+    dataDir: dir, cwd: dir, target: 'fixture::large', sessionId, resumeSession, prompt, contextWindow,
+    resolvedProvider: { ok: true, model: 'large', protocol: 'openai', baseUrl: 'https://fixture.example' },
+    summarizeFn: async () => { summaries++; return 'History'; },
+    completeAgentTurnFn: async () => {
+      calls++;
+      if (overflow) {
+        overflow = false;
+        throw Object.assign(new Error('input too long'), { status: 400 });
+      }
+      return { text: 'done', usage: { inputTokens: 560_000, outputTokens: 2 } };
+    }
+  });
+  const messages = [{ role: 'user', content: 'start' }, ...['x'.repeat(2_150_000), 'recent', 'latest']
+    .map(content => ({ role: 'assistant', content }))];
+  await run({ messages }, 'measure', 2_000_000);
+  const saved = read();
+  const baseline = saved.contextMeasurement;
+  assert.equal(baseline.tokens, 560_000);
+  assert.ok(baseline.raw >= 860_000 && baseline.raw < 880_000);
+  assert.equal(baseline.count, saved.messages.length - 1);
+  assert.equal(baseline.model, 'large');
+  assert.equal(baseline.protocol, 'openai');
+  await run(saved, 'continue');
+  assert.equal(summaries, 0);
+  assert.equal(calls, 2);
+  await run(saved, 'z'.repeat(800_000));
+  assert.ok(summaries > 0 && summaries < 30);
+  assert.ok(read().compactions[0].beforeTokens >= 880_000);
+  assert.equal(read().contextMeasurement.revision, 1);
+  overflow = true;
+  await run(saved, 'provider rejects');
+  assert.equal(calls, 5);
+  assert.equal(read().compactions[0].reason, 'overflow');
 });
