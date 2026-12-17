@@ -327,6 +327,27 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.21.0-beta.12
+
+**Yeni özellikler**
+- **ssh** Uzak SSH sunucularında dış alt ajanları açık onay, varsayılan salt okunur izin, senkronizasyon güncellemesi ve tek tıkla kaldırma ile uçtan uca dağıtıp çalıştırma desteği eklendi (PR #644)
+- **ssh** Yalnızca SSH ve WSL ortamlarında görünen, makineye özel ve cihazlar arası senkronize edilmeyen özel SSH istemci yolu ayarı eklendi (#672, PR #688)
+- **plugins** Topluluk uzantı dizinine Overview Memo (sağ Genel Bakış paneli için yerel not aracı) eklendi (PR #643)
+
+**Düzeltmeler**
+- **update** İstemci yükseltmesi arayüz uyumsuzluğuna yol açtığında arka plan sürecinin aynı ana sürüm içindeki uyumlu güncellemeyi otomatik denetleyip kurabilmesi sağlandı; hız sınırı beklemesi ve kalıcı geri alma koruması eklendi (PR #667)
+- **accounts** Antigravity 2.40 ve sonrası birleşik kimlik bilgilerinin içe ve dışa aktarımı desteklendi; harici araç sistem hesabını değiştirdiğinde mevcut hesabın onaylanarak devralınabilmesi sağlandı (#668, PR #669)
+- **accounts** Hesap değiştirildikten sonra Orca içindeki seçili Antigravity hesabı da eşitlenerek Orca başlangıcında eski kimlik bilgilerine dönülmesi önlendi (#675, PR #676)
+- **ssh** Windows ve WSL2 üzerindeki SSH pencerelerinde arayüz betiği parçalar halinde okunup ilk hata korunarak boyut sınırı nedeniyle arayüzün yüklenmemesi giderildi (#672, PR #686)
+- **sidebar** Kenar çubuğu proje sohbet sınırı değişikliğinin uygulanmaması ve yerelleştirilmiş kenar çubuğu eşleşme hatası giderildi; sınır değişince açık gruplar sıfırlanır (#671, PR #674)
+- **composer** Yanıt bitiminde geciken kayıtlar yeniden denenerek niyet tahmininin odak yedeklemesini engellemeden veya eski turdan öneri üretmeden tetiklenmesi sağlandı (#677, PR #687)
+- **subagents** OpenAI çıktı token alanı otomatik yeniden denemesi geri getirildi, görsel içeren isteklerde hız sınırı ve kimlik doğrulama hataları korundu ve Claude proxy kararı düzeltildi (#680, PR #683)
+- **translation** Toplu yapay zeka özet çevirisinde bir eşzamanlı görev başarısız olduğunda diğerleri hemen iptal edilir ve başlıklardaki tüm Unicode harfler doğru sayılır (#681, PR #684)
+- **sync** Çoklu cihaz eşitleme ek klasör filtrelemesi, yenileme bekleme süresi sıfırlaması, kapatma yarışı ve Windows güncellemesinde boş olmayan klasör temizleme hataları giderildi (#682, PR #685)
+- **windows** Windows kısayol taraması yönlendirilmiş masaüstü, ortak ve başlangıç klasörlerini kapsayacak şekilde genişletildi; geri yüklemede yalnızca Powertools tarafından eklenen parametreler kaldırılır (#547, PR #690)
+- **perf** Kullanım özeti önbelleği süresi dolduğunda veri değişmediyse mevcut sonuç referansı yeniden kullanılarak zincirleme yeniden oluşturma önlendi (#679)
+- **perf** Sayfadan ayrılan süre etiketleri temizlendi, istem menüsü ve otomatik daraltma tarama alanı daraltıldı ve niyet tahmini için yalnızca son iki tur tersten okunur hale getirildi (#678)
+
 ### v2.21.0-beta.11
 
 **Yeni özellikler**
@@ -354,6 +375,9 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **native** Antigravity 2.41.0 ve 2.41.1 desteği eklendi; güncelleme sonrasında araç ipuçları ve kenar çubuğu sohbet listesi bozulduğu için eklenti arayüzünün yüklenmemesi sorunu giderildi (#648, #660, PR #651, PR #653)
 - **stability** Uyumluluk hatası sonrasında arayüz betiğinin arka planda tekrar tekrar enjekte edilmesi durdurularak bellek artışı ve istemci çökmesi önlendi (#661, PR #662)
 
+<details>
+<summary>v2.21.0-beta.9 / v2.20.0</summary>
+
 ### v2.21.0-beta.9
 
 **Yeni özellikler**
@@ -362,9 +386,6 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 **Düzeltmeler**
 - **macos** macOS üzerinde otomatik yeniden başlatma veya hesap değiştirme sırasında hata ayıklama portu ve proxy başlatma parametrelerinin kaybolup tekrar eden yeniden başlatmalara yol açması giderildi (#623)
 - **perf** Sekme gizlendiğinde, görünüm dışına kaydırıldığında veya pencere odağı kaybolduğunda giriş alanı ışık animasyonu duraklatılır ve kare hızı sınırına uyularak GPU kullanımı azaltılır (#625)
-
-<details>
-<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 

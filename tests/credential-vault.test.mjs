@@ -39,10 +39,13 @@ test('vaultTargetFor validates account IDs and rejects invalid or injection-like
   }
 });
 
-test('Windows credential vault passes target names via environment variables and avoids leaking secrets', () => {
+test('Windows credential vault passes target names via environment variables and avoids leaking secrets', t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-win-cred-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
   const calls = [];
   const vault = createCredentialVault({
     platform: 'win32',
+    home,
     runSpawn(cmd, args, opts) {
       calls.push({ cmd, args, env: opts.env });
       const op = opts.env.AGY_CRED_OP;

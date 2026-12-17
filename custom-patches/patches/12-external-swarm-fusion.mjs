@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { applyAnchorEdits, applyModule } from '../lib/patch-utils.mjs';
 import { absentSupport, editScope, sequence, superseded } from '../support/patch-scopes.mjs';
 
@@ -51,6 +53,34 @@ export function abortWorker({ dataDir = defaultDataDir(), sessionId, now = () =>
 }
 `;
 
+function externalWorkerStore(text) {
+  if (text.includes(marker)) return { status: 'already-present' };
+  if (text.includes('function normalizeSwarmMeta(') && text.includes('...(swarmMeta ? { swarmMeta } : {})')) {
+    return superseded('Native external-worker-store already preserves swarmMeta');
+  }
+  return edited(text, [
+    ['store-normalize-swarm-meta', 'export function buildNormalizedSessionDetail(raw) {', hit => `${marker}
+function normalizeSwarmMeta(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const swarmId = typeof raw.swarmId === 'string' ? raw.swarmId.trim() : '';
+  const memberName = typeof raw.memberName === 'string' ? raw.memberName.trim() : '';
+  if (!swarmId && !memberName) return null;
+  return { ...(swarmId ? { swarmId } : {}), ...(memberName ? { memberName } : {}) };
+}
+
+${hit}`],
+    ['store-detail-swarm-meta', /  const parentConversationId = normalizeConversationId\(raw\.parentConversationId\);\r?\n  return \{\r?\n    version: 2,\r?\n    backend,\r?\n    sessionId: raw\.sessionId \|\| '',(\r?\n    \.\.\.\(raw\.runId \? \{ runId: raw\.runId \} : \{\}\),)?\r?\n    \.\.\.\(parentConversationId \? \{ parentConversationId \} : \{\}\),/,
+      (_m, runIdLine = '') => `  const parentConversationId = normalizeConversationId(raw.parentConversationId);
+  const swarmMeta = normalizeSwarmMeta(raw.swarmMeta);
+  return {
+    version: 2,
+    backend,
+    sessionId: raw.sessionId || '',${runIdLine}
+    ...(parentConversationId ? { parentConversationId } : {}),
+    ...(swarmMeta ? { swarmMeta } : {}),`]
+  ]);
+}
+
 function externalAgent(text) {
   if (text.includes(marker)) return { status: 'already-present' };
   if (text.includes('function normalizeSwarmMeta(')
@@ -58,11 +88,12 @@ function externalAgent(text) {
       && text.includes('extraTools = null')) {
     return superseded('Native external-agent already supports swarmMeta, extraTools, target switch, and top-level abortWorker');
   }
+  const hasInlineDetail = text.includes('function buildNormalizedSessionDetail(raw) {');
   return sequence(text,
     s => s.includes('const MAX_SEARCH_FILE_BYTES = 512 * 1024;')
       ? edited(s, [['search-file-limit-4m', 'const MAX_SEARCH_FILE_BYTES = 512 * 1024;', 'const MAX_SEARCH_FILE_BYTES = 4 * 1024 * 1024;']])
       : { status: 'already-present' },
-    s => edited(s, [
+    s => edited(s, hasInlineDetail ? [
       ['normalize-swarm-meta', 'function buildNormalizedSessionDetail(raw) {',
         hit => `${swarmMetaHelper}${hit}`],
       ['detail-swarm-meta', /  const parentConversationId = normalizeConversationId\(raw\.parentConversationId\);\r?\n  return \{\r?\n    version: 2,\r?\n    backend,\r?\n    sessionId: raw\.sessionId \|\| '',(\r?\n    \.\.\.\(raw\.runId \? \{ runId: raw\.runId \} : \{\}\),)?\r?\n    \.\.\.\(parentConversationId \? \{ parentConversationId \} : \{\}\),/,
@@ -74,6 +105,9 @@ function externalAgent(text) {
     sessionId: raw.sessionId || '',${runIdLine}
     ...(parentConversationId ? { parentConversationId } : {}),
     ...(swarmMeta ? { swarmMeta } : {}),`]
+    ] : [
+      ['normalize-swarm-meta', 'export const EXTERNAL_PERMISSIONS = Object.freeze(',
+        hit => `${swarmMetaHelper}${hit}`]
     ]),
     s => editScope(s, 'direct-worker-scope', /^export async function runDirectWorker\([\s\S]*?^\}$/m, block => edited(block, [
       ['direct-params', '  onProgress,\n  onSessionUpdate',
@@ -751,8 +785,8 @@ ${marker}
 import { createExternalSwarmService } from './external-swarm.mjs';`],
     ['host-bridge-helpers', 'const AUTO_ALLOW_LOG_MAX_ENTRIES = 200;',
       hit => `${hostBridgeHelpers}${hit}`],
-    ['host-integration-param', 'pluginDir = defaultPluginDir, forceReload = false }) {',
-      'pluginDir = defaultPluginDir, forceReload = false, externalSwarm: externalSwarmOverride }) {'],
+    ['host-integration-param', /pluginDir = defaultPluginDir,(?: completedTurnRetryDelays = COMPLETED_TURN_RETRY_DELAYS_MS,)? forceReload = false \}\) \{/,
+      hit => hit.replace('forceReload = false }) {', 'forceReload = false, externalSwarm: externalSwarmOverride }) {')],
     ...(text.includes('const updateSwarmNewDocumentScript =') ? [[
       'host-update-swarm-newdoc-bridge',
       `  const updateSwarmNewDocumentScript = async (swarmClient, curSettings, css) => {
@@ -796,33 +830,18 @@ import { createExternalSwarmService } from './external-swarm.mjs';`],
     const i18nOnly = swarmI18nSource(cur, {dataDir, customCss: activeSwarmCss, customCssRevision});
     const source = bridgeActive ? combineSwarmScripts(i18nOnly) : i18nOnly;`],
     ['host-attach-swarm-push',
-      `    const result = await client.send('Runtime.evaluate', { expression: source });
-    if (result?.exceptionDetails) throw new Error(result.exceptionDetails.text);
-  };`,
-      `    const result = await client.send('Runtime.evaluate', { expression: source });
-    if (result?.exceptionDetails) throw new Error(result.exceptionDetails.text);
-    if (bridgeActive) void pushSwarmSnapshotToClient(client, client.swarmId);
-  };`],
+      /(?:    if \(stopped\) return;\r?\n    client\.registration = null;\r?\n    client\.evaluation = client\.send\('Runtime\.evaluate', \{ expression: source \}\);\r?\n    const result = await client\.evaluation;\r?\n    if \(stopped\) return;\r?\n    client\.evaluation = null;|    const result = await client\.send\('Runtime\.evaluate', \{ expression: source \}\);)\r?\n    if \(result\?\.exceptionDetails\) throw new Error\(result\.exceptionDetails\.text\);\r?\n  \};/,
+      hit => hit.replace(/(\r?\n  \};)$/, '\n    if (bridgeActive) void pushSwarmSnapshotToClient(client, client.swarmId);$1')],
     ['host-swarm-poll-check',
       `return {ready:Boolean(globalThis.__agyLocalization),lang:globalThis.__agyLocalization?.language||'',`,
       `return {ready:Boolean(globalThis.__agyLocalization),bridgeReady:typeof globalThis.__agySwarmExternalUpdate==='function',lang:globalThis.__agyLocalization?.language||'',`],
     ['host-swarm-poll-reinject',
-      `            if (!v?.ready) {
-              const swarmCss = active ? loadThemeCss(dataDir, resolvedTheme.id, { materialize: true }).css : '';
-              await swarmClient.send('Runtime.evaluate', { expression: swarmI18nSource(cur, { dataDir, customCss: swarmCss, customCssRevision }) });
-            } else {
-              let expression = v.lang !== wantLang ? \`globalThis.__agyLocalePack=\${JSON.stringify(getLocalePack(wantLang))};globalThis.__agyCustomI18n=\${JSON.stringify(loadCustomI18n(dataDir,wantLang))};globalThis.__agyLocalization?.apply(\${JSON.stringify(wantLang)},false);\` : '';
-              if (v.cssRev !== customCssRevision || v.cssActive !== active || (typeof v.cssTheme === 'string' && v.cssTheme !== resolvedTheme.id) || !v.cssStyleOk) {
-                const swarmCss = active ? loadThemeCss(dataDir, resolvedTheme.id, { materialize: true }).css : '';
-                expression += customCssExpression(swarmCss, active, customCssRevision, resolvedTheme.id);
-              }
-              if (expression) await swarmClient.send('Runtime.evaluate', { expression });
-            }`,
-      `            const bridgeActive = isExternalSwarmBridgeActive(cur);
+      /            if \(!v\?\.ready\) \{\r?\n              const swarmCss = active \? loadThemeCss\(dataDir, resolvedTheme\.id, \{ materialize: true \}\)\.css : '';\r?\n              await swarmClient\.send\('Runtime\.evaluate', \{ expression: swarmI18nSource\(cur, \{ dataDir, customCss: swarmCss, customCssRevision \}\) \}\);(\r?\n              if \(stopped\) return;)?\r?\n            \} else \{\r?\n              let expression = v\.lang !== wantLang \? `globalThis\.__agyLocalePack=\$\{JSON\.stringify\(getLocalePack\(wantLang\)\)\};globalThis\.__agyCustomI18n=\$\{JSON\.stringify\(loadCustomI18n\(dataDir,wantLang\)\)\};globalThis\.__agyLocalization\?\.apply\(\$\{JSON\.stringify\(wantLang\)\},false\);` : '';\r?\n              if \(v\.cssRev !== customCssRevision \|\| v\.cssActive !== active \|\| \(typeof v\.cssTheme === 'string' && v\.cssTheme !== resolvedTheme\.id\) \|\| !v\.cssStyleOk\) \{\r?\n                const swarmCss = active \? loadThemeCss\(dataDir, resolvedTheme\.id, \{ materialize: true \}\)\.css : '';\r?\n                expression \+= customCssExpression\(swarmCss, active, customCssRevision, resolvedTheme\.id\);\r?\n              \}\r?\n              if \(expression\) await swarmClient\.send\('Runtime\.evaluate', \{ expression \}\);(\r?\n              if \(stopped\) return;)?\r?\n            \}/,
+      (_m, stopCheck1 = '', stopCheck2 = '') => `            const bridgeActive = isExternalSwarmBridgeActive(cur);
             if (!v?.ready) {
               const swarmCss = active ? loadThemeCss(dataDir, resolvedTheme.id, { materialize: true }).css : '';
               const i18nOnly = swarmI18nSource(cur, { dataDir, customCss: swarmCss, customCssRevision });
-              await swarmClient.send('Runtime.evaluate', { expression: bridgeActive ? combineSwarmScripts(i18nOnly) : i18nOnly });
+              await swarmClient.send('Runtime.evaluate', { expression: bridgeActive ? combineSwarmScripts(i18nOnly) : i18nOnly });${stopCheck1}
               if (bridgeActive) {
                 try { await swarmClient.send('Runtime.addBinding', { name: '__agySwarmRpc' }); } catch {}
                 void pushSwarmSnapshotToClient(swarmClient);
@@ -836,7 +855,7 @@ import { createExternalSwarmService } from './external-swarm.mjs';`],
               if (!bridgeActive && v?.bridgeReady) {
                 expression += 'globalThis.__agySwarmBridgeDispose?.();';
               }
-              if (expression) await swarmClient.send('Runtime.evaluate', { expression });
+              if (expression) await swarmClient.send('Runtime.evaluate', { expression });${stopCheck2}
               if (bridgeActive && !v?.bridgeReady) {
                 try { await swarmClient.send('Runtime.addBinding', { name: '__agySwarmRpc' }); } catch {}
                 const bridgeCode = swarmBridgeSource();
@@ -846,11 +865,11 @@ import { createExternalSwarmService } from './external-swarm.mjs';`],
                 }
               }
             }`],
-    ['host-stop-timer', /    stopped = true;(?: clearInterval\(timer\);|(?:\r?\n    completedIntentPredictions\.clear\(\);)?\r?\n    if \(timer !== null\) \{ clearTimeout\(timer\); timer = null; \})/,
+    ['host-stop-timer', /    stopped = true;(?: clearInterval\(timer\);|(?:\r?\n    try \{ stopController\.abort\(\); \} catch \{\})?(?:\r?\n    for \(const client of pendingProbes\) closeClientSocket\(client\);)?(?:\r?\n    completedIntentPredictions\.clear\(\);)?\r?\n    if \(timer !== null\) \{ clearTimeout\(timer\); timer = null; \})/,
       hit => `${hit}\n    if (externalSwarmTimer) { clearInterval(externalSwarmTimer); externalSwarmTimer = null; }\n    try { externalSwarm.dispose?.(); } catch {}`],
     ['host-stop-swarm-dispose',
-      `await swarmClient.send('Runtime.evaluate', { expression: "globalThis.__agyApplyCustomCss?.('',false);globalThis.__agyLocalization?.dispose()" });`,
-      `await swarmClient.send('Runtime.evaluate', { expression: "globalThis.__agySwarmBridgeDispose?.();globalThis.__agyApplyCustomCss?.('',false);globalThis.__agyLocalization?.dispose()" });`]
+      `"globalThis.__agyApplyCustomCss?.('',false);globalThis.__agyLocalization?.dispose()"`,
+      `"globalThis.__agySwarmBridgeDispose?.();globalThis.__agyApplyCustomCss?.('',false);globalThis.__agyLocalization?.dispose()"`]
   ]);
 }
 
@@ -994,8 +1013,10 @@ function skillDoc(text) {
 }
 
 export function apply(dir) {
+  const hasWorkerStore = existsSync(join(dir, 'lib/external-worker-store.mjs'));
   return applyModule(dir, [
     ['lib/external-agent.mjs', externalAgent],
+    ...(hasWorkerStore ? [['lib/external-worker-store.mjs', externalWorkerStore]] : []),
     ['scripts/external-agent-mcp.mjs', mcpServer],
     ['lib/native-host.mjs', nativeHost],
     ['lib/native-ui.js', nativeUi],

@@ -375,3 +375,36 @@ test('raw refresh tokens stay out of RPC results, relaunch errors and credential
   assert.equal(f.vault.inspectActive().email, alpha);
   assert.notEqual(windowsVault.targetFor('acct-test'), ACTIVE_TARGET);
 });
+
+test('account import and export support unified 2.40+ envelopes without expires_in or writer_id', t => {
+  const f = fixture(t);
+  const unifiedNoExpiryIn = JSON.stringify({
+    auth_method: 'consumer',
+    unified: true,
+    id_token_email: beta,
+    token: {
+      access_token: 'FAKE-test-only-access',
+      token_type: 'Bearer',
+      refresh_token: tokenB,
+      expiry: '2026-12-21T23:59:59Z'
+    }
+  });
+  const imported = f.store.importAccounts(transferFile([{ email: beta, credential: unifiedNoExpiryIn }]));
+  assert.deepEqual(imported.results, [{ status: 'added', email: beta, maskedToken: maskRefreshToken(tokenB) }]);
+  const exported = JSON.parse(f.store.exportAccounts([f.account(beta).id]).content);
+  assert.equal(exported.accounts.length, 1);
+  assert.equal(exported.accounts[0].email, beta);
+
+  const badExpires = JSON.stringify({
+    auth_method: 'consumer',
+    id_token_email: gamma,
+    token: {
+      access_token: 'FAKE-test-only-access',
+      token_type: 'Bearer',
+      refresh_token: tokenC,
+      expiry: '2026-12-21T23:59:59Z',
+      expires_in: '3600'
+    }
+  });
+  assert.equal(parseAccountImport(transferFile([{ email: gamma, credential: badExpires }])).entries[0].status, 'invalid-format');
+});

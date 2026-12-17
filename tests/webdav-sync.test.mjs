@@ -386,3 +386,41 @@ test('fileRevealClickModifier round-trips through WebDAV portable settings and s
   assert.throws(() => portableSettings({ fileRevealClickModifier: 'ctrl' }, { strict: true }), { code: 'webdavSnapshot' });
   assert.throws(() => portableSettings({ fileRevealClickModifier: true }, { strict: true }), { code: 'webdavSnapshot' });
 });
+
+test('WebDAV cross-device sync excludes machine-local sshBin on push and pull', async t => {
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('sshBin'), true);
+  assert.deepEqual(portableSettings({ sshBin: '/usr/bin/ssh' }), {});
+  assert.throws(() => portableSettings({ sshBin: '/usr/bin/ssh' }, { strict: true }), { code: 'webdavSnapshot' });
+
+  const { service, settings, puts, publish, preview } = fixture(t);
+  settings.set({ sshBin: 'C:\\Program Files\\OpenSSH\\ssh.exe', compact: false });
+  assert.deepEqual(await service.dispatch('upload'), { duplicate: false });
+  const [[file, bytes]] = puts;
+  const serialized = gunzipSync(Buffer.from(bytes)).toString('utf8');
+  assert.equal(serialized.includes('sshBin'), false);
+  assert.equal(serialized.includes('OpenSSH'), false);
+
+  // A snapshot from another device cannot insert or overwrite the local sshBin path
+  const remoteWithSshBin = `agy-v1-${'0'.repeat(64)}-other-device.json.gz`;
+  puts.set(remoteWithSshBin, gzipSync(JSON.stringify({
+    schemaVersion: 1,
+    phase: 1,
+    containsSecrets: false,
+    content: { settings: { compact: true, sshBin: '/usr/bin/ssh' } }
+  })));
+  await assert.rejects(() => preview(remoteWithSshBin), { code: 'webdavSnapshot' });
+  const remotePortable = publish({ settings: { compact: true, promptManager: false } });
+  const review = await preview(remotePortable);
+  assert.equal(review.modes.merge.diff.settings.includes('sshBin'), false);
+  await service.dispatch('apply', { file: remotePortable, previewToken: review.previewToken, mode: 'merge' });
+  assert.equal(settings.get().compact, true);
+  assert.equal(settings.get().promptManager, false);
+  assert.equal(settings.get().sshBin, 'C:\\Program Files\\OpenSSH\\ssh.exe');
+
+  // Changing only sshBin locally does not make the uploaded snapshot stale or patchable
+  settings.set({ sshBin: '/usr/local/bin/ssh' });
+  const pulled = await preview(file);
+  assert.equal(pulled.modes.merge.diff.settings.includes('sshBin'), false);
+  await service.dispatch('apply', { file, previewToken: pulled.previewToken, mode: 'merge' });
+  assert.equal(settings.get().sshBin, '/usr/local/bin/ssh');
+});

@@ -327,6 +327,27 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.12
+
+**Neue Funktionen**
+- **ssh** Unterstützt Bereitstellung und Betrieb externer Subagenten auf entfernten SSH-Hosts mit Bestätigungsdialog, Nur-Lese-Standardrechten, Synchronisierung und Ein-Klick-Entfernung (PR #644)
+- **ssh** Fügt eine gerätelokale Einstellung für den SSH-Client-Pfad hinzu, die nur in SSH- und WSL-Umgebungen erscheint und nicht synchronisiert wird (#672, PR #688)
+- **plugins** Nimmt Overview Memo (lokale Notizen in der rechten Übersicht) in das Verzeichnis der Community-Erweiterungen auf (PR #643)
+
+**Fehlerbehebungen**
+- **update** Ermöglicht dem Sidecar nach einem inkompatiblen Client-Upgrade die automatische Suche und Installation kompatibler Updates derselben Hauptversion inklusive Rate-Limit-Pause und dauerhaftem Rollback-Schutz (PR #667)
+- **accounts** Unterstützt Import und Export des einheitlichen Anmeldeformats ab Antigravity 2.40 sowie die ausdrückliche Übernahme des aktiven Systemkontos nach einem externen Wechsel (#668, PR #669)
+- **accounts** Synchronisiert nach dem Kontowechsel das in Orca ausgewählte Antigravity-Konto, damit Orca beim Start keine älteren Zugangsdaten zurückspielt (#675, PR #676)
+- **ssh** Lädt Frontend-Ressourcen in SSH- und WSL2-Fenstern blockweise und bewahrt den Erstfehler, sodass große Skripte die Einbindung nicht mehr blockieren (#672, PR #686)
+- **sidebar** Behebt nicht wirksame Änderungen der sichtbaren Projektgespräche sowie lokalisierte Seitenleisten-Erkennung und klappt Gruppen bei Limit-Änderung zurück (#671, PR #674)
+- **composer** Wiederholt das Lesen verzögerter Protokolle nach Antwortende, damit Eingabevorhersagen zuverlässig starten ohne Fokus-Auslösung zu blockieren oder veraltete Runden zu nutzen (#677, PR #687)
+- **subagents** Stellt den automatischen Wechsel des OpenAI-Token-Felds wieder her, bewahrt Ratenlimit- und Anmeldefehler bei Bildanfragen und korrigiert die Claude-Proxy-Auflösung (#680, PR #683)
+- **translation** Bricht parallele KI-Stapelübersetzungen beim ersten Fehler sofort ab und zählt alle Unicode-Buchstaben in Titeln korrekt (#681, PR #684)
+- **sync** Behebt Filterung zusätzlicher Verzeichnisse, versehentliches Zurücksetzen der Abklingzeit, Wettläufe beim Stoppen und das Bereinigen nicht leerer Ordner unter Windows (#682, PR #685)
+- **windows** Durchsucht auch umgeleitete Desktop-, öffentliche und Autostart-Ordner nach Windows-Verknüpfungen und entfernt beim Wiederherstellen nur selbst hinzugefügte Parameter (#547, PR #690)
+- **perf** Verwendet unveränderte Nutzungsdaten nach Ablauf des Cache-TTL direkt weiter, ohne nachgelagerte Caches neu aufzubauen (#679)
+- **perf** Gibt abgetrennte Zeit-Labels frei, begrenzt Scans für Prompt-Menü und automatisches Einklappen und liest für die Vorhersage nur die letzten zwei Runden rückwärts (#678)
+
 ### v2.21.0-beta.11
 
 **Neue Funktionen**
@@ -354,6 +375,9 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **native** Unterstützung für Antigravity 2.41.0 und 2.41.1 ergänzt, sodass Kurzinfos und Seitenleisten-Gesprächsliste nach dem Update wieder laden (#648, #660, PR #651, PR #653)
 - **stability** Wiederholtes Nachladen des Oberflächenskripts nach Kompatibilitätsfehlern gestoppt, um steigenden Speicherverbrauch und Abstürze zu vermeiden (#661, PR #662)
 
+<details>
+<summary>v2.21.0-beta.9 / v2.20.0</summary>
+
 ### v2.21.0-beta.9
 
 **Neue Funktionen**
@@ -362,9 +386,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 **Fehlerbehebungen**
 - **macos** Behält Debug-Port- und Proxy-Startparameter beim automatischen Neustart oder Kontowechsel unter macOS bei, um wiederholte Neustarts zu verhindern (#623)
 - **perf** Pausiert die Leuchtanimation im Eingabefeld bei ausgeblendetem Tab, außerhalb des sichtbaren Bereichs oder ohne Fensterfokus und hält das Bildratenlimit ein, um die GPU-Last zu senken (#625)
-
-<details>
-<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 

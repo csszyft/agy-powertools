@@ -1487,6 +1487,192 @@ test('a sync config change drops cached peers immediately and removes only uncon
   assert.equal(statSafeExists(join(oldDir, removed.deviceId + '.json')), true);
 });
 
+test('extraAcpDirs retains ACP/kettu peer usage across status, refreshPeers, syncNow, mergedDashboard and invalidates merged attribution', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-sync-extra-acp-'));
+  const dataDir = join(root, 'plugin-data');
+  const appDataDir = join(root, 'app-data');
+  const syncDir = join(root, 'shared');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(appDataDir, { recursive: true });
+  mkdirSync(syncDir, { recursive: true });
+  const now = Date.now();
+  const peerRequests = preparePeerRequests([
+    {
+      id: 'req-acp-1',
+      source: 'acp',
+      conversationId: 'conv-acp',
+      timestampMs: now - 5000,
+      model: 'ACP Model',
+      inputTokens: 100,
+      outputTokens: 20,
+      acpLabel: 'Claude Code'
+    },
+    {
+      id: 'req-kettu-1',
+      source: 'kettu',
+      conversationId: 'conv-kettu',
+      timestampMs: now - 4000,
+      model: 'Kettu Model',
+      inputTokens: 80,
+      outputTokens: 10
+    }
+  ], { deviceId: 'peer-acp', deviceName: 'ACP-Peer', now });
+  writePeerSnapshot(syncDir, 'device-peer-acp.json', buildPeerSnapshot({
+    deviceId: 'peer-acp',
+    deviceName: 'ACP-Peer',
+    requests: peerRequests,
+    now
+  }));
+  let settings = {
+    syncEnabled: true,
+    syncDir,
+    includeExternalAcp: false,
+    extraAcpDirs: [join(root, 'external-acp')]
+  };
+  const coordinator = createUsageSyncCoordinator({
+    dataDir,
+    appDataDirGetter: () => appDataDir,
+    settingsGetter: () => settings,
+    env: {},
+    home: root,
+    folderSyncCooldownMs: 60_000
+  });
+  t.after(async () => {
+    await coordinator.flushPendingSync().catch(() => {});
+    rmSync(root, { recursive: true, force: true });
+  });
+  const expectedIds = ['req-acp-1', 'req-kettu-1'];
+
+  const status = await coordinator.status();
+  assert.equal(status.peers.find(peer => peer.deviceId === 'peer-acp')?.requestCount, 2);
+
+  const refreshed = await coordinator.refreshPeers();
+  assert.deepEqual(refreshed.requests.map(r => r.id).sort(), expectedIds.slice().sort());
+  assert.equal(refreshed.peers.find(peer => peer.deviceId === 'peer-acp')?.requestCount, 2);
+
+  const synced = await coordinator.syncNow({ forceSsh: false, forceDashboard: false });
+  assert.equal(synced.ok, true);
+  assert.equal(synced.status.peers.find(peer => peer.deviceId === 'peer-acp')?.requestCount, 2);
+
+  const merged = coordinator.mergedDashboard({ maxAgeMs: 0 });
+  assert.deepEqual(
+    merged.requests.filter(r => r.isRemotePeer).map(r => r.id).sort(),
+    expectedIds.slice().sort()
+  );
+  assert.equal(merged.devices.find(device => device.deviceId === 'peer-acp')?.requestCount, 2);
+
+  settings = { ...settings, extraAcpDirs: [] };
+  const hidden = coordinator.mergedDashboard({ maxAgeMs: 0 });
+  assert.deepEqual(hidden.requests.filter(r => r.isRemotePeer), []);
+  assert.equal(hidden.devices.find(device => device.deviceId === 'peer-acp')?.requestCount, 0);
+});
+
+test('refreshPeers does not suppress a subsequent forced mergedDashboard local snapshot export', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-sync-refresh-export-'));
+  const dataDir = join(root, 'plugin-data');
+  const appDataDir = join(root, 'app-data');
+  const syncDir = join(root, 'shared');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(syncDir, { recursive: true });
+  seedConversationDb(appDataDir, 'conv-export', {
+    requestId: 'req-export',
+    model: 'Gemini 4 Flash',
+    inTok: 120,
+    cacheTok: 30,
+    outTok: 40,
+    sec: Math.floor(Date.now() / 1000) - 90
+  });
+  const coordinator = createUsageSyncCoordinator({
+    dataDir,
+    appDataDirGetter: () => appDataDir,
+    settingsGetter: () => ({ syncEnabled: true, syncDir, syncDeviceName: 'Export-PC' }),
+    folderSyncCooldownMs: 60_000,
+    env: {},
+    home: root
+  });
+  t.after(async () => {
+    await coordinator.flushPendingSync().catch(() => {});
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  await coordinator.refreshPeers();
+  const snapshotPath = join(syncDir, `device-${coordinator.identity().deviceId}.json`);
+  assert.equal(statSafeExists(snapshotPath), false, 'refreshPeers alone must not export the local snapshot');
+
+  const merged = coordinator.mergedDashboard({ force: true });
+  assert.equal(merged.totalRequests, 1);
+  await coordinator.flushPendingSync();
+  assert.equal(statSafeExists(snapshotPath), true, 'forced mergedDashboard must still run the folder export after refreshPeers');
+  const exported = JSON.parse(readFileSync(snapshotPath, 'utf8'));
+  assert.equal(exported.requests.length, 1);
+});
+
+test('refreshPeers timeout returns cached peers and handles a late peer-read rejection without unhandledRejection', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-sync-refresh-timeout-'));
+  const dataDir = join(root, 'plugin-data');
+  const syncDir = join(root, 'shared');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(syncDir, { recursive: true });
+  const now = Date.now();
+  writePeerSnapshot(syncDir, 'device-peer-timeout.json', buildPeerSnapshot({
+    deviceId: 'peer-timeout',
+    deviceName: 'Timeout-Peer',
+    requests: [{
+      id: 'cached-peer-req',
+      source: 'cli',
+      timestampMs: now - 1000,
+      model: 'Gemini 4 Flash',
+      inputTokens: 10,
+      outputTokens: 5
+    }],
+    now
+  }));
+  let settings = { syncEnabled: true, syncDir };
+  let throwOnSettingsRead = false;
+  const coordinator = createUsageSyncCoordinator({
+    dataDir,
+    settingsGetter: () => {
+      if (throwOnSettingsRead) throw new Error('settings read failed');
+      return settings;
+    },
+    env: {},
+    home: root
+  });
+  const releaseRead = Promise.withResolvers();
+  let readdirMock = null;
+  let unhandled = 0;
+  const onUnhandled = () => { unhandled += 1; };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(async () => {
+    process.off('unhandledRejection', onUnhandled);
+    throwOnSettingsRead = false;
+    releaseRead.resolve();
+    await coordinator.flushPendingSync().catch(() => {});
+    readdirMock?.mock.restore();
+    syncBuiltinESMExports();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const initial = await coordinator.status();
+  assert.equal(initial.peers.find(peer => peer.deviceId === 'peer-timeout')?.requestCount, 1);
+
+  const nativeReaddir = fsPromises.readdir;
+  readdirMock = t.mock.method(fsPromises, 'readdir', async (path, ...args) => {
+    if (path === syncDir) await releaseRead.promise;
+    return nativeReaddir(path, ...args);
+  });
+  syncBuiltinESMExports();
+
+  const timedOut = await coordinator.refreshPeers({ peerReadTimeoutMs: 20 });
+  assert.deepEqual(timedOut.requests.map(r => r.id), ['cached-peer-req']);
+
+  throwOnSettingsRead = true;
+  releaseRead.resolve();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  throwOnSettingsRead = false;
+  assert.equal(unhandled, 0);
+});
+
 function statSafeExists(target) {
   try {
     statSync(target);

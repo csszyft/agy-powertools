@@ -58,12 +58,16 @@ function agent(text) {
     return superseded('Native workers allow zero/unlimited execution budget and steps');
   }
   const hasNativeUnlimitedSteps = /\bconst DEFAULT_MAX_STEPS = 0;/.test(text) && /\bfunction normalizeMaxSteps\(/.test(text);
+  const hasStoreUnlimitedSteps = /\bDEFAULT_MAX_STEPS\b/.test(text) && /\bnormalizeMaxSteps\b/.test(text) && /from '\.\/external-worker-store\.mjs'/.test(text);
   return sequence(text,
     s => edited(s, [
       ['long-timeout-import', /^import \{ spawn \} from 'node:child_process';$/m,
         line => `${marker}\n${line}\nimport { normalizeTimeoutMs, setLongTimeout } from './long-timeout.mjs';`],
-      ...(hasNativeUnlimitedSteps ? [
-        ['direct-step-default-export', 'const DEFAULT_MAX_STEPS = 0;', 'export const DEFAULT_MAX_STEPS = 0;'],
+      ...(hasNativeUnlimitedSteps || hasStoreUnlimitedSteps ? [
+        hasNativeUnlimitedSteps
+          ? ['direct-step-default-export', 'const DEFAULT_MAX_STEPS = 0;', 'export const DEFAULT_MAX_STEPS = 0;']
+          : ['direct-step-default-export', 'export { computeTelemetrySnapshot, isSameWorkerRun, normalizeConversationId };',
+            'export { computeTelemetrySnapshot, DEFAULT_MAX_STEPS, isSameWorkerRun, normalizeConversationId };'],
         ['worker-timeout-default', /export const DEFAULT_WORKER_TIMEOUT_MS = (?:1_800_000|7_200_000);\nexport const MAX_WORKER_TIMEOUT_MS = (?:3_600_000|14_400_000);/,
           'export const DEFAULT_WORKER_TIMEOUT_MS = 0;\nexport const MAX_WORKER_TIMEOUT_MS = Number.MAX_SAFE_INTEGER;'],
         ['normalize-worker-timeout', oldTimeoutFn, normalizeWorker]

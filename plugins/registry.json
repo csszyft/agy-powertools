@@ -149,6 +149,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-memo",
+      "name": "agy-powertools-mods-memo",
+      "author": "flycloudW",
+      "repoUrl": "https://github.com/flycloudW/agy-powertools-mods-memo",
+      "releasesUrl": "https://github.com/flycloudW/agy-powertools-mods-memo/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "在 Antigravity 右侧「概览」面板挂载可折叠、自适应高度的全局清单与随手记备忘录。",
+        "en": "Mounts a collapsible, auto-growing global checklist and scratchpad memo inside Antigravity's Overview panel."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。注册 1 个无侧栏 Sidecar（无 MCP/Hook），仅经本机回环 DevToolsActivePort（禁重定向并校验 WS 与来源）注入安全 DOM；仅读写私有 JSON 及点击复制写剪贴板，不碰 app.asar 或钥匙串，零外网。",
+        "en": "Community-maintained. Runs 1 headless Sidecar (no MCP/Hooks), uses loopback-only CDP (no redirects, verified WS/origin) for safe DOM mount, writes only private JSON and clipboard on copy; never touches app.asar or keyrings, no external network access."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }

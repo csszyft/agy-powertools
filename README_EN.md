@@ -327,6 +327,27 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.12
+
+**Features**
+- **ssh** Support deploying and running external subagents end-to-end on remote SSH hosts with explicit deployment confirmation, read-only default permissions, sync updates and one-click removal (PR #644)
+- **ssh** Add a machine-local SSH client binary path setting shown only in SSH and WSL contexts, defaulting to automatic discovery and excluded from cross-device sync (#672, PR #688)
+- **plugins** Add Overview Memo (local memo widget for the right Overview panel) to the community companion extension directory (PR #643)
+
+**Bug Fixes**
+- **update** Allow the background sidecar to check and install same-major compatible updates when a client upgrade breaks UI injection, with rate-limit backoff and persistent rollback protection (PR #667)
+- **accounts** Support Antigravity 2.40+ unified credential import and export, and allow explicitly adopting the active system account after an external tool switches credentials (#668, PR #669)
+- **accounts** Sync Orca's selected Antigravity account after switching so Orca launch recovery does not revert shared OS credentials (#675, PR #676)
+- **ssh** Fetch frontend bundle resources in chunks over SSH and WSL2 connections while preserving initial errors so oversized scripts no longer block SSH window mounting (#672, PR #686)
+- **sidebar** Fix project conversation display limit changes not taking effect and localized sidebar lookup failures, resetting expanded project groups when the limit changes (#671, PR #674)
+- **composer** Retry delayed transcripts after a turn completes so intent prediction triggers reliably without blocking focus fallback or predicting from stale turns (#677, PR #687)
+- **subagents** Restore OpenAI output token field fallback retry, preserve rate-limit and auth errors on image requests, and fix Claude subagent proxy resolution (#680, PR #683)
+- **translation** Abort sibling requests immediately when an AI batch summary translation worker fails, and count all Unicode letters for Thai, Arabic and Greek titles (#681, PR #684)
+- **sync** Fix multi-device sync extra directory filtering, peer refresh cooldown resets, shutdown/attach races and Windows non-empty directory cleanup during updates (#682, PR #685)
+- **windows** Scan redirected Desktop, Public and Startup folders for Windows shortcuts, and restore only launch flags originally added by Powertools (#547, PR #690)
+- **perf** Reuse unchanged usage dashboard results across cache expiry instead of rebuilding downstream panel and sync caches (#679)
+- **perf** Release detached timing labels, narrow prompt menu and auto-collapse scans, and extract recent turns in reverse for intent prediction (#678)
+
 ### v2.21.0-beta.11
 
 **Features**
@@ -354,6 +375,9 @@ The extensions below are maintained and published independently by community aut
 - **native** Support Antigravity 2.41.0 and 2.41.1, fixing broken tooltip and sidebar conversation list integration that prevented the plugin UI from loading after upgrading (#648, #660, PR #651, PR #653)
 - **stability** Stop repeatedly reinjecting the UI script after a compatibility failure, preventing client memory from growing or crashing when the plugin cannot load (#661, PR #662)
 
+<details>
+<summary>v2.21.0-beta.9 / v2.20.0</summary>
+
 ### v2.21.0-beta.9
 
 **Features**
@@ -362,9 +386,6 @@ The extensions below are maintained and published independently by community aut
 **Bug Fixes**
 - **macos** Keep remote debugging and proxy launch arguments intact when automatically relaunching or switching accounts on macOS to prevent repeated restarts (#623)
 - **perf** Pause the composer working beam animation when the tab is hidden, scrolled out of view, or unfocused, and respect the configured frame rate limit to lower GPU usage (#625)
-
-<details>
-<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 

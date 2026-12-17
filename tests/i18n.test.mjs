@@ -5,8 +5,12 @@ import{formatRelativeTime,formatResetCountdown}from'../lib/account-helpers.mjs';
 import{createSettingsStore}from'../lib/settings.mjs';
 import{loadCustomI18n}from'../lib/native-host.mjs';
 
-test('draft recovery and provider search settings are localized in all 13 languages', () => {
+test('account adoption, draft recovery and provider search settings are localized in all 13 languages', () => {
   const labels = [
+    ['未找到系统登录凭据，请重新登录。', '未找到系統登入憑證，請重新登入。', 'No system credentials found. Sign in again.'],
+    ['无法确认系统凭据所属账号，请重新登录。', '無法確認系統憑證所屬帳號，請重新登入。', 'Could not verify the system account. Sign in again.'],
+    ['另一个账号已使用此刷新令牌，已停止同步。', '另一個帳號已使用此更新權杖，已停止同步。', 'Another account uses this refresh token. Sync stopped.'],
+    ['系统账号已变更，请刷新后重新确认。', '系統帳號已變更，請重新整理後重新確認。', 'The system account changed. Refresh and confirm the account again.'],
     ['草稿超过 65536 个字符，后续更改未保存。', '草稿超過 65536 個字元，後續變更未儲存。', 'Draft exceeds 65536 characters. Further changes are not saved.'],
     ['无法确认是否已发送。请先检查会话记录。', '無法確認是否已傳送。請先查看對話紀錄。', 'Send status unknown. Check the conversation first.'],
     ['恢复草稿', '還原草稿', 'Restore draft'],
@@ -4616,7 +4620,11 @@ test('live mid-flight steering strings localize cleanly across all 13 languages 
     ['等待回复', 'Waiting for reply'],
     ['发送中…', 'Sending…'],
     ['回复已发送', 'Reply sent'],
-    ['发送失败', 'Failed to send message']
+    ['发送失败', 'Failed to send message'],
+    ['需先在远端主机部署 MCP、Hook、Skill 与唤醒 Sidecar。', 'Deploy MCP, hook, skill, and the wakeup sidecar on the remote host first.'],
+    ['~/.gemini/config/plugins/agy-powertools-wakeup/（轻量无界面唤醒 Sidecar）', '~/.gemini/config/plugins/agy-powertools-wakeup/ (lightweight headless wakeup sidecar)'],
+    ['将移除远端运行时、技能目录与唤醒 Sidecar 插件，并从 mcp_config.json 和 hooks.json 中清理 Powertools 条目，不影响其他配置与历史会话。', 'Removes the remote runtime, skill directory, and wakeup sidecar plugin, then removes Powertools entries from mcp_config.json and hooks.json without affecting other configs or history.'],
+    ['~/.local/share/agy-powertools-data/（保存远端设置与子智能体历史）', '~/.local/share/agy-powertools-data/ (stores remote settings and external worker history)']
   ];
 
   // Each string must exist as a genuine text() pair in the panels source.
@@ -4982,6 +4990,52 @@ test('refined English UI copy, singular/plural templates, and explicit labels st
         assert.notEqual(resolved, en, `${language}: untranslated dynamic string ${en}`);
       }
       assert.doesNotMatch(resolved, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: forbidden dot in ${resolved}`);
+    }
+  }
+});
+
+test('Issue #672: sshBin settings copy renders in all 13 languages without middle dots', () => {
+  const labels = [
+    ['SSH 客户端', 'SSH 用戶端', 'SSH client'],
+    ['留空使用默认 ssh', '留空使用預設 ssh', 'Leave blank for default ssh'],
+    [
+      '用于后台 SSH 远端统计的 ssh 可执行文件名或绝对路径。留空维持默认自动查找；环境变量 ANTIGRAVITY_SSH_BIN 优先级最高。仅保存在本机，不参与跨设备同步。',
+      '用於背景 SSH 遠端統計的 ssh 執行檔名稱或絕對路徑。留空維持預設自動尋找；環境變數 ANTIGRAVITY_SSH_BIN 優先順序最高。僅儲存在本機，不參與跨裝置同步。',
+      'Executable name or absolute path of ssh for remote SSH telemetry. Leave blank to keep default lookup. The ANTIGRAVITY_SSH_BIN environment variable takes precedence. Stored locally only and excluded from cross-device sync.'
+    ],
+    [
+      '当前已设置环境变量 ANTIGRAVITY_SSH_BIN，将优先于此处配置生效。',
+      '目前已設定環境變數 ANTIGRAVITY_SSH_BIN，將優先於此處設定生效。',
+      'ANTIGRAVITY_SSH_BIN is currently set and takes precedence over this setting.'
+    ],
+    ['SSH 客户端设置已保存', 'SSH 用戶端設定已儲存', 'SSH client setting saved']
+  ];
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({
+    document,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, tw, en] of labels) {
+      const expected = ({ 'zh-CN': zh, 'zh-TW': tw, en })[language] ?? pack?.uiEntries[en];
+      assert.ok(expected?.trim(), `${language}: missing translation for ${en}`);
+      if (pack) assert.notEqual(expected, en, `${language}: untranslated ${en}`);
+      assert.doesNotMatch(zh, /[\u00b7\u2022\u2027\u30fb]/u, `zh-CN: forbidden dot in ${en}`);
+      assert.doesNotMatch(tw, /[\u00b7\u2022\u2027\u30fb]/u, `zh-TW: forbidden dot in ${en}`);
+      assert.doesNotMatch(expected, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: forbidden dot in ${en}`);
+      assert.equal(context.__agyI18n.uiText(zh, en, language), expected, `${language}: ${en}`);
+    }
+    for (const [zh, en] of [['保存', 'Save'], ['清除', 'Clear'], ['保存中…', 'Saving…']]) {
+      const translated = context.__agyI18n.uiText(zh, en, language);
+      assert.ok(translated?.trim(), `${language}: missing ${en}`);
+      if (pack) assert.notEqual(translated, en, `${language}: untranslated ${en}`);
+      assert.doesNotMatch(translated, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: forbidden dot in ${en}`);
+      if (pack) assert.equal(translated, pack.uiEntries[en], `${language}: ${en}`);
     }
   }
 });

@@ -13,6 +13,14 @@ import { nativeSource, sendHostReply } from '../lib/native-host.mjs';
 
 const source = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
 
+test('account switching, adoption and recovery allow slow credential operations', () => {
+  const timeout = vm.runInNewContext(source.slice(source.indexOf('const requestTimeoutMs ='), source.indexOf('const windowStartedAtMs =')) + 'requestTimeoutMs');
+  for (const method of ['switch', 'adoptActive', 'restorePrevious', 'completeAdd', 'prepareAdd']) {
+    assert.equal(timeout('accounts.' + method), 90000, method);
+  }
+  assert.equal(timeout('accounts.list'), 10000);
+});
+
 function page(ready = false) {
   const callbacks = new Map();
   const nodes = [];
@@ -55,6 +63,34 @@ test('new-document injection waits for head and body and initializes exactly onc
   assert.equal(p.nodes.length, 1);
   vm.runInContext(source, p.context);
   assert.equal(p.nodes.length, 1);
+});
+
+test('sidebar expansion survives initial settings and resets on later limit changes', async () => {
+  for (const [boot, persisted] of [[5, 5], [0, 5], [0, 0]]) {
+    const { context, document } = page(true);
+    context.__agyInitialSettings = { sidebarProjectLimit: boot };
+    let state = { onlyShowFirstFewConvos: { p1: false } };
+    const hook = { memoizedState: state, queue: { dispatch(update) { state = hook.memoizedState = update(state); } } };
+    const sidebar = { __reactFiber$sidebar: { memoizedState: hook } };
+    document.querySelector = selector => selector === '[role="navigation"][aria-label="Sidebar"]' ? sidebar : null;
+    vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+    const { setEnabled, setSidebarProjectLimit } = context.__agyNativeAdapter;
+    context.__agyNativeAdapter = { wrap() {}, setEnabled, setSidebarProjectLimit };
+    let settingsId;
+    context.__agyPowertoolsHost = raw => {
+      const msg = JSON.parse(raw);
+      if (msg.method === 'settings.get') settingsId = msg.id;
+    };
+    vm.runInContext(source, context);
+    assert.equal(state.onlyShowFirstFewConvos.p1, false);
+    assert.ok(settingsId != null);
+    context.__agyPowertoolsReceive(settingsId, { sidebarProjectLimit: persisted });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(state.onlyShowFirstFewConvos.p1, false);
+    await context.__agyPowertools.syncSettings({ sidebarProjectLimit: 2 });
+    assert.deepEqual(Object.keys(state.onlyShowFirstFewConvos), []);
+    context.__agyPowertools.dispose();
+  }
 });
 
 test('already-loaded injection initializes without waiting and disposes cleanly', () => {
@@ -1865,6 +1901,17 @@ test('userBubbleStrength updates CSS variables and readable foreground contrast,
   const panelsSrc = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
   assert.ok(panelsSrc.includes('grid-auto-columns:72px'));
   assert.ok(panelsSrc.includes('width:72px;height:21px;padding:0 6px;border-radius:6px;font-size:11px;white-space:nowrap'));
+
+  response.isConnected = false;
+  p.document.querySelectorAll = () => [];
+  await p.context.__agyPowertools.syncSettings({ language: 'en' });
+  assert.equal(mainSpan.textContent, 'Worked for 8m 28s');
+  assert.equal(updSpan.textContent, '\u00b7 4 updates');
+  assert.equal(attrs.has('data-tooltip-id'), false);
+  response.isConnected = true;
+  p.document.querySelectorAll = sel => sel === '[data-testid="agent-response"]' ? [response] : [];
+  await p.context.__agyPowertools.syncSettings({ language: 'zh-CN' });
+  assert.equal(attrs.get('data-tooltip-id'), 'agy-completed-conv-worked-1');
 
   // Dispose restores both split worked-for spans and clears bubble CSS vars
   p.context.__agyPowertools.dispose();
@@ -14312,6 +14359,306 @@ test('Issue #248: active built-in browser tab switches to sibling non-browser na
   }
 });
 
+test('Issue #672: native UI defaults sshBin and exposes WSL and SSH env override flags to panels', async t => {
+  const p = page(true);
+  let env = null;
+  p.context.__agyPanels = value => { env = value; return { dispose() {} }; };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyInitialSettings = { enabled: true, language: 'zh-CN' };
+  p.context.__agyWslEnvironment = true;
+  p.context.__agySshBinEnvOverride = true;
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    const reply = req.method === 'settings.get' ? p.context.__agyInitialSettings : {};
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, reply));
+  };
+  vm.runInContext(source, p.context);
+  t.after(() => p.context.__agyPowertools?.dispose?.());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(env);
+  assert.equal(env.options().sshBin, '');
+  assert.equal(env.isWsl(), true);
+  assert.equal(env.hasSshBinEnvOverride(), true);
+  p.context.__agyWslEnvironment = false;
+  p.context.__agySshBinEnvOverride = false;
+  assert.equal(env.isWsl(), false);
+  assert.equal(env.hasSshBinEnvOverride(), false);
+});
+
+test('Issue #672: Settings shows sshBin only in SSH/WSL contexts and save/clear flows stay localized', async () => {
+  const panelsSrc = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  const i18nSrc = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
+  const findByTestId = (node, tid) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const hit = findByTestId(child, tid);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    if (node.props?.['data-testid'] === tid) return node;
+    return findByTestId(node.children, tid);
+  };
+  const collectText = node => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (!node || typeof node !== 'object') return '';
+    if (Array.isArray(node)) return node.map(collectText).join(' ');
+    return collectText(node.children);
+  };
+  const renderSettings = ({ options: optionOverrides = {}, env: envFlags = {}, language = 'zh-CN', onChange = null } = {}) => {
+    const states = new Map();
+    const effects = new Map();
+    let currentComp = null;
+    let slotIdx = 0;
+    let effIdx = 0;
+    let options = { enabled: true, language, sshBin: '', syncSshHosts: '', ...optionOverrides };
+    let settingsError = '';
+    const changeCalls = [];
+    const ctx = vm.createContext({
+      document: {
+        head: { append() {} },
+        createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+        createTreeWalker: () => ({ nextNode: () => null }),
+        querySelectorAll: () => []
+      },
+      NodeFilter: { SHOW_TEXT: 4 },
+      MutationObserver: class { observe() {} disconnect() {} },
+      URL,
+      window: { addEventListener() {}, removeEventListener() {} },
+      navigator: { platform: 'Win32', userAgent: '' },
+      location: { pathname: '/powertools' },
+      setTimeout: () => 1,
+      clearTimeout() {},
+      __agyToZhTw: toZhTw,
+      React: {
+        Fragment: Symbol('Fragment'),
+        createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+        useId: () => 'id-sshbin',
+        useState: init => {
+          const key = `${currentComp}:${slotIdx++}`;
+          if (!states.has(key)) states.set(key, typeof init === 'function' ? init() : init);
+          return [states.get(key), next => { states.set(key, typeof next === 'function' ? next(states.get(key)) : next); }];
+        },
+        useEffect: (fn, deps) => {
+          const key = `${currentComp}:eff:${effIdx++}`;
+          const prev = effects.get(key);
+          const changed = !prev || !Array.isArray(deps) || deps.length !== prev.length || deps.some((value, index) => !Object.is(value, prev[index]));
+          if (changed) {
+            effects.set(key, Array.isArray(deps) ? [...deps] : null);
+            fn();
+          }
+        },
+        useRef: value => ({ current: value }),
+        useMemo: fn => fn(),
+        useCallback: fn => fn,
+        useSyncExternalStore: (_, getSnap) => getSnap()
+      },
+      HC: ({ children }) => children,
+      IC: ({ children }) => children,
+      JC: ({ children }) => children,
+      KC: ({ children }) => children,
+      GC: ({ children }) => children,
+      kT: ({ children }) => children,
+      lT: ({ children }) => children,
+      mT: ({ children }) => children,
+      nT: props => ({ type: 'menu-item', props, children: props.children || [] }),
+      Uy: props => ({ type: 'button', props, children: props.children || [] }),
+      XP: props => ({ type: 'switch', props, children: [] }),
+      UP: props => ({ type: 'row', props, children: [props.label, props.description, props.rightElement, props.extraContent] }),
+      TP: ({ children }) => ({ type: 'card', props: {}, children }),
+      VP: ({ children }) => ({ type: 'section', props: {}, children }),
+      dq: props => ({ type: 'icon', props, children: [] }),
+      Sy: ({ children }) => children,
+      Wz: ({ children }) => children
+    });
+    ctx.__agyLocalePack = getLocalePack(language);
+    vm.runInContext(i18nSrc, ctx);
+    vm.runInContext(panelsSrc, ctx);
+    const expandStateful = node => {
+      if (!node || typeof node !== 'object') return node;
+      if (Array.isArray(node)) return node.map(expandStateful);
+      if (typeof node.type === 'function') {
+        const prevComp = currentComp, prevSlot = slotIdx, prevEff = effIdx;
+        currentComp = node.type.name || 'anon';
+        slotIdx = 0;
+        effIdx = 0;
+        const out = node.type({ ...(node.props || {}), children: node.children });
+        const res = expandStateful(out);
+        currentComp = prevComp;
+        slotIdx = prevSlot;
+        effIdx = prevEff;
+        return res;
+      }
+      return { ...node, children: Array.isArray(node.children) ? node.children.map(expandStateful) : node.children };
+    };
+    const panels = ctx.__agyPanels({
+      adapter: { router: () => ({ navigate() {} }) },
+      t: value => value,
+      version: '2.21.0-test',
+      platform: 'win32',
+      defaults: { enabled: true, language, sshBin: '', syncSshHosts: '' },
+      project: { name: 'Agy Powertools', githubUrl: '', subscriptionUrl: '' },
+      options: () => options,
+      state: () => ({ contextWindow: { maxTokens: 1000000 } }),
+      settingsError: () => settingsError,
+      proxyStatus: () => null,
+      loadProxyStatus: async () => null,
+      loadSyncStatus: async () => ({ enabled: false, peers: [], discoveredSshHosts: [] }),
+      subscribe: () => () => {},
+      revision: () => 0,
+      isRemoteSsh: () => Boolean(envFlags.isRemoteSsh),
+      isWsl: () => Boolean(envFlags.isWsl),
+      hasSshBinEnvOverride: () => Boolean(envFlags.hasSshBinEnvOverride),
+      change: async patch => {
+        changeCalls.push(patch);
+        if (onChange) return onChange(patch, { setSettingsError: message => { settingsError = message; } });
+        options = { ...options, ...patch };
+      }
+    });
+    const render = () => expandStateful({ type: panels.Settings, props: {}, children: [] });
+    let tree = render();
+    findByTestId(tree, 'agy-settings-cat-system').props.onClick();
+    tree = render();
+    return {
+      panels,
+      render,
+      tree,
+      options: () => options,
+      changeCalls
+    };
+  };
+
+  // Ordinary desktop users see neither the card nor any search result for it
+  for (const options of [{}, { syncSshHosts: 'nas' }, { sshBin: '/usr/bin/ssh' }]) {
+    const hidden = renderSettings({ options });
+    assert.equal(findByTestId(hidden.tree, 'agy-setting-row-sshBin'), null);
+    assert.equal(findByTestId(hidden.tree, 'agy-setting-sshBin'), null);
+    const hiddenSearch = findByTestId(hidden.tree, 'agy-settings-search');
+    for (const query of ['sshBin', 'wsl', 'ANTIGRAVITY_SSH_BIN', 'SSH 客户端']) {
+      hiddenSearch.props.onChange({ target: { value: query } });
+      const filtered = hidden.render();
+      assert.equal(findByTestId(filtered, 'agy-setting-row-sshBin'), null, `query "${query}" must not reveal sshBin`);
+    }
+    hidden.panels.dispose();
+  }
+
+  const contexts = [
+    ['SSH window', { env: { isRemoteSsh: true } }],
+    ['WSL', { env: { isWsl: true } }]
+  ];
+  for (const [label, config] of contexts) {
+    const view = renderSettings(config);
+    const input = findByTestId(view.tree, 'agy-setting-sshBin');
+    assert.ok(findByTestId(view.tree, 'agy-setting-row-sshBin'), `${label} must show sshBin card`);
+    assert.ok(input, `${label} must render sshBin input`);
+    assert.equal(input.props.maxLength, 512);
+    assert.equal(input.props.placeholder, '留空使用默认 ssh');
+    assert.match(collectText(view.tree), /用于后台 SSH 远端统计的 ssh 可执行文件名或绝对路径/);
+    assert.match(collectText(view.tree), /环境变量 ANTIGRAVITY_SSH_BIN 优先级最高/);
+    assert.doesNotMatch(collectText(view.tree), /[\u00b7\u2022\u2027\u30fb]/);
+    const search = findByTestId(view.tree, 'agy-settings-search');
+    for (const query of ['sshBin', 'wsl', 'ANTIGRAVITY_SSH_BIN', 'SSH 客户端']) {
+      search.props.onChange({ target: { value: query } });
+      const filtered = view.render();
+      assert.ok(findByTestId(filtered, 'agy-setting-row-sshBin'), `${label} search "${query}" must find sshBin`);
+    }
+    view.panels.dispose();
+  }
+
+  // Localized rendering and env override note
+  const override = renderSettings({
+    options: { sshBin: '/usr/bin/ssh' },
+    env: { isRemoteSsh: true, hasSshBinEnvOverride: true },
+    language: 'zh-CN'
+  });
+  const note = findByTestId(override.tree, 'agy-setting-sshBin-env-override');
+  assert.ok(note);
+  assert.match(collectText(note), /当前已设置环境变量 ANTIGRAVITY_SSH_BIN，将优先于此处配置生效。/);
+  override.panels.dispose();
+  const noOverride = renderSettings({ env: { isRemoteSsh: true }, options: { sshBin: '/usr/bin/ssh' } });
+  assert.equal(findByTestId(noOverride.tree, 'agy-setting-sshBin-env-override'), null);
+  noOverride.panels.dispose();
+
+  const english = renderSettings({ env: { isWsl: true }, language: 'en' });
+  assert.equal(findByTestId(english.tree, 'agy-setting-sshBin').props.placeholder, 'Leave blank for default ssh');
+  assert.match(collectText(english.tree), /Stored locally only and excluded from cross-device sync/);
+  english.panels.dispose();
+  const french = renderSettings({ env: { isWsl: true }, language: 'fr' });
+  assert.match(collectText(french.tree), /Client SSH/);
+  assert.match(collectText(french.tree), /Laissez vide pour utiliser ssh par défaut/);
+  french.panels.dispose();
+  const traditional = renderSettings({
+    options: { sshBin: '/usr/bin/ssh' },
+    env: { isWsl: true, hasSshBinEnvOverride: true },
+    language: 'zh-TW'
+  });
+  assert.equal(findByTestId(traditional.tree, 'agy-setting-sshBin').props.placeholder, '留空使用預設 ssh');
+  assert.match(collectText(findByTestId(traditional.tree, 'agy-setting-sshBin-env-override')), /目前已設定環境變數 ANTIGRAVITY_SSH_BIN，將優先於此處設定生效。/);
+  assert.match(collectText(traditional.tree), /用於背景 SSH 遠端統計的 ssh 執行檔名稱或絕對路徑/);
+  assert.doesNotMatch(collectText(traditional.tree), /[\u00b7\u2022\u2027\u30fb]/);
+  traditional.panels.dispose();
+
+  // Save trims the draft, reports saved feedback, and Clear resets to empty
+  const saver = renderSettings({ env: { isWsl: true }, language: 'zh-CN' });
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-save').props.disabled, true);
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-clear').props.disabled, true);
+  findByTestId(saver.tree, 'agy-setting-sshBin').props.onChange({ target: { value: '  /usr/bin/ssh  ' } });
+  saver.tree = saver.render();
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-save').props.disabled, false);
+  await findByTestId(saver.tree, 'agy-setting-sshBin-save').props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  saver.tree = saver.render();
+  assert.equal(saver.changeCalls.at(-1)?.sshBin, '/usr/bin/ssh');
+  assert.deepEqual(Object.keys(saver.changeCalls.at(-1) || {}), ['sshBin']);
+  assert.equal(saver.options().sshBin, '/usr/bin/ssh');
+  const savedFeedback = findByTestId(saver.tree, 'agy-setting-sshBin-feedback');
+  assert.ok(savedFeedback);
+  assert.equal(savedFeedback.props['data-tone'], 'ok');
+  assert.match(collectText(savedFeedback), /SSH 客户端设置已保存/);
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-save').props.disabled, true);
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-clear').props.disabled, false);
+  await findByTestId(saver.tree, 'agy-setting-sshBin-clear').props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  saver.tree = saver.render();
+  saver.tree = saver.render();
+  assert.equal(saver.changeCalls.at(-1)?.sshBin, '');
+  assert.deepEqual(Object.keys(saver.changeCalls.at(-1) || {}), ['sshBin']);
+  assert.equal(saver.options().sshBin, '');
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-clear').props.disabled, true);
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-save').props.disabled, true);
+
+  // Clearing an unsaved draft empties the input without persisting a redundant update
+  findByTestId(saver.tree, 'agy-setting-sshBin').props.onChange({ target: { value: 'ssh' } });
+  saver.tree = saver.render();
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-clear').props.disabled, false);
+  const draftChangesBefore = saver.changeCalls.length;
+  await findByTestId(saver.tree, 'agy-setting-sshBin-clear').props.onClick();
+  saver.tree = saver.render();
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin').props.value, '');
+  assert.equal(saver.changeCalls.length, draftChangesBefore);
+  assert.equal(findByTestId(saver.tree, 'agy-setting-sshBin-clear').props.disabled, true);
+  saver.panels.dispose();
+
+  // Settings errors surface inline without claiming success
+  const failing = renderSettings({
+    options: { sshBin: '/usr/bin/ssh' },
+    env: { isWsl: true },
+    onChange: async (patch, api) => { api.setSettingsError('设置选项无效'); }
+  });
+  findByTestId(failing.tree, 'agy-setting-sshBin').props.onChange({ target: { value: 'ssh -o ProxyCommand=calc' } });
+  failing.tree = failing.render();
+  await findByTestId(failing.tree, 'agy-setting-sshBin-save').props.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  failing.tree = failing.render();
+  const errorFeedback = findByTestId(failing.tree, 'agy-setting-sshBin-feedback');
+  assert.ok(errorFeedback);
+  assert.equal(errorFeedback.props['data-tone'], 'error');
+  assert.match(collectText(errorFeedback), /设置选项无效/);
+  assert.equal(failing.options().sshBin, '/usr/bin/ssh');
+  failing.panels.dispose();
+});
+
 test('Issue #248: sole built-in browser tab falls back to fullscreen on explicit open/tab-click, stays non-intrusive on passive restore, and handles failed sibling switch', async () => {
   const p = page(true);
   p.context.location.pathname = '/c/conv-a';
@@ -16692,7 +17039,7 @@ test('Issue #282 Conversation context menu Markdown export modal: menu entry, op
         retitleRequests.push(req.conversationId);
         p.context.__agyPowertoolsReceive(req.id, { ok: true, title: 'Updated title' });
       } else if (req.method === 'session.conversationPath') {
-        p.context.__agyPowertoolsReceive(req.id, { ok: true, path: '/home/test/brain/conv-282/transcript.jsonl' });
+        p.context.__agyPowertoolsReceive(req.id, { ok: true, path: '/fixtures/test/brain/conv-282/transcript.jsonl' });
       } else if (req.method === 'session.exportMarkdown') {
         exportRequests.push(req);
         if (exportReplyMode === 'empty') {
@@ -16766,7 +17113,7 @@ test('Issue #282 Conversation context menu Markdown export modal: menu entry, op
   assert.equal(pathItem.label, '复制对话路径');
   assert.equal(pathItem.testId, 'agy-copy-conversation-path-menu-item');
   await pathItem.onClick();
-  assert.equal(clipboardWrites.shift(), '/home/test/brain/conv-282/transcript.jsonl');
+  assert.equal(clipboardWrites.shift(), '/fixtures/test/brain/conv-282/transcript.jsonl');
   const exportItem = menuItems.find(item => item.id === 'agy-native-export-md');
   assert.equal(exportItem.label, '导出 Markdown');
   assert.equal(exportItem.testId, 'agy-export-markdown-menu-item');
@@ -19751,7 +20098,7 @@ test('fileRevealClickModifier intercepts matching modifier+click on chat file li
   const toasts = [];
   let env = null;
   let treeEntryReturn = null;
-  let revealUriReply = req => ({ ok: true, path: '/Users/dev/demo.txt', uri: req.uri.split('#')[0] });
+  let revealUriReply = req => ({ ok: true, path: '/fixtures/dev/demo.txt', uri: req.uri.split('#')[0] });
   const sidebarNav = { isConnected: true, insertBefore(node) { node.isConnected = true; } };
   p.document.querySelector = sel => (sel === '[data-testid="sidebar-navigation-items"]' ? sidebarNav : null);
   p.context.um = () => payload => { toasts.push(payload); };
@@ -19804,7 +20151,7 @@ test('fileRevealClickModifier intercepts matching modifier+click on chat file li
       if (req.method === 'file.revealUri') {
         p.context.__agyPowertoolsReceive?.(req.id, revealUriReply(req));
       } else if (req.method === 'file.reveal') {
-        p.context.__agyPowertoolsReceive?.(req.id, { ok: true, path: '/Users/dev/demo.txt' });
+        p.context.__agyPowertoolsReceive?.(req.id, { ok: true, path: '/fixtures/dev/demo.txt' });
       } else if (req.method === 'settings.set') {
         p.context.__agyPowertoolsReceive?.(req.id, { ...env.options(), ...(req.settings || {}) });
       } else {
@@ -19846,7 +20193,7 @@ test('fileRevealClickModifier intercepts matching modifier+click on chat file li
     return { prevented, stopped, immediateStopped };
   };
 
-  const chatLink = makeLinkNode('file:///Users/dev/demo.txt#L12', { dataUri: 'https://example.com/metadata' });
+  const chatLink = makeLinkNode('file:///fixtures/dev/demo.txt#L12', { dataUri: 'https://example.com/metadata' });
 
   // 1. Default 'off' never intercepts Option+Click
   const offRes = dispatchClick(chatLink, { altKey: true });
@@ -19861,7 +20208,7 @@ test('fileRevealClickModifier intercepts matching modifier+click on chat file li
   assert.equal(altRes.prevented, true);
   assert.equal(altRes.stopped, true);
   assert.equal(altRes.immediateStopped, true);
-  assert.deepEqual(nativeReveals, ['file:///Users/dev/demo.txt']);
+  assert.deepEqual(nativeReveals, ['file:///fixtures/dev/demo.txt']);
 
   // 3. Plain click, extra modifiers, secondary button, web links, editable, and overlays are ignored
   assert.equal(dispatchClick(chatLink).prevented, false);
@@ -19876,18 +20223,18 @@ test('fileRevealClickModifier intercepts matching modifier+click on chat file li
   assert.equal(dispatchClick(chatLink, { altKey: true }).prevented, false);
   p.document.title = 'Antigravity';
   assert.equal(dispatchClick(makeLinkNode('https://example.com'), { altKey: true }).prevented, false);
-  assert.equal(dispatchClick(makeLinkNode('file:///Users/dev/edit.txt', { editable: true }), { altKey: true }).prevented, false);
-  assert.equal(dispatchClick(makeLinkNode('file:///Users/dev/menu.txt', { overlay: true }), { altKey: true }).prevented, false);
+  assert.equal(dispatchClick(makeLinkNode('file:///fixtures/dev/edit.txt', { editable: true }), { altKey: true }).prevented, false);
+  assert.equal(dispatchClick(makeLinkNode('file:///fixtures/dev/menu.txt', { overlay: true }), { altKey: true }).prevented, false);
   await flush();
-  assert.deepEqual(nativeReveals, ['file:///Users/dev/demo.txt']);
+  assert.deepEqual(nativeReveals, ['file:///fixtures/dev/demo.txt']);
 
   // 4. Files tree entry also reveals on matching modifier+click
-  treeEntryReturn = { uri: 'file:///Users/dev/tree.ts', isDirectory: false };
+  treeEntryReturn = { uri: 'file:///fixtures/dev/tree.ts', isDirectory: false };
   const treeNode = { isTreeNode: true, getAttribute: () => null, closest: () => null };
   const treeRes = dispatchClick(treeNode, { altKey: true });
   await flush();
   assert.equal(treeRes.prevented, true);
-  assert.deepEqual(nativeReveals, ['file:///Users/dev/demo.txt', 'file:///Users/dev/tree.ts']);
+  assert.deepEqual(nativeReveals, ['file:///fixtures/dev/demo.txt', 'file:///fixtures/dev/tree.ts']);
 
   // 5. 'shift', 'alt+shift', and 'mod+shift' match exact modifiers per platform
   await env.change({ fileRevealClickModifier: 'shift' });
@@ -19997,7 +20344,7 @@ test('external.workers.steer Host RPC forwards sessionId/message/replyTo as the 
           if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 's-steer' };
           if (method === 'Runtime.evaluate') {
             const expression = String(params.expression || '');
-            if (expression.includes('navigator.userAgent')) return { result: { value: { ua: 'Antigravity/2.41.0', isHub: true, sshKind: 'ssh', sshHost: 'test-host', title: 'Antigravity' } } };
+            if (expression.includes('navigator.userAgent')) return { result: { value: { ua: 'Antigravity/2.41.0', isHub: true, sshKind: '', sshHost: '', title: 'Antigravity' } } };
             const m = expression.match(/globalThis\.__agyPowertoolsReceive\?\.\((\d+),([\s\S]+)\)$/);
             if (m) replies.set(Number(m[1]), JSON.parse(m[2]));
           }
@@ -20561,4 +20908,707 @@ test('Issue #654: keepOverviewOpen skips auto-opening Overview in overlay/dropdo
   } finally {
     p.context.__agyPowertools?.dispose?.();
   }
+});
+
+test('ExternalSubagentsSection in SSH windows gates remote deployment behind consent and routes settings to remote host', async () => {
+  const i18nCode = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
+  const panelsCode = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  let opts = { enabled: true, language: 'zh-CN', externalSubagents: true, externalPermission: 'full-access', externalWorkerTarget: 'codex::gpt-6.3-astra', externalAllowModelOverride: true };
+  let isRemote = true;
+  let remoteInstalled = false;
+  let remoteSettingsState = { enabled: true, externalSubagents: false, externalWorkerTarget: '', externalPermission: 'read-only', externalAllowModelOverride: false };
+  const localChanges = [];
+  const remotePatches = [];
+  let installCalls = 0;
+  let uninstallCalls = 0;
+  const hookStore = new Map();
+  let curHooks = null;
+  let stateIdx = 0;
+  const React = {
+    Fragment: Symbol.for('react.fragment'),
+    createElement(type, props, ...children) {
+      return { type, props: props || {}, children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false) };
+    },
+    useState(init) {
+      const i = stateIdx++;
+      if (!(i in curHooks)) curHooks[i] = typeof init === 'function' ? init() : init;
+      const hooks = curHooks;
+      return [hooks[i], v => { hooks[i] = typeof v === 'function' ? v(hooks[i]) : v; }];
+    },
+    useMemo(fn) { return fn(); },
+    useRef(init) {
+      const i = stateIdx++;
+      if (!(i in curHooks)) curHooks[i] = { current: init };
+      return curHooks[i];
+    },
+    useEffect(fn, deps) {
+      const i = stateIdx++;
+      const prev = curHooks[i];
+      const changed = !prev || !deps || deps.length !== prev.length || deps.some((d, idx) => d !== prev[idx]);
+      if (changed) { curHooks[i] = deps ? [...deps] : null; fn(); }
+    },
+    useLayoutEffect() {},
+    useSyncExternalStore: (_, getSnap) => getSnap()
+  };
+  const ctx = vm.createContext({
+    React,
+    Intl,
+    URL,
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: {
+      createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+      head: { append() {} },
+      body: {},
+      documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {}, getPropertyValue: () => '' } },
+      createTreeWalker: () => ({ nextNode: () => null }),
+      querySelector: () => null,
+      querySelectorAll: () => []
+    },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    __agyToZhTw: toZhTw,
+    __agyDashboard: {
+      dateRange: () => ({ preset: 'weeklyQuota', start: 0, end: 1 }),
+      summarizeRequests: () => ({ requests: [], success: 0, errors: 0, tokens: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, cost: 0, priced: 0, points: [], models: [] }),
+      distributionModels: () => [],
+      subscriptionIdentity: () => ({ family: 'pro', style: 'pro', label: 'Pro' }),
+      annotateCacheAnomalies: () => new Map()
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    Uy: props => ({ type: 'button', props, children: props.children || [] }),
+    Sy: 'tooltip',
+    dq: ({ name }) => ({ type: 'icon', props: { name }, children: [] }),
+    HC: ({ children }) => ({ type: 'popover', props: {}, children }),
+    IC: ({ children }) => ({ type: 'popover-trigger', props: {}, children }),
+    JC: props => ({ type: 'popover-content', props, children: props.children || [] }),
+    kT: ({ children }) => ({ type: 'select', props: {}, children }),
+    lT: ({ children }) => ({ type: 'select-trigger', props: {}, children }),
+    mT: ({ children }) => ({ type: 'select-menu', props: {}, children }),
+    nT: props => ({ type: 'select-item', props, children: props.children || [] }),
+    VP: props => ({ type: 'section', props, children: props.children || [] }),
+    TP: ({ children }) => ({ type: 'card', props: {}, children }),
+    UP: props => ({ type: 'row', props, children: [props.label, props.description, props.rightElement, props.extraContent] }),
+    XP: props => ({ type: 'switch', props, children: [] })
+  });
+  vm.runInContext(i18nCode, ctx);
+  vm.runInContext(panelsCode, ctx);
+  const panels = ctx.__agyPanels({
+    t: s => s,
+    options: () => opts,
+    revision: () => 1,
+    subscribe: () => () => {},
+    fxRate: () => 6.7,
+    capabilities: () => ({}),
+    settingsError: () => '',
+    customFontError: () => '',
+    customFontNotice: () => '',
+    fontInfo: () => ({}),
+    proxyStatus: () => null,
+    updateNotice: () => null,
+    macDirectLauncher: () => null,
+    isRemoteSsh: () => isRemote,
+    openManagementTab: () => {},
+    listExternalWorkers: async () => ({
+      ok: true,
+      codex: { available: remoteInstalled, models: [] },
+      providers: [],
+      localPluginVersion: '2.21.0-beta.8',
+      settings: remoteSettingsState,
+      remoteSetup: {
+        installed: remoteInstalled,
+        installMode: remoteInstalled ? 'standalone' : 'none',
+        runtimeVersion: remoteInstalled ? '2.21.0-beta.8' : '',
+        mcpConfigured: remoteInstalled,
+        hookConfigured: remoteInstalled,
+        wakeupSidecarConfigured: false,
+        dataDirConfigured: false,
+        skillConfigured: remoteInstalled,
+        settings: remoteSettingsState
+      }
+    }),
+    updateRemoteExternalSettings: async patch => {
+      remotePatches.push(patch);
+      remoteSettingsState = { ...remoteSettingsState, ...patch };
+      return { ok: true, settings: remoteSettingsState };
+    },
+    installRemoteExternalSubagents: async seed => {
+      assert.equal(Object.hasOwn(seed, 'externalPermission'), false);
+      assert.equal(Object.hasOwn(seed, 'externalAllowModelOverride'), false);
+      installCalls += 1;
+      remoteInstalled = true;
+      remoteSettingsState = { ...remoteSettingsState, ...seed, externalSubagents: true };
+      return {
+        ok: true,
+        localPluginVersion: '2.21.0-beta.8',
+        setup: {
+          installed: true,
+          installMode: 'standalone',
+          runtimeVersion: '2.21.0-beta.8',
+          mcpConfigured: true,
+          hookConfigured: true,
+          skillConfigured: true,
+          settings: remoteSettingsState
+        }
+      };
+    },
+    uninstallRemoteExternalSubagents: async () => {
+      uninstallCalls += 1;
+      remoteInstalled = false;
+      remoteSettingsState = { ...remoteSettingsState, externalSubagents: false };
+      return { ok: true, setup: { installed: false, installMode: 'none', settings: remoteSettingsState } };
+    },
+    change: async patch => { localChanges.push(patch); opts = { ...opts, ...patch }; }
+  });
+  const renderTree = (node, path = 'root') => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map((child, idx) => renderTree(child, `${path}.${idx}`));
+    if (typeof node.type === 'function') {
+      const key = `${path}:${node.type.name || 'fn'}`;
+      if (!hookStore.has(key)) hookStore.set(key, []);
+      const prevHooks = curHooks, prevIdx = stateIdx;
+      curHooks = hookStore.get(key);
+      stateIdx = 0;
+      let out;
+      try { out = node.type({ ...node.props, children: node.children }); }
+      finally { curHooks = prevHooks; stateIdx = prevIdx; }
+      return renderTree(out, key);
+    }
+    return { ...node, children: (Array.isArray(node.children) ? node.children : [node.children]).map((child, idx) => renderTree(child, `${path}/${idx}`)) };
+  };
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const x of node) findAll(x, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    findAll(node.children, pred, out);
+    return out;
+  };
+  const findById = (node, id) => findAll(node, n => n.props?.['data-testid'] === id)[0] || null;
+
+  let tree = renderTree(React.createElement(panels.Settings));
+  findById(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = renderTree(React.createElement(panels.Settings));
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+
+  // Uninstalled SSH host shows deploy entry and hides config rows until user consents
+  assert.ok(findById(tree, 'agy-setting-row-externalRemoteSetup'));
+  assert.equal(findById(tree, 'agy-setting-row-externalWorkerTarget'), null);
+  assert.equal(installCalls, 0);
+
+  // Clicking Deploy opens consent modal without deploying immediately
+  findById(tree, 'agy-setting-external-remote-install').props.onClick();
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.ok(findById(tree, 'agy-external-remote-consent-dialog'));
+  assert.match(JSON.stringify(tree), /agy-powertools-wakeup/);
+  assert.match(JSON.stringify(tree), /agy-powertools-data/);
+  assert.equal(installCalls, 0);
+
+  // Confirming deploys remote runtime and unlocks remote settings rows
+  findById(tree, 'agy-external-remote-consent-confirm').props.onClick();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.equal(installCalls, 1);
+  assert.ok(findById(tree, 'agy-setting-row-externalWorkerTarget'));
+  assert.ok(findById(tree, 'agy-setting-row-externalRemoteSync'), 'a missing wakeup Sidecar should offer remote sync');
+  assert.ok(findById(tree, 'agy-setting-row-externalPermission'));
+  assert.ok(findById(tree, 'agy-setting-row-externalAllowModelOverride'));
+  assert.ok(findById(tree, 'agy-setting-external-remote-uninstall'));
+
+  // Toggling override in SSH mode updates remote settings, not local settings
+  findById(tree, 'agy-setting-externalAllowModelOverride').props.onCheckedChange(true);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(JSON.parse(JSON.stringify(remotePatches)), [{ externalAllowModelOverride: true }]);
+  assert.equal(localChanges.length, 0);
+
+  // Re-enabling after reopening Settings (before remoteSetup finishes loading) must still sync externalSubagents:true to remote
+  let toggleOpts = { enabled: true, language: 'zh-CN', externalSubagents: false, externalPermission: 'read-only' };
+  const toggleLocalChanges = [];
+  const toggleRemoteCalls = [];
+  let toggleRemoteSettings = { enabled: true, externalSubagents: false, externalPermission: 'read-only' };
+  const toggleHookStore = new Map();
+  let tCurHooks = null, tStateIdx = 0;
+  const toggleReact = {
+    Fragment: Symbol.for('react.fragment'),
+    createElement(type, props, ...children) {
+      return { type, props: props || {}, children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false) };
+    },
+    useState(init) {
+      const i = tStateIdx++;
+      if (!(i in tCurHooks)) tCurHooks[i] = typeof init === 'function' ? init() : init;
+      const hooks = tCurHooks;
+      return [hooks[i], v => { hooks[i] = typeof v === 'function' ? v(hooks[i]) : v; }];
+    },
+    useMemo(fn) { return fn(); },
+    useRef(init) {
+      const i = tStateIdx++;
+      if (!(i in tCurHooks)) tCurHooks[i] = { current: init };
+      return tCurHooks[i];
+    },
+    useEffect(fn, deps) {
+      const i = tStateIdx++;
+      const prev = tCurHooks[i];
+      const changed = !prev || !deps || deps.length !== prev.length || deps.some((d, idx) => d !== prev[idx]);
+      if (changed) { tCurHooks[i] = deps ? [...deps] : null; fn(); }
+    },
+    useLayoutEffect() {},
+    useSyncExternalStore: (_, getSnap) => getSnap()
+  };
+  const toggleCtx = vm.createContext({
+    React: toggleReact,
+    Intl,
+    URL,
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: {
+      createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+      head: { append() {} },
+      body: {},
+      documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {}, getPropertyValue: () => '' } },
+      createTreeWalker: () => ({ nextNode: () => null }),
+      querySelector: () => null,
+      querySelectorAll: () => []
+    },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    __agyToZhTw: toZhTw,
+    __agyDashboard: {
+      dateRange: () => ({ preset: 'weeklyQuota', start: 0, end: 1 }),
+      summarizeRequests: () => ({ requests: [], success: 0, errors: 0, tokens: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, cost: 0, priced: 0, points: [], models: [] }),
+      distributionModels: () => [],
+      subscriptionIdentity: () => ({ family: 'pro', style: 'pro', label: 'Pro' }),
+      annotateCacheAnomalies: () => new Map()
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    Uy: props => ({ type: 'button', props, children: props.children || [] }),
+    Sy: 'tooltip',
+    dq: ({ name }) => ({ type: 'icon', props: { name }, children: [] }),
+    HC: ({ children }) => ({ type: 'popover', props: {}, children }),
+    IC: ({ children }) => ({ type: 'popover-trigger', props: {}, children }),
+    JC: props => ({ type: 'popover-content', props, children: props.children || [] }),
+    kT: ({ children }) => ({ type: 'select', props: {}, children }),
+    lT: ({ children }) => ({ type: 'select-trigger', props: {}, children }),
+    mT: ({ children }) => ({ type: 'select-menu', props: {}, children }),
+    nT: props => ({ type: 'select-item', props, children: props.children || [] }),
+    VP: props => ({ type: 'section', props, children: props.children || [] }),
+    TP: ({ children }) => ({ type: 'card', props: {}, children }),
+    UP: props => ({ type: 'row', props, children: [props.label, props.description, props.rightElement, props.extraContent] }),
+    XP: props => ({ type: 'switch', props, children: [] })
+  });
+  vm.runInContext(i18nCode, toggleCtx);
+  vm.runInContext(panelsCode, toggleCtx);
+  let resolveSlowCatalog = null;
+  const togglePanels = toggleCtx.__agyPanels({
+    t: s => s,
+    options: () => toggleOpts,
+    revision: () => 1,
+    subscribe: () => () => {},
+    fxRate: () => 6.7,
+    capabilities: () => ({}),
+    settingsError: () => '',
+    customFontError: () => '',
+    customFontNotice: () => '',
+    fontInfo: () => ({}),
+    proxyStatus: () => null,
+    updateNotice: () => null,
+    macDirectLauncher: () => null,
+    isRemoteSsh: () => true,
+    openManagementTab: () => {},
+    listExternalWorkers: () => new Promise(r => { resolveSlowCatalog = r; }),
+    updateRemoteExternalSettings: async (patch, patchOpts) => {
+      toggleRemoteCalls.push({ patch, patchOpts });
+      toggleRemoteSettings = { ...toggleRemoteSettings, ...patch };
+      return {
+        ok: true,
+        settings: toggleRemoteSettings,
+        remoteSetup: { installed: true, installMode: 'standalone', runtimeVersion: '2.21.0-beta.8', mcpConfigured: true, hookConfigured: true, skillConfigured: true, settings: toggleRemoteSettings }
+      };
+    },
+    change: async patch => { toggleLocalChanges.push(patch); toggleOpts = { ...toggleOpts, ...patch }; }
+  });
+  const renderToggleTree = (node, path = 'root') => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map((child, idx) => renderToggleTree(child, `${path}.${idx}`));
+    if (typeof node.type === 'function') {
+      const key = `${path}:${node.type.name || 'fn'}`;
+      if (!toggleHookStore.has(key)) toggleHookStore.set(key, []);
+      const prevHooks = tCurHooks, prevIdx = tStateIdx;
+      tCurHooks = toggleHookStore.get(key);
+      tStateIdx = 0;
+      let out;
+      try { out = node.type({ ...node.props, children: node.children }); }
+      finally { tCurHooks = prevHooks; tStateIdx = prevIdx; }
+      return renderToggleTree(out, key);
+    }
+    return { ...node, children: (Array.isArray(node.children) ? node.children : [node.children]).map((child, idx) => renderToggleTree(child, `${path}/${idx}`)) };
+  };
+  let toggleTree = renderToggleTree(toggleReact.createElement(togglePanels.Settings));
+  findById(toggleTree, 'agy-settings-cat-beta').props.onClick();
+  toggleTree = renderToggleTree(toggleReact.createElement(togglePanels.Settings));
+  // Click enable while remoteSetup is still null (before fetchCatalog has run)
+  findById(toggleTree, 'agy-setting-externalSubagents').props.onCheckedChange(true);
+  await new Promise(r => setImmediate(r));
+  toggleTree = renderToggleTree(toggleReact.createElement(togglePanels.Settings));
+  assert.equal(toggleRemoteCalls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(toggleRemoteCalls[0])), { patch: { externalSubagents: true }, patchOpts: { onlyIfInstalled: true } });
+  // Stale catalog response carrying externalSubagents:false (e.g. raced before remote write) must be reflected cleanly if settled after patch
+  resolveSlowCatalog?.({
+    ok: true,
+    codex: { available: true, models: [] },
+    providers: [],
+    settings: { ...toggleRemoteSettings },
+    remoteSetup: { installed: true, installMode: 'standalone', runtimeVersion: '2.21.0-beta.8', mcpConfigured: true, hookConfigured: true, skillConfigured: true, settings: { ...toggleRemoteSettings } }
+  });
+  await new Promise(r => setImmediate(r));
+  toggleTree = renderToggleTree(toggleReact.createElement(togglePanels.Settings));
+  assert.equal(findById(toggleTree, 'agy-setting-row-externalRemoteDisabled'), null);
+  togglePanels.dispose();
+
+  // Local mode keeps normal settings without remote deploy/remove controls
+  isRemote = false;
+  tree = renderTree(React.createElement(panels.Settings));
+  assert.equal(findById(tree, 'agy-setting-row-externalRemoteSetup'), null);
+  assert.equal(findById(tree, 'agy-setting-external-remote-uninstall'), null);
+  assert.equal(uninstallCalls, 0);
+});
+
+test('SubagentWorkspaceView in SSH mode renders docked detail and uses remote configuredPermission ceiling', async () => {
+  const i18nCode = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
+  const panelsCode = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  const opts = { enabled: true, language: 'zh-CN', externalSubagents: true, externalPermission: 'read-only' };
+  const sentMessages = [];
+  const hookStore = new Map();
+  let curHooks = null;
+  let stateIdx = 0;
+  const React = {
+    Fragment: Symbol.for('react.fragment'),
+    createElement(type, props, ...children) {
+      return { type, props: props || {}, children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false) };
+    },
+    useState(init) {
+      const i = stateIdx++;
+      if (!(i in curHooks)) curHooks[i] = typeof init === 'function' ? init() : init;
+      const hooks = curHooks;
+      return [hooks[i], v => { hooks[i] = typeof v === 'function' ? v(hooks[i]) : v; }];
+    },
+    useMemo(fn) { return fn(); },
+    useRef(init) {
+      const i = stateIdx++;
+      if (!(i in curHooks)) curHooks[i] = { current: init };
+      return curHooks[i];
+    },
+    useEffect(fn, deps) {
+      const i = stateIdx++;
+      const prev = curHooks[i];
+      const changed = !prev || !deps || deps.length !== prev.length || deps.some((d, idx) => d !== prev[idx]);
+      if (changed) { curHooks[i] = deps ? [...deps] : null; fn(); }
+    },
+    useLayoutEffect() {},
+    useSyncExternalStore: (_, getSnap) => getSnap()
+  };
+  const ctx = vm.createContext({
+    React,
+    Intl,
+    URL,
+    window: { addEventListener() {}, removeEventListener() {}, innerWidth: 1200, innerHeight: 800 },
+    document: {
+      createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+      head: { append() {} },
+      body: {},
+      documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {}, getPropertyValue: () => '' } },
+      addEventListener() {},
+      removeEventListener() {},
+      createTreeWalker: () => ({ nextNode: () => null }),
+      querySelector: () => null,
+      querySelectorAll: () => []
+    },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    __agyToZhTw: toZhTw,
+    __agyDashboard: {
+      dateRange: () => ({ preset: 'weeklyQuota', start: 0, end: 1 }),
+      summarizeRequests: () => ({ requests: [], success: 0, errors: 0, tokens: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, cost: 0, priced: 0, points: [], models: [] }),
+      distributionModels: () => [],
+      subscriptionIdentity: () => ({ family: 'pro', style: 'pro', label: 'Pro' }),
+      annotateCacheAnomalies: () => new Map()
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    Uy: props => ({ type: 'button', props, children: props.children || [] }),
+    Sy: 'tooltip',
+    dq: ({ name }) => ({ type: 'icon', props: { name }, children: [] }),
+    HC: ({ children }) => ({ type: 'popover', props: {}, children }),
+    IC: ({ children }) => ({ type: 'popover-trigger', props: {}, children }),
+    JC: props => ({ type: 'popover-content', props, children: props.children || [] }),
+    kT: ({ children }) => ({ type: 'select', props: {}, children }),
+    lT: ({ children }) => ({ type: 'select-trigger', props: {}, children }),
+    mT: ({ children }) => ({ type: 'select-menu', props: {}, children }),
+    nT: props => ({ type: 'select-item', props, children: props.children || [] }),
+    VP: props => ({ type: 'section', props, children: props.children || [] }),
+    TP: ({ children }) => ({ type: 'card', props: {}, children }),
+    UP: props => ({ type: 'row', props, children: [props.label, props.description, props.rightElement, props.extraContent] }),
+    XP: props => ({ type: 'switch', props, children: [] })
+  });
+  vm.runInContext(i18nCode, ctx);
+  vm.runInContext(panelsCode, ctx);
+  const workerSummary = {
+    sessionId: 'codex_ssh_1',
+    parentConversationId: 'conv-ssh-1',
+    backend: 'codex',
+    model: 'gpt-6.2-sol',
+    role: 'Codex Test Worker',
+    status: 'completed',
+    permission: 'read-only',
+    updatedAt: Date.now()
+  };
+  const workerDetail = {
+    ...workerSummary,
+    turns: [{ id: 'turn-1', prompt: 'hello remote', finalText: 'remote ok', steps: [] }]
+  };
+  const panels = ctx.__agyPanels({
+    t: s => s,
+    options: () => opts,
+    revision: () => 1,
+    subscribe: () => () => {},
+    fxRate: () => 6.7,
+    capabilities: () => ({}),
+    isRemoteSsh: () => true,
+    currentConversationId: () => 'conv-ssh-1',
+    externalWorkers: () => ({ active: [], recent: [workerSummary], configuredPermission: 'full-access' }),
+    getExternalWorkerStatus: async () => ({
+      ok: true,
+      active: [],
+      recent: [workerSummary],
+      totalActiveCount: 0,
+      totalRecentCount: 1,
+      configuredPermission: 'full-access'
+    }),
+    getExternalWorkerDetail: async () => ({ ok: true, session: workerDetail }),
+    sendExternalWorkerMessage: async (sessionId, prompt, permission) => {
+      sentMessages.push({ sessionId, prompt, permission });
+      return { ok: true, started: true, sessionId };
+    }
+  });
+  const renderTree = (node, path = 'root') => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map((child, idx) => renderTree(child, `${path}.${idx}`));
+    if (typeof node.type === 'function') {
+      const key = `${path}:${node.type.name || 'fn'}`;
+      if (!hookStore.has(key)) hookStore.set(key, []);
+      const prevHooks = curHooks, prevIdx = stateIdx;
+      curHooks = hookStore.get(key);
+      stateIdx = 0;
+      let out;
+      try { out = node.type({ ...node.props, children: node.children }); }
+      finally { curHooks = prevHooks; stateIdx = prevIdx; }
+      return renderTree(out, key);
+    }
+    return { ...node, children: (Array.isArray(node.children) ? node.children : [node.children]).map((child, idx) => renderTree(child, `${path}/${idx}`)) };
+  };
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const x of node) findAll(x, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    findAll(node.children, pred, out);
+    return out;
+  };
+  const findById = (node, id) => findAll(node, n => n.props?.['data-testid'] === id)[0] || null;
+
+  let tree = renderTree(React.createElement(panels.SubagentWorkspaceView, {
+    mode: 'docked',
+    initialSessionId: 'codex_ssh_1',
+    conversationId: 'conv-ssh-1'
+  }));
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.SubagentWorkspaceView, {
+    mode: 'docked',
+    initialSessionId: 'codex_ssh_1',
+    conversationId: 'conv-ssh-1'
+  }));
+
+  assert.ok(findById(tree, 'agy-subagent-workspace'));
+  assert.ok(findById(tree, 'agy-subws-turn-0'));
+  const fullAccessOption = findById(tree, 'agy-subws-perm-option-full-access');
+  assert.ok(fullAccessOption);
+  assert.equal(fullAccessOption.props.disabled, false, 'remote configuredPermission=full-access must override local read-only ceiling');
+
+  fullAccessOption.props.onClick();
+  tree = renderTree(React.createElement(panels.SubagentWorkspaceView, {
+    mode: 'docked',
+    initialSessionId: 'codex_ssh_1',
+    conversationId: 'conv-ssh-1'
+  }));
+  const input = findById(tree, 'agy-ext-subagent-input');
+  assert.ok(input);
+  input.props.onChange({ target: { value: 'follow up check', style: {} } });
+  tree = renderTree(React.createElement(panels.SubagentWorkspaceView, {
+    mode: 'docked',
+    initialSessionId: 'codex_ssh_1',
+    conversationId: 'conv-ssh-1'
+  }));
+  await findById(tree, 'agy-ext-subagent-send').props.onClick();
+  assert.deepEqual(JSON.parse(JSON.stringify(sentMessages)), [
+    { sessionId: 'codex_ssh_1', prompt: 'follow up check', permission: 'full-access' }
+  ]);
+  panels.dispose();
+});
+
+test('SubagentWorkspaceView in SSH mode never leaks local full-access ceiling when remote configuredPermission is missing', async () => {
+  const i18nCode = readFileSync(new URL('../lib/native-i18n.js', import.meta.url), 'utf8');
+  const panelsCode = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  const opts = { enabled: true, language: 'zh-CN', externalSubagents: true, externalPermission: 'full-access' };
+  const hookStore = new Map();
+  let curHooks = null;
+  let stateIdx = 0;
+  const React = {
+    Fragment: Symbol.for('react.fragment'),
+    createElement(type, props, ...children) {
+      return { type, props: props || {}, children: children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false) };
+    },
+    useState(init) {
+      const i = stateIdx++;
+      if (!(i in curHooks)) curHooks[i] = typeof init === 'function' ? init() : init;
+      const hooks = curHooks;
+      return [hooks[i], v => { hooks[i] = typeof v === 'function' ? v(hooks[i]) : v; }];
+    },
+    useMemo(fn) { return fn(); },
+    useRef(init) {
+      const i = stateIdx++;
+      if (!(i in curHooks)) curHooks[i] = { current: init };
+      return curHooks[i];
+    },
+    useEffect(fn, deps) {
+      const i = stateIdx++;
+      const prev = curHooks[i];
+      const changed = !prev || !deps || deps.length !== prev.length || deps.some((d, idx) => d !== prev[idx]);
+      if (changed) { curHooks[i] = deps ? [...deps] : null; fn(); }
+    },
+    useLayoutEffect() {},
+    useSyncExternalStore: (_, getSnap) => getSnap()
+  };
+  const ctx = vm.createContext({
+    React,
+    Intl,
+    URL,
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: {
+      createElement: () => ({ dataset: {}, textContent: '', remove() {} }),
+      head: { append() {} },
+      body: {},
+      documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {}, getPropertyValue: () => '' } },
+      createTreeWalker: () => ({ nextNode: () => null }),
+      querySelector: () => null,
+      querySelectorAll: () => []
+    },
+    NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    __agyToZhTw: toZhTw,
+    __agyDashboard: {
+      dateRange: () => ({ preset: 'weeklyQuota', start: 0, end: 1 }),
+      summarizeRequests: () => ({ requests: [], success: 0, errors: 0, tokens: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, cost: 0, priced: 0, points: [], models: [] }),
+      distributionModels: () => [],
+      subscriptionIdentity: () => ({ family: 'pro', style: 'pro', label: 'Pro' }),
+      annotateCacheAnomalies: () => new Map()
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    Uy: props => ({ type: 'button', props, children: props.children || [] }),
+    Sy: 'tooltip',
+    dq: ({ name }) => ({ type: 'icon', props: { name }, children: [] }),
+    HC: ({ children }) => ({ type: 'popover', props: {}, children }),
+    IC: ({ children }) => ({ type: 'popover-trigger', props: {}, children }),
+    JC: props => ({ type: 'popover-content', props, children: props.children || [] }),
+    kT: ({ children }) => ({ type: 'select', props: {}, children }),
+    lT: ({ children }) => ({ type: 'select-trigger', props: {}, children }),
+    mT: ({ children }) => ({ type: 'select-menu', props: {}, children }),
+    nT: props => ({ type: 'select-item', props, children: props.children || [] }),
+    VP: props => ({ type: 'section', props, children: props.children || [] }),
+    TP: ({ children }) => ({ type: 'card', props: {}, children }),
+    UP: props => ({ type: 'row', props, children: [props.label, props.description, props.rightElement, props.extraContent] }),
+    XP: props => ({ type: 'switch', props, children: [] })
+  });
+  vm.runInContext(i18nCode, ctx);
+  vm.runInContext(panelsCode, ctx);
+  const workerSummary = {
+    sessionId: 'codex_ssh_iso',
+    parentConversationId: 'conv-ssh-iso',
+    backend: 'codex',
+    model: 'gpt-6.2-sol',
+    role: 'Codex Iso Worker',
+    status: 'completed',
+    permission: 'read-only',
+    updatedAt: Date.now()
+  };
+  const panels = ctx.__agyPanels({
+    t: s => s,
+    options: () => opts,
+    revision: () => 1,
+    subscribe: () => () => {},
+    fxRate: () => 6.7,
+    capabilities: () => ({}),
+    isRemoteSsh: () => true,
+    currentConversationId: () => 'conv-ssh-iso',
+    externalWorkers: () => ({ active: [], recent: [workerSummary] }),
+    getExternalWorkerStatus: async () => ({
+      ok: true,
+      active: [],
+      recent: [workerSummary],
+      totalActiveCount: 0,
+      totalRecentCount: 1
+    }),
+    getExternalWorkerDetail: async () => ({ ok: true, session: { ...workerSummary, turns: [] } })
+  });
+  const renderTree = (node, path = 'root') => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map((child, idx) => renderTree(child, `${path}.${idx}`));
+    if (typeof node.type === 'function') {
+      const key = `${path}:${node.type.name || 'fn'}`;
+      if (!hookStore.has(key)) hookStore.set(key, []);
+      const prevHooks = curHooks, prevIdx = stateIdx;
+      curHooks = hookStore.get(key);
+      stateIdx = 0;
+      let out;
+      try { out = node.type({ ...node.props, children: node.children }); }
+      finally { curHooks = prevHooks; stateIdx = prevIdx; }
+      return renderTree(out, key);
+    }
+    return { ...node, children: (Array.isArray(node.children) ? node.children : [node.children]).map((child, idx) => renderTree(child, `${path}/${idx}`)) };
+  };
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const x of node) findAll(x, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    findAll(node.children, pred, out);
+    return out;
+  };
+  const findById = (node, id) => findAll(node, n => n.props?.['data-testid'] === id)[0] || null;
+
+  let tree = renderTree(React.createElement(panels.SubagentWorkspaceView, {
+    mode: 'docked',
+    initialSessionId: 'codex_ssh_iso',
+    conversationId: 'conv-ssh-iso'
+  }));
+  await new Promise(r => setImmediate(r));
+  tree = renderTree(React.createElement(panels.SubagentWorkspaceView, {
+    mode: 'docked',
+    initialSessionId: 'codex_ssh_iso',
+    conversationId: 'conv-ssh-iso'
+  }));
+  assert.equal(findById(tree, 'agy-subws-perm-option-workspace-write').props.disabled, true);
+  assert.equal(findById(tree, 'agy-subws-perm-option-full-access').props.disabled, true);
+  panels.dispose();
 });

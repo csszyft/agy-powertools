@@ -327,6 +327,27 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.21.0-beta.12
+
+**Nouveautés**
+- **ssh** Déployer et exécuter des sous-agents externes de bout en bout sur un hôte SSH distant avec confirmation explicite, permissions en lecture seule par défaut, synchronisation et suppression en un clic (PR #644)
+- **ssh** Ajouter un réglage local de chemin du client SSH visible uniquement en SSH et WSL, exclu de la synchronisation multi-appareils (#672, PR #688)
+- **plugins** Ajouter Overview Memo (bloc-notes local dans le panneau Aperçu) au répertoire des extensions communautaires (PR #643)
+
+**Corrections**
+- **update** Permettre au sidecar de vérifier et d'installer automatiquement une mise à jour compatible de même version majeure en cas d'échec d'injection après une mise à niveau du client, avec temporisation et protection persistante contre les boucles (PR #667)
+- **accounts** Prendre en charge l'import et l'export des identifiants unifiés Antigravity 2.40+ et permettre l'adoption explicite du compte système actif après un changement externe (#668, PR #669)
+- **accounts** Synchroniser le compte Antigravity sélectionné dans Orca après un changement afin d'éviter qu'Orca ne restaure l'ancien compte (#675, PR #676)
+- **ssh** Lire le script d'interface par morceaux sur les fenêtres SSH et WSL2 tout en conservant l'erreur initiale pour éviter les coupures liées à la taille du message (#672, PR #686)
+- **sidebar** Corriger l'application de la limite d'affichage des conversations par projet et la détection localisée de la barre latérale, en réinitialisant les groupes développés lors d'un changement (#671, PR #674)
+- **composer** Réessayer la lecture des transcriptions différées en fin de tour pour déclencher la prédiction d'intention sans bloquer le focus ni utiliser le tour précédent (#677, PR #687)
+- **subagents** Rétablir le basculement automatique du champ de tokens OpenAI, conserver les erreurs 429 et d'authentification sur les requêtes avec images, et corriger le proxy Claude (#680, PR #683)
+- **translation** Interrompre immédiatement les tâches parallèles restantes en cas d'échec d'un lot de traduction IA et compter toutes les lettres Unicode dans les titres (#681, PR #684)
+- **sync** Corriger le filtrage des répertoires supplémentaires, la réinitialisation du délai de rafraîchissement, la course entre arrêt et attachement, et le nettoyage de dossiers non vides sous Windows (#682, PR #685)
+- **windows** Analyser aussi les bureaux redirigés, dossiers publics et dossiers de démarrage pour les raccourcis Windows, et ne retirer lors de la restauration que les options ajoutées par Powertools (#547, PR #690)
+- **perf** Réutiliser le résultat inchangé du tableau de bord après expiration du cache pour éviter de reconstruire inutilement les caches en aval (#679)
+- **perf** Libérer les étiquettes de durée détachées, cibler les analyses du menu de prompts et du repli automatique, et lire les derniers tours en ordre inverse pour la prédiction (#678)
+
 ### v2.21.0-beta.11
 
 **Nouveautés**
@@ -354,6 +375,9 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **native** Prise en charge d'Antigravity 2.41.0 et 2.41.1, corrigeant les infobulles et la liste des conversations dans la barre latérale qui empêchaient l'interface du plugin de se charger (#648, #660, PR #651, PR #653)
 - **stability** Arrête la réinjection répétée du script d'interface après une erreur de compatibilité afin d'éviter la hausse continue de la mémoire ou les plantages (#661, PR #662)
 
+<details>
+<summary>v2.21.0-beta.9 / v2.20.0</summary>
+
 ### v2.21.0-beta.9
 
 **Nouveautés**
@@ -362,9 +386,6 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 **Corrections**
 - **macos** Conserver les paramètres de débogage et de proxy lors du redémarrage automatique ou du changement de compte sur macOS afin d'éviter les redémarrages répétés (#623)
 - **perf** Mettre en pause l'animation lumineuse du champ de saisie lorsque l'onglet est masqué, hors écran ou inactif, et respecter la limite d'images par seconde pour réduire la charge GPU (#625)
-
-<details>
-<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 

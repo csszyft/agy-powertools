@@ -1864,3 +1864,106 @@ test('Issue #454 & #461: non-ASCII home supports occupied in-place update, beta 
     s.clean();
   }
 });
+
+test('Issue #682: in-place synchronize prune tolerates nested ENOTEMPTY directories and persistently locked files while pruning unlocked obsolete entries', async t => {
+  const s = sandbox();
+  t.after(s.clean);
+  const paths = maintenancePaths(s.home);
+  const id = '11111111-2222-3333-4444-555555555555';
+  const marker = join(paths.data, 'install-recovery.json');
+  const backup = join(paths.data, 'backups', id, 'plugin');
+  atomicJson(paths.config, { plugins: { 'agy-powertools': { enabled: true } } });
+  atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: newer.version });
+  mkdirSync(join(paths.installed, 'obsolete-nested', 'deep', 'locked-dir'), { recursive: true });
+  writeFileSync(join(paths.installed, 'obsolete-nested', 'deep', 'unlocked.txt'), 'unlocked');
+  writeFileSync(join(paths.installed, 'obsolete-nested', 'deep', 'locked-dir', 'locked.txt'), 'locked');
+  writeFileSync(join(paths.installed, 'obsolete-nested', 'locked-inner-file.txt'), 'locked-inner');
+  writeFileSync(join(paths.installed, 'obsolete-locked-file.txt'), 'locked');
+  mkdirSync(join(paths.installed, 'obsolete-unlocked'), { recursive: true });
+  writeFileSync(join(paths.installed, 'obsolete-unlocked', 'old.txt'), 'old');
+  atomicJson(join(backup, 'plugin.json'), { name: 'agy-powertools', version: older.version });
+  writeFileSync(join(backup, 'previous.txt'), 'previous');
+  atomicJson(marker, {
+    id,
+    previous: { enabled: true },
+    replacement: 'in-place',
+    hadInstallation: true,
+    phase: 'verifying'
+  });
+
+  const lockedFile = join(paths.installed, 'obsolete-locked-file.txt');
+  const lockedInnerFile = join(paths.installed, 'obsolete-nested', 'locked-inner-file.txt');
+  const lockedNestedFile = join(paths.installed, 'obsolete-nested', 'deep', 'locked-dir', 'locked.txt');
+  const lockedNestedDir = join(paths.installed, 'obsolete-nested', 'deep');
+  const lockedOuterDir = join(paths.installed, 'obsolete-nested');
+  const nativeUnlink = fs.unlinkSync;
+  const nativeRmdir = fs.rmdirSync;
+  const unlinkCalls = [];
+  const unlinkMock = t.mock.method(fs, 'unlinkSync', target => {
+    unlinkCalls.push(target);
+    if (target === lockedFile) throw Object.assign(Error('locked file EBUSY'), { code: 'EBUSY' });
+    if (target === lockedInnerFile) throw Object.assign(Error('locked file EPERM'), { code: 'EPERM' });
+    if (target === lockedNestedFile) throw Object.assign(Error('locked file EBUSY'), { code: 'EBUSY' });
+    return nativeUnlink(target);
+  });
+  const rmdirMock = t.mock.method(fs, 'rmdirSync', target => {
+    if (target === lockedNestedDir || target === lockedOuterDir) {
+      throw Object.assign(Error('directory not empty'), { code: 'ENOTEMPTY' });
+    }
+    return nativeRmdir(target);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(await recoverInterruptedInstall(paths, { stop: async () => {} }), true);
+    assert.equal(existsSync(marker), false);
+    assert.equal(JSON.parse(readFileSync(join(paths.installed, 'plugin.json'), 'utf8')).version, older.version);
+    assert.equal(readFileSync(join(paths.installed, 'previous.txt'), 'utf8'), 'previous');
+    assert.equal(existsSync(join(paths.installed, 'obsolete-unlocked')), false);
+    assert.equal(existsSync(join(paths.installed, 'obsolete-nested', 'deep', 'unlocked.txt')), false);
+    assert.equal(existsSync(lockedFile), true);
+    assert.equal(existsSync(lockedInnerFile), true);
+    assert.equal(existsSync(lockedNestedFile), true);
+    assert.ok(unlinkCalls.filter(target => target === lockedFile).length >= 3, 'locked unlink must be retried before tolerating persistent locks');
+  } finally {
+    unlinkMock.mock.restore();
+    rmdirMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('Issue #682: in-place synchronize prune still rethrows non-retryable unlink errors', async t => {
+  const s = sandbox();
+  t.after(s.clean);
+  const paths = maintenancePaths(s.home);
+  const id = '11111111-2222-3333-4444-555555555555';
+  const marker = join(paths.data, 'install-recovery.json');
+  const backup = join(paths.data, 'backups', id, 'plugin');
+  atomicJson(paths.config, { plugins: { 'agy-powertools': { enabled: true } } });
+  atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: newer.version });
+  writeFileSync(join(paths.installed, 'obsolete-bad.txt'), 'bad');
+  atomicJson(join(backup, 'plugin.json'), { name: 'agy-powertools', version: older.version });
+  atomicJson(marker, {
+    id,
+    previous: { enabled: true },
+    replacement: 'in-place',
+    hadInstallation: true,
+    phase: 'verifying'
+  });
+  const badFile = join(paths.installed, 'obsolete-bad.txt');
+  const nativeUnlink = fs.unlinkSync;
+  const unlinkMock = t.mock.method(fs, 'unlinkSync', target => {
+    if (target === badFile) throw Object.assign(Error('io failure'), { code: 'EIO' });
+    return nativeUnlink(target);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(
+      () => recoverInterruptedInstall(paths, { stop: async () => {} }),
+      error => error?.code === 'EIO'
+    );
+    assert.equal(existsSync(marker), true);
+  } finally {
+    unlinkMock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});

@@ -98,7 +98,8 @@ try {
   const { createExternalAgentService, runDirectWorker } = await load('external-agent.mjs');
   const dataDir = join(sandbox, 'data');
   const agentCode = readFileSync(join(plugin, 'lib/external-agent.mjs'), 'utf8');
-  const hasLiveStatusDir = agentCode.includes('function liveStatusDirPath(');
+  const hasLiveStatusDir = agentCode.includes('function liveStatusDirPath(')
+    || (agentCode.includes("from './external-worker-store.mjs'") && agentCode.includes('liveStatusDirPath'));
   const workerDir = join(dataDir, 'external-workers');
   const sessions = join(workerDir, 'sessions');
   mkdirSync(sessions, { recursive: true });
@@ -260,8 +261,9 @@ try {
   assert.equal(modelCtxMod.estimateModelContextWindow('deepseek-v4.1-flash'), 1_000_000, 'DeepSeek V4 上下文估算应为 1M');
   const extAgentMod = await load('external-agent.mjs');
   assert.equal(extAgentMod.DEFAULT_WORKER_TIMEOUT_MS, 0, 'DEFAULT_WORKER_TIMEOUT_MS 应默认无总超时上限');
-  assert.match(agentCode, /\bexport const DEFAULT_MAX_STEPS\s*=\s*0\s*;|DEFAULT_MAX_STEPS\s*=\s*0\s*;/);
-  assert.doesNotMatch(agentCode, /\bHARD_MAX_STEPS\b/);
+  const storeCode = existsSync(join(plugin, 'lib/external-worker-store.mjs')) ? readFileSync(join(plugin, 'lib/external-worker-store.mjs'), 'utf8') : '';
+  assert.match(agentCode + '\n' + storeCode, /\bexport const DEFAULT_MAX_STEPS\s*=\s*0\s*;|DEFAULT_MAX_STEPS\s*=\s*0\s*;/);
+  assert.doesNotMatch(agentCode + '\n' + storeCode, /\bHARD_MAX_STEPS\b/);
 
   const aiProviderCode = readFileSync(join(plugin, 'lib/ai-provider.mjs'), 'utf8');
   const codexBridgeCode = readFileSync(join(plugin, 'lib/codex-bridge.mjs'), 'utf8');

@@ -429,7 +429,8 @@ function sanitizePendingSwitch(value) {`],
     ['acct-switch-same-target', 'target.id === state.activeId && !state.pendingSwitch) {',
       'target.id === state.activeId && !state.pendingSwitch && !forceOverridePending) {'],
     ['acct-switch-pending-override', `      const hasLivePendingSwitch = deferredRestore ? hasLiveDeferredSwitch(state, ts)
-        : Boolean(state.pendingSwitch && ts - state.pendingSwitch.atMs < PENDING_SWITCH_TTL_MS);`,
+        : Boolean(state.pendingSwitch && ts - state.pendingSwitch.atMs < PENDING_SWITCH_TTL_MS);
+      if (deferredRestore && hasLivePendingSwitch) {`,
       `      const hadPendingSwitch = Boolean(state.pendingSwitch);
       const canOverridePending = Boolean(forceOverridePending === true || isPendingSwitchLaunched(state.pendingSwitch));
       let hasLivePendingSwitch = deferredRestore ? hasLiveDeferredSwitch(state, ts)
@@ -437,7 +438,8 @@ function sanitizePendingSwitch(value) {`],
       if (hasLivePendingSwitch && canOverridePending) {
         state.pendingSwitch = null;
         hasLivePendingSwitch = false;
-      }`],
+      }
+      if (deferredRestore && hasLivePendingSwitch) {`],
     ['acct-switch-cooldown-failover', `      if (auto && state.lastAutoSwitchAtMs && ts - state.lastAutoSwitchAtMs < AUTO_SWITCH_COOLDOWN_MS) {
         throw new Error('自动切换冷却中');
       }`,
@@ -528,7 +530,33 @@ function nativeUi(text) {
       `        ...(typeof res.activeCredentialEmail === 'string' ? { activeCredentialEmail: res.activeCredentialEmail } : {}),
         ...(res.lastSwitch && typeof res.lastSwitch === 'object' ? { lastSwitch: res.lastSwitch } : {}),
         lastAutoSwitchAtMs: res.lastAutoSwitchAtMs,`],
-    ['ui-switch-override', /    async function switchAccount\(accountId(?:, \{ restorePrevious = false \} = \{\})?\)\{\r?\n      hideProxyBanner\(\);\r?\n      cancelAutoSwitch\(\);\r?\n      if \(switchingInProgress \|\| checkingSwitch\) throw new Error\(uiText\('正在切换账号，请稍候', 'An account switch is in progress'\)\);\r?\n      savePendingComposerDrafts\((\{ flushDisk: true \})?\);\r?\n      setSwitching\(true, \{ awaitingReply: true \}\);\r?\n      try \{\r?\n        const res=await request\((?:restorePrevious \? 'accounts\.restorePrevious' : 'accounts\.switch'|'accounts\.switch'),\{accountId,relaunch:true\}\);/,
+    ...(text.includes('async function runAccountTransition(method, params) {') ? [[
+      'ui-switch-override',
+      /    async function switchAccount\(accountId, \{ restorePrevious = false \} = \{\}\)\{\r?\n      return runAccountTransition\(restorePrevious \? 'accounts\.restorePrevious' : 'accounts\.switch', \{ accountId, relaunch: true \}\);\r?\n    \}\r?\n    async function adoptSystemAccount\(expectedEmail\)\{\r?\n      return runAccountTransition\('accounts\.adoptActive', \{ expectedEmail, relaunch: true \}\);\r?\n    \}\r?\n    async function runAccountTransition\(method, params\) \{\r?\n      hideProxyBanner\(\);\r?\n      cancelAutoSwitch\(\);\r?\n      if \(switchingInProgress \|\| checkingSwitch\) throw new Error\(uiText\('正在切换账号，请稍候', 'An account switch is in progress'\)\);\r?\n      savePendingComposerDrafts\((\{ flushDisk: true \})?\);\r?\n      setSwitching\(true, \{ awaitingReply: true \}\);\r?\n      try \{\r?\n        const res=await request\(method,params\);/,
+      (_m, draftArg = '') => `    ${marker}
+    async function switchAccount(accountId, { auto = false, forceOverridePending = false, restorePrevious = false } = {}){
+      return runAccountTransition(restorePrevious ? 'accounts.restorePrevious' : 'accounts.switch', {
+        accountId,
+        relaunch: true,
+        ...(auto === true ? { auto: true } : {}),
+        ...(forceOverridePending === true ? { forceOverridePending: true } : {})
+      });
+    }
+    async function adoptSystemAccount(expectedEmail){
+      return runAccountTransition('accounts.adoptActive', { expectedEmail, relaunch: true });
+    }
+    async function runAccountTransition(method, params) {
+      hideProxyBanner();
+      cancelAutoSwitch();
+      const forceOverride = params?.forceOverridePending === true;
+      if (switchingInProgress || (!forceOverride && checkingSwitch)) throw new Error(uiText('正在切换账号，请稍候', 'An account switch is in progress'));
+      savePendingComposerDrafts(${draftArg});
+      setSwitching(true, { awaitingReply: true });
+      try {
+        const res=await request(method,params);`
+    ]] : [[
+      'ui-switch-override',
+      /    async function switchAccount\(accountId(?:, \{ restorePrevious = false \} = \{\})?\)\{\r?\n      hideProxyBanner\(\);\r?\n      cancelAutoSwitch\(\);\r?\n      if \(switchingInProgress \|\| checkingSwitch\) throw new Error\(uiText\('正在切换账号，请稍候', 'An account switch is in progress'\)\);\r?\n      savePendingComposerDrafts\((\{ flushDisk: true \})?\);\r?\n      setSwitching\(true, \{ awaitingReply: true \}\);\r?\n      try \{\r?\n        const res=await request\((?:restorePrevious \? 'accounts\.restorePrevious' : 'accounts\.switch'|'accounts\.switch'),\{accountId,relaunch:true\}\);/,
       (_m, draftArg = '') => `    ${marker}
     async function switchAccount(accountId, { auto = false, forceOverridePending = false, restorePrevious = false } = {}){
       hideProxyBanner();
@@ -538,7 +566,8 @@ function nativeUi(text) {
       savePendingComposerDrafts(${draftArg});
       setSwitching(true, { awaitingReply: true });
       try {
-        const res=await request(restorePrevious ? 'accounts.restorePrevious' : 'accounts.switch',{accountId,relaunch:true,...(auto===true?{auto:true}:{}),...(forceOverride?{forceOverridePending:true}:{})});`],
+        const res=await request(restorePrevious ? 'accounts.restorePrevious' : 'accounts.switch',{accountId,relaunch:true,...(auto===true?{auto:true}:{}),...(forceOverride?{forceOverridePending:true}:{})});`
+    ]]),
     ['ui-root-tag-auth', "        const mount = document.createElement(['ext-aux-pane', 'composer-git'].includes(kind) ? 'div' : 'span');",
       "        const mount = document.createElement(['ext-aux-pane', 'composer-git', 'auth-screen-switcher'].includes(kind) ? 'div' : 'span');"],
     ['ui-root-class-auth', "        mount.className = kind === 'outline' ? 'contents' :",
@@ -573,7 +602,10 @@ function nativeUi(text) {
     ...(text.includes('if (previousAccount && document.body)') ? [
       ['ui-suppress-dup-prev-recovery', '      if (previousAccount && document.body) {',
         '      if (previousAccount && !authScreenActive && document.body) {']
-    ] : []),
+    ] : (text.includes('if ((previousAccount || recoveryMessage) && document.body)') ? [
+      ['ui-suppress-dup-prev-recovery', '      if ((previousAccount || recoveryMessage) && document.body) {',
+        '      if ((previousAccount || recoveryMessage) && !authScreenActive && document.body) {']
+    ] : [])),
     ['ui-refresh-unmount-auth', '        if (options.multiAccount && !accountsState && !loadingAccounts) void loadAccounts().catch(() => {});',
       `        if (options.multiAccount && !accountsState && !loadingAccounts) void loadAccounts().catch(() => {});
         if (roots.has('auth-screen-switcher') && (String(adapter.capabilities?.()?.email || '').trim() || document.querySelector('[data-testid="settings-button"]'))) {

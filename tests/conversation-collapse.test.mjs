@@ -453,6 +453,7 @@ test('autoExpandThinking expands collapsed triggers, re-expands on completion co
 
   view.append(mainTrigger, brokenTrigger, subagentWrap, sideWrap, ptWrap);
   h.boot();
+  await Promise.resolve();
 
   // Dedicated scoped observer connected with exact attributeFilter
   const obsList = h.viewObservers();
@@ -470,8 +471,9 @@ test('autoExpandThinking expands collapsed triggers, re-expands on completion co
 
   // Untrusted synthetic click does NOT record user collapse intent
   mainTrigger.dispatchEvent({ type: 'click', isTrusted: false, button: 0 });
-  // Native k0 auto-collapses mainTrigger when thinking completes -> immediately re-expanded synchronously
+  // Native k0 auto-collapses mainTrigger when thinking completes -> re-expanded on the next microtask
   mainTrigger.setAttribute('aria-expanded', 'false');
+  await Promise.resolve();
   assert.equal(mainTrigger.getAttribute('aria-expanded'), 'true');
   assert.equal(mainTrigger.clickCount, 2);
   // Broken trigger still was not clicked again on subsequent sync pass
@@ -486,6 +488,7 @@ test('autoExpandThinking expands collapsed triggers, re-expands on completion co
   h.userKeydown(mainTrigger, ' ');
   assert.equal(mainTrigger.getAttribute('aria-expanded'), 'true');
   mainTrigger.setAttribute('aria-expanded', 'false');
+  await Promise.resolve();
   assert.equal(mainTrigger.getAttribute('aria-expanded'), 'true');
   assert.equal(mainTrigger.clickCount, 3);
 
@@ -496,6 +499,7 @@ test('autoExpandThinking expands collapsed triggers, re-expands on completion co
   // New thinking trigger inserted later in streaming turn auto-expands immediately
   const laterTrigger = h.makeThinkingTrigger({ expanded: false });
   view.append(laterTrigger);
+  await Promise.resolve();
   assert.equal(laterTrigger.getAttribute('aria-expanded'), 'true');
 
   // Disabling toggle disconnects observer & listeners WITHOUT force-collapsing currently open blocks
@@ -555,6 +559,7 @@ test('autoCollapseMcpTools collapses completed cards, protects running/waiting/e
   );
 
   h.boot();
+  await Promise.resolve();
 
   // Terminal non-error cards collapsed
   assert.equal(doneCard.header.getAttribute('aria-expanded'), 'false');
@@ -581,6 +586,7 @@ test('autoCollapseMcpTools collapses completed cards, protects running/waiting/e
   // Clicking inner CTA button ([data-testid="mcp-app-open-in-side-pane"]) does NOT mark card as user-expanded
   h.userClick(doneCard.sidePaneBtn);
   doneCard.header.setAttribute('aria-expanded', 'true');
+  await Promise.resolve();
   assert.equal(doneCard.header.getAttribute('aria-expanded'), 'false', 'inner CTA click must not block auto-collapse');
 
   // User manually expands collapsed card via trusted click -> stays expanded
@@ -591,6 +597,7 @@ test('autoCollapseMcpTools collapses completed cards, protects running/waiting/e
   h.userClick(doneCard.header);
   assert.equal(doneCard.header.getAttribute('aria-expanded'), 'false');
   doneCard.header.setAttribute('aria-expanded', 'true');
+  await Promise.resolve();
   assert.equal(doneCard.header.getAttribute('aria-expanded'), 'false');
 
   // User manually expands via Enter keydown -> stays expanded
@@ -601,6 +608,7 @@ test('autoCollapseMcpTools collapses completed cards, protects running/waiting/e
   const activeCard = runningCards[1];
   h.fibers.set(activeCard.step, { memoizedProps: { status: 3, loading: false, error: null, requestedInteraction: null }, return: null });
   activeCard.bodyEl.append(h.makeEl('pre', { textContent: '{"ok":true}' }));
+  await Promise.resolve();
   assert.equal(activeCard.header.getAttribute('aria-expanded'), 'false');
   assert.equal(brokenDoneCard.header.clickCount, 1, 'broken card still not re-clicked');
 
@@ -640,7 +648,7 @@ test('conversation switch resets tracking WeakSets and re-attaches observer to t
   h.context.__agyPowertools.dispose();
 });
 
-test('non-bubbling __reactProps$*.onClick avoids firing document click listeners and falls back to .click() when absent', () => {
+test('non-bubbling __reactProps$*.onClick avoids firing document click listeners and falls back to .click() when absent', async () => {
   const h = createHarness({ autoExpandThinking: true, autoCollapseMcpTools: true });
   const view = h.makeConversationView();
 
@@ -711,6 +719,7 @@ test('non-bubbling __reactProps$*.onClick avoids firing document click listeners
     fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null }
   });
   view.append(fallbackThinking, fallbackMcp.step);
+  await Promise.resolve();
 
   assert.equal(fallbackThinking.getAttribute('aria-expanded'), 'true');
   assert.equal(fallbackThinking.clickCount, 1);
@@ -722,7 +731,7 @@ test('non-bubbling __reactProps$*.onClick avoids firing document click listeners
   h.context.__agyPowertools.dispose();
 });
 
-test('visible overlays pause programmatic toggling and immediately resume on dismissal while hidden portals never stall scanning', () => {
+test('visible overlays pause programmatic toggling and immediately resume on dismissal while hidden portals never stall scanning', async () => {
   const h = createHarness({ autoExpandThinking: true, autoCollapseMcpTools: true });
   const view = h.makeConversationView();
 
@@ -750,6 +759,7 @@ test('visible overlays pause programmatic toggling and immediately resume on dis
   const t1 = h.makeThinkingTrigger({ expanded: false });
   const m1 = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
   view.append(t1, m1.step);
+  await Promise.resolve();
   assert.equal(t1.getAttribute('aria-expanded'), 'false', 'open QuickPopover pauses thinking expand');
   assert.equal(m1.header.getAttribute('aria-expanded'), 'true', 'open QuickPopover pauses MCP collapse');
 
@@ -766,6 +776,7 @@ test('visible overlays pause programmatic toggling and immediately resume on dis
   const t2 = h.makeThinkingTrigger({ expanded: false });
   const m2 = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
   view.append(t2, m2.step);
+  await Promise.resolve();
   assert.equal(t2.getAttribute('aria-expanded'), 'false', 'open Radix popper pauses thinking expand');
   assert.equal(m2.header.getAttribute('aria-expanded'), 'true', 'open Radix popper pauses MCP collapse');
 
@@ -779,6 +790,7 @@ test('visible overlays pause programmatic toggling and immediately resume on dis
   h.body.append(openDialog);
   const t3 = h.makeThinkingTrigger({ expanded: false });
   view.append(t3);
+  await Promise.resolve();
   assert.equal(t3.getAttribute('aria-expanded'), 'false', 'open dialog pauses toggling');
 
   openDialog.setAttribute('aria-hidden', 'true');
@@ -788,6 +800,7 @@ test('visible overlays pause programmatic toggling and immediately resume on dis
   openDialog.removeAttribute('aria-hidden');
   const t4 = h.makeThinkingTrigger({ expanded: false });
   view.append(t4);
+  await Promise.resolve();
   assert.equal(t4.getAttribute('aria-expanded'), 'false');
   h.context.__agyPowertools.dispose();
   assert.equal(h.observers.filter(o => o.active && o.target === h.body && o.opts?.attributeFilter?.includes('data-state')).length, 0);
@@ -854,6 +867,7 @@ test('autoCollapseMcpMode "always" collapses running MCP cards immediately while
   h.userClick(manualRunning.header);
   assert.equal(manualRunning.header.getAttribute('aria-expanded'), 'true');
   manualRunning.bodyEl.append(h.makeEl('span', { textContent: 'progress update' }));
+  await Promise.resolve();
   assert.equal(manualRunning.header.getAttribute('aria-expanded'), 'true', 'manually expanded running card stays open');
 
   // Switching mode to "done" keeps newly rendered running cards expanded until finished
@@ -865,12 +879,39 @@ test('autoCollapseMcpMode "always" collapses running MCP cards immediately while
   // Once finished, it collapses
   h.fibers.set(laterRunning.step, { memoizedProps: { status: 3, loading: false, error: null, requestedInteraction: null }, return: null });
   laterRunning.bodyEl.append(h.makeEl('pre', { textContent: '{"done":true}' }));
+  await Promise.resolve();
   assert.equal(laterRunning.header.getAttribute('aria-expanded'), 'false', 'done mode collapses once finished');
 
   h.context.__agyPowertools.dispose();
 });
 
-test('fold controller excludes and ignores mutations inside [data-agy-ext-root] companion plugin roots', () => {
+test('fold scans coalesce, skip styles for settled nodes and cancel on disposal', async () => {
+  const h = createHarness({ autoExpandThinking: true, autoCollapseMcpTools: true });
+  const view = h.makeConversationView();
+  const thinking = h.makeThinkingTrigger({ expanded: true });
+  const card = h.makeMcpStep({ expanded: false });
+  view.append(thinking, card.step);
+  let styles = 0;
+  h.context.getComputedStyle = el => {
+    if (el === thinking || el === card.step || el === card.header) styles++;
+    return {};
+  };
+  h.boot();
+  const query = view.querySelectorAll.bind(view);
+  let scans = 0;
+  view.querySelectorAll = sel => { scans++; return query(sel); };
+  for (let i = 0; i < 10; i++) view.append(h.makeEl('span'));
+  assert.equal(scans, 0);
+  await Promise.resolve();
+  assert.equal(scans, 2);
+  assert.equal(styles, 0);
+  view.append(h.makeEl('span'));
+  h.context.__agyPowertools.dispose();
+  await Promise.resolve();
+  assert.equal(scans, 2);
+});
+
+test('fold controller excludes and ignores mutations inside [data-agy-ext-root] companion plugin roots', async () => {
   const h = createHarness({ autoExpandThinking: true, autoCollapseMcpTools: true, autoCollapseMcpMode: 'always' });
   const view = h.makeConversationView();
 
@@ -893,6 +934,7 @@ test('fold controller excludes and ignores mutations inside [data-agy-ext-root] 
   extThinking.setAttribute('aria-expanded', 'false');
   const extSibling = h.makeEl('div', { attrs: { 'data-agy-ext-root': 'true' } });
   view.append(extSibling);
+  await Promise.resolve();
   assert.equal(queryCalls, 0, 'mutations inside or adding [data-agy-ext-root] must not trigger fold scans');
 
   h.context.__agyPowertools.dispose();

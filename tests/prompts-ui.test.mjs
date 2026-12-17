@@ -274,8 +274,36 @@ test('Add Context + menu injects Insert Prompt once, opens dual-pane popover, an
   });
   t.after(() => mgr.dispose());
 
+  let scans = 0;
+  const queryAll = document.querySelectorAll.bind(document);
+  document.querySelectorAll = selector => {
+    if (selector === '[role="menu"]') scans++;
+    return queryAll(selector);
+  };
   mgr.sync();
   mgr.sync();
+  await new Promise(resolve => setImmediate(resolve));
+  const baseline = scans;
+  assert.equal(baseline, 1);
+  for (let i = 0; i < 10; i++) {
+    document.body.appendChild(document.createElement('article'));
+    mgr.sync();
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(scans, baseline);
+  const staged = document.createElement('div');
+  staged.setAttribute('role', 'menu');
+  document.body.appendChild(staged);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(staged.querySelector('[data-testid="agy-prompt-menu-item"]'), null);
+  const header = document.createElement('div');
+  header.setAttribute('role', 'presentation');
+  staged.appendChild(header);
+  await new Promise(resolve => setImmediate(resolve));
+  header.textContent = 'Add context';
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(staged.querySelector('[data-testid="agy-prompt-menu-item"]'));
+  staged.remove();
 
   const items = document.querySelectorAll('[data-testid="agy-prompt-menu-item"]');
   assert.equal(items.length, 1);

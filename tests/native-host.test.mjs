@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { CDP_REPLY_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, nativeSource, pricedSession, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
+import { createNativeDeclarationCache } from '../lib/native-cache.mjs';
+import { CDP_REPLY_CHUNK_CHARS, NATIVE_BUNDLE_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, connectCdp, fetchBundleFromPage, nativeSource, pricedSession, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
 
-import { DEFAULT_SETTINGS, exportSettingsPayload } from '../lib/settings.mjs';
+import { createSettingsStore, DEFAULT_SETTINGS, exportSettingsPayload } from '../lib/settings.mjs';
 
 const origin = 'https://127.0.0.1:54999';
 const fileMethods = ['open', 'openWithList', 'openWith', 'reveal', 'copy', 'path', 'attach'];
@@ -49,7 +50,7 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
     ...options,
     onStatus() {},
     discover: options.discover ?? (async () => []),
-    connect: async () => ({
+    connect: options.connect ?? (async () => ({
       socket: { addEventListener() {}, close() { closed = true; } },
       onEvent(fn) { receive = fn; },
       async send(method, params = {}) {
@@ -83,10 +84,10 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
           });
           return { result: { value: chunkResult } };
         }
-        if (method === 'Runtime.evaluate' && evaluate) return { result: { value: evaluate(params) } };
+        if (method === 'Runtime.evaluate' && evaluate) return { result: { value: params.awaitPromise ? await evaluate(params) : evaluate(params) } };
         return { result: { value: false } };
       }
-    })
+    }))
   });
   t.after(async () => {
     await host();
@@ -99,6 +100,42 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
       await receive({ method: 'Runtime.executionContextsCleared' });
       contextId += 1;
       await createContext();
+    }
+  };
+}
+
+function createPageBundleClient({ source = '', status = 200, headers = {}, chunkResult, response } = {}) {
+  const calls = [];
+  const state = { request: null, value: null, released: null };
+  return {
+    calls,
+    state,
+    async send(method, params = {}) {
+      calls.push({ method, params });
+      if (method === 'Runtime.evaluate' && typeof params.expression === 'string' && params.expression.startsWith('fetch(')) {
+        const value = await runInNewContext(params.expression, {
+          TextDecoder,
+          fetch: async (url, init) => {
+            state.request = new Request(url, init);
+            return response ?? new Response(status === 200 ? source : null, { status, headers });
+          }
+        });
+        if (params.returnByValue) return { result: { value } };
+        state.value = value;
+        return { result: { objectId: 'bundle-object-1' } };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        const fn = runInNewContext(`(${params.functionDeclaration})`);
+        const args = (params.arguments || []).map(arg => arg.value);
+        let value = fn.apply(state.value, args);
+        if (typeof chunkResult === 'function' && Array.isArray(params.arguments)) value = chunkResult(value, params);
+        return { result: { value } };
+      }
+      if (method === 'Runtime.releaseObject') {
+        state.released = params.objectId;
+        return {};
+      }
+      return {};
     }
   };
 }
@@ -310,6 +347,278 @@ test('page fallback pins /main.js to the probed Hub and preserves cache validato
   assert.equal(request.mode, 'same-origin');
   assert.equal(request.redirect, 'error');
   assert.equal(request.headers.get('If-None-Match'), '"v1"');
+});
+
+test('fetchBundleFromPage chunked mode reassembles bundles, preserves fetch options, handles surrogate boundaries, and releases the object', async () => {
+  const source = 'ab😀cd😀ef';
+  const page = createPageBundleClient({ source, headers: { etag: '"v1"' } });
+  const result = await fetchBundleFromPage(page, origin, { 'If-None-Match': '"v1"', 'X-Custom': 'ssh-test' }, { chunked: true, chunkChars: 3 });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.etag, '"v1"');
+  assert.equal(result.source, source);
+
+  assert.equal(page.state.request.url, origin + '/main.js');
+  assert.equal(page.state.request.mode, 'same-origin');
+  assert.equal(page.state.request.redirect, 'error');
+  assert.equal(page.state.request.headers.get('If-None-Match'), '"v1"');
+  assert.equal(page.state.request.headers.get('X-Custom'), 'ssh-test');
+
+  const evalCalls = page.calls.filter(call => call.method === 'Runtime.evaluate');
+  assert.equal(evalCalls.length, 1);
+  assert.equal(evalCalls[0].params.awaitPromise, true);
+  assert.equal(evalCalls[0].params.returnByValue, false);
+
+  const functionCalls = page.calls.filter(call => call.method === 'Runtime.callFunctionOn');
+  assert.equal(functionCalls.length, 4);
+  assert.ok(functionCalls.every(call => call.params.objectId === 'bundle-object-1'));
+  assert.equal(functionCalls[0].params.functionDeclaration, 'function(){return{status:this.status,headers:this.headers,length:typeof this.source==="string"?this.source.length:-1};}');
+  assert.deepEqual(functionCalls.slice(1).map(call => call.params.arguments.map(arg => arg.value)), [[0, 3], [4, 7], [8, 10]]);
+
+  const releases = page.calls.filter(call => call.method === 'Runtime.releaseObject');
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0].params.objectId, 'bundle-object-1');
+  assert.equal(page.state.released, 'bundle-object-1');
+});
+
+test('fetchBundleFromPage non-chunked mode reports the first exception line and missing values', async () => {
+  const exceptionClient = {
+    async send() {
+      return { exceptionDetails: { exception: { description: 'TypeError: boom\n    at page' } } };
+    }
+  };
+  await assert.rejects(
+    () => fetchBundleFromPage(exceptionClient, origin),
+    error => error.message === '页面上下文读取原生界面组件失败 (TypeError: boom)'
+  );
+  const missingClient = { async send() { return { result: {} }; } };
+  await assert.rejects(
+    () => fetchBundleFromPage(missingClient, origin),
+    error => error.message === '页面上下文读取原生界面组件失败'
+  );
+});
+
+test('connectCdp preserves socket error and abnormal close details for pending commands', async t => {
+  const sockets = [];
+  class FakeWebSocket {
+    static OPEN = 1;
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.listeners = new Map();
+      sockets.push(this);
+    }
+    addEventListener(type, fn) {
+      const list = this.listeners.get(type) || [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    dispatch(type, event = {}) {
+      for (const fn of this.listeners.get(type) || []) fn(event);
+    }
+    send() {}
+    close() {}
+  }
+  const originalWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = FakeWebSocket;
+  t.after(() => { globalThis.WebSocket = originalWebSocket; });
+
+  const opening = connectCdp('ws://127.0.0.1:1/devtools/page/unavailable');
+  const unavailableSocket = sockets[0];
+  unavailableSocket.dispatch('error', { error: new RangeError('connect refused') });
+  await assert.rejects(opening, error => error.message === '调试接口不可用');
+
+  const connecting = connectCdp('ws://127.0.0.1:1/devtools/page/hub');
+  const socket = sockets[1];
+  socket.readyState = FakeWebSocket.OPEN;
+  socket.dispatch('open');
+  const client = await connecting;
+  await assert.rejects(client.send('Runtime.callFunctionOn', {}, 5), /Runtime.callFunctionOn 超时/);
+  const pending = client.send('Runtime.evaluate', { expression: '1' });
+  const socketError = new RangeError('Max decompressed message size exceeded');
+  socket.dispatch('error', { error: socketError });
+  socket.dispatch('close', { code: 1006, reason: 'abnormal closure' });
+  await assert.rejects(pending, error => {
+    assert.match(error.message, /调试接口已断开/);
+    assert.match(error.message, /RangeError/);
+    assert.match(error.message, /Max decompressed message size exceeded/);
+    assert.match(error.message, /1006/);
+    assert.match(error.message, /abnormal closure/);
+    assert.equal(error.cause, socketError);
+    assert.equal(error.closeCode, 1006);
+    return true;
+  });
+});
+
+test('fetchBundleFromPage chunked mode returns HTTP 304 without chunk calls and still releases the object', async () => {
+  const page = createPageBundleClient({ status: 304, headers: { etag: '"cached"' } });
+  const result = await fetchBundleFromPage(page, origin, { 'If-None-Match': '"cached"' }, { chunked: true });
+  assert.equal(result.status, 304);
+  assert.equal(result.source, '');
+  assert.equal(result.headers.etag, '"cached"');
+  const functionCalls = page.calls.filter(call => call.method === 'Runtime.callFunctionOn');
+  assert.equal(functionCalls.length, 1);
+  assert.equal(page.calls.filter(call => call.method === 'Runtime.releaseObject').length, 1);
+  assert.equal(page.state.released, 'bundle-object-1');
+});
+
+test('page rejects excessive Content-Length before reading and cancels oversized decompressed streams', async () => {
+  for (const [length, expectedReads] of [['6', 0], ['2', 2], ['invalid', 2], [null, 2]]) {
+    let reads = 0, cancelled = false;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (reads >= 3) return controller.close();
+        reads++;
+        controller.enqueue(new TextEncoder().encode('中'));
+      },
+      cancel() { cancelled = true; }
+    }, { highWaterMark: 0 });
+    const response = new Response(body, { headers: length ? { 'Content-Length': length } : {} });
+    const page = createPageBundleClient({ response });
+    await assert.rejects(fetchBundleFromPage(page, origin, {}, { chunked: true, maxLength: 5 }), /原生界面组件过大/);
+    assert.equal(reads, expectedReads);
+    assert.equal(cancelled, true);
+    assert.equal(body.locked, false);
+    assert.equal(page.calls.length, 1);
+  }
+});
+
+test('page reports HTTP errors with status and releases chunked responses', async () => {
+  for (const chunked of [false, true]) {
+    const page = createPageBundleClient({ status: 403 });
+    await assert.rejects(fetchBundleFromPage(page, origin, {}, { chunked }), { status: 403, message: /HTTP 403/ });
+    assert.equal(page.state.released, chunked ? 'bundle-object-1' : null);
+  }
+});
+
+test('chunk reads share one deadline and release the object before direct fallback', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-bundle-timeout-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const budgets = [];
+  const page = createPageBundleClient({ source: 'abcdef' });
+  const client = {
+    async send(method, params, budget) {
+      if (params.arguments) {
+        budgets.push(budget);
+        now += 6;
+      }
+      return page.send(method, params);
+    }
+  };
+  const discover = createNativeDeclarationCache({ directory, request: async () => {
+    assert.equal(page.state.released, 'bundle-object-1');
+    return { status: 200, source: 'const Direct=1;' };
+  } });
+  let pageError;
+  const names = await discover(origin, { preferFallback: true, fallbackFetch: async () => {
+    try {
+      return await fetchBundleFromPage(client, origin, {}, { chunked: true, chunkChars: 2, timeoutMs: 10 });
+    } catch (error) {
+      pageError = error;
+      throw error;
+    }
+  } });
+  assert.match(pageError.message, /超时/);
+  assert.deepEqual(budgets, [10, 4]);
+  assert.deepEqual(names, ['Direct']);
+});
+
+test('fetchBundleFromPage rejects oversized remote metadata and still releases the object', async () => {
+  const page = createPageBundleClient({ source: 'abc' });
+  const send = page.send;
+  page.send = async (method, params) => {
+    const reply = await send(method, params);
+    if (method === 'Runtime.evaluate') page.state.value.source = 'abcdef';
+    return reply;
+  };
+  await assert.rejects(() => fetchBundleFromPage(page, origin, {}, { chunked: true, maxLength: 5 }), /原生界面组件过大/);
+  assert.equal(page.calls.filter(call => call.method === 'Runtime.callFunctionOn').length, 1);
+  assert.equal(page.calls.filter(call => call.method === 'Runtime.releaseObject').length, 1);
+  assert.equal(page.state.released, 'bundle-object-1');
+});
+
+test('fetchBundleFromPage chunked mode rejects mismatched chunk lengths and still releases the object', async () => {
+  const shortChunk = createPageBundleClient({
+    source: 'abcdef',
+    chunkResult: (value, params) => params.arguments[0].value === 0 ? value.slice(0, 2) : value
+  });
+  await assert.rejects(() => fetchBundleFromPage(shortChunk, origin, {}, { chunked: true, chunkChars: 3 }), /页面上下文读取原生界面组件失败/);
+  assert.equal(shortChunk.calls.filter(call => call.method === 'Runtime.releaseObject').length, 1);
+  assert.equal(shortChunk.state.released, 'bundle-object-1');
+
+  const badSurrogateExtension = createPageBundleClient({
+    source: 'abcdef',
+    chunkResult: (value, params) => params.arguments[0].value === 0 ? value + 'X' : value
+  });
+  await assert.rejects(() => fetchBundleFromPage(badSurrogateExtension, origin, {}, { chunked: true, chunkChars: 3 }), /页面上下文读取原生界面组件失败/);
+  assert.equal(badSurrogateExtension.calls.filter(call => call.method === 'Runtime.releaseObject').length, 1);
+  assert.equal(badSurrogateExtension.state.released, 'bundle-object-1');
+});
+
+test('SSH windows fetch /main.js through chunked CDP fallback across the default chunk boundary and release the object', async t => {
+  const sshSource = 'a'.repeat(NATIVE_BUNDLE_CHUNK_CHARS - 1) + '😀' + 'z'.repeat(32);
+  for (const [name, probeValue] of [
+    ['sshKind', { ua: 'Antigravity/2.40.0', isHub: true, sshKind: 'ssh', sshHost: '', title: 'Antigravity' }],
+    ['sshHost', { ua: 'Antigravity/2.40.0', isHub: true, sshKind: '', sshHost: 'prod-box', title: 'Antigravity' }]
+  ]) {
+    await t.test(name, async sub => {
+      let discoverOpts;
+      const page = createPageBundleClient({ source: sshSource, headers: { etag: '"ssh-v1"', 'last-modified': 'Mon, 01 Jan 2024 00:00:00 GMT' } });
+      await startHost(sub, {
+        options: {
+          connect: async () => ({
+            socket: { addEventListener() {}, close() {} },
+            onEvent() {},
+            async send(method, params = {}) {
+              if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+              if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+              if (method === 'Runtime.evaluate' && params.expression.includes('const isHub=')) {
+                return { result: { value: probeValue } };
+              }
+              if (method === 'Runtime.evaluate' || method === 'Runtime.callFunctionOn' || method === 'Runtime.releaseObject') {
+                return page.send(method, params);
+              }
+              return {};
+            }
+          }),
+          discover: async (_origin, opts) => {
+            discoverOpts = opts;
+            return [];
+          }
+        }
+      });
+      assert.equal(discoverOpts.preferFallback, true);
+      assert.equal(discoverOpts.cacheScope, 'ssh');
+      const result = await discoverOpts.fallbackFetch(origin, { 'If-None-Match': '"ssh-v1"', 'X-Channel': 'ssh' });
+      assert.equal(result.status, 200);
+      assert.equal(result.source, sshSource);
+      assert.equal(result.headers.etag, '"ssh-v1"');
+      assert.equal(result.headers['last-modified'], 'Mon, 01 Jan 2024 00:00:00 GMT');
+
+      assert.equal(page.state.request.url, origin + '/main.js');
+      assert.equal(page.state.request.mode, 'same-origin');
+      assert.equal(page.state.request.redirect, 'error');
+      assert.equal(page.state.request.headers.get('If-None-Match'), '"ssh-v1"');
+      assert.equal(page.state.request.headers.get('X-Channel'), 'ssh');
+
+      const fetchEvalCalls = page.calls.filter(call => call.method === 'Runtime.evaluate' && call.params.expression.startsWith('fetch('));
+      assert.equal(fetchEvalCalls.length, 1);
+      assert.equal(fetchEvalCalls[0].params.returnByValue, false);
+      assert.equal(fetchEvalCalls[0].params.awaitPromise, true);
+
+      const functionCalls = page.calls.filter(call => call.method === 'Runtime.callFunctionOn');
+      assert.equal(functionCalls.length, 3);
+      assert.deepEqual(functionCalls.slice(1).map(call => call.params.arguments.map(arg => arg.value)), [
+        [0, NATIVE_BUNDLE_CHUNK_CHARS],
+        [NATIVE_BUNDLE_CHUNK_CHARS + 1, sshSource.length]
+      ]);
+      const releases = page.calls.filter(call => call.method === 'Runtime.releaseObject');
+      assert.equal(releases.length, 1);
+      assert.equal(releases[0].params.objectId, 'bundle-object-1');
+      assert.equal(page.state.released, 'bundle-object-1');
+    });
+  }
 });
 
 test('CDP closes rejected or unavailable hub probes without binding or injection', async t => {
@@ -1435,6 +1744,85 @@ test('Issue #470: settings.set/reset/import broadcasts syncSettings to all Hub w
   assert.match(swarmAddedScripts[3].source, /"localizeHostUi":false/);
   assert.match(swarmAddedScripts[3].source, /globalThis\.__agyLocalization\?\.apply\("en",false\)/);
   assert.ok(swarmRemovedScripts.includes(beforeImportSwarmId));
+});
+
+test('Issue #672: settings.set and settings.reset restart SSH sessions only when sshBin changes', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-host-sshbin-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const store = createSettingsStore(dataDir);
+  let resetCalls = 0;
+  const remote = {
+    resetSessions: async () => { resetCalls += 1; },
+    async close() {}
+  };
+  const { rpc } = await startHost(t, {
+    evaluateProbe: () => ({ result: { value: { isHub: true } } }),
+    options: { dataDir, settings: store, remoteTelemetry: remote }
+  });
+
+  const initial = await rpc('settings.set', undefined, { settings: { compact: false } });
+  assert.equal(initial.sshBin, '');
+  assert.equal(resetCalls, 0);
+
+  const updated = await rpc('settings.set', undefined, { settings: { sshBin: '  /usr/bin/ssh  ' } });
+  assert.equal(updated.sshBin, '/usr/bin/ssh');
+  assert.equal(resetCalls, 1);
+
+  await rpc('settings.set', undefined, { settings: { sshBin: '/usr/bin/ssh' } });
+  assert.equal(resetCalls, 1, 'unchanged sshBin must not reset SSH sessions');
+  await rpc('settings.set', undefined, { settings: { compact: true } });
+  assert.equal(resetCalls, 1, 'other settings must not reset SSH sessions');
+
+  const reset = await rpc('settings.reset');
+  assert.equal(reset.sshBin, '');
+  assert.equal(resetCalls, 2);
+  await rpc('settings.reset');
+  assert.equal(resetCalls, 2, 'reset when sshBin is already empty must not reset SSH sessions');
+
+  const invalid = await rpc('settings.set', undefined, { settings: { sshBin: '-oProxyCommand=calc' } });
+  assert.ok(invalid.error);
+  assert.equal(resetCalls, 2);
+});
+
+test('Issue #672: nativeSource emits WSL/SSH env override flags and attach forwards them', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-native-sshbin-flags-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const bundle = {
+    dashboard: '',
+    cache: '',
+    accountHelpers: '',
+    zhTw: '',
+    promptEnhanceHotkey: '',
+    bindings: '',
+    scripts: '',
+    bundleHash: 'stub-sshbin'
+  };
+  const base = {
+    dataDir,
+    settingsObj: { ...DEFAULT_SETTINGS },
+    fxRate: 7.2,
+    fxRates: { CNY: 7.2, EUR: 0.9, JPY: 150, GBP: 0.8, KRW: 1350, TWD: 32, HKD: 7.8 },
+    pricingRates: [],
+    customCss: '',
+    prompts: [],
+    composerDrafts: { drafts: {}, tombstones: {} },
+    bundle
+  };
+  const plain = nativeSource(origin, [], base);
+  assert.match(plain, /globalThis\.__agyWslEnvironment=false;/);
+  assert.match(plain, /globalThis\.__agySshBinEnvOverride=false;/);
+  const flagged = nativeSource(origin, [], { ...base, wslEnvironment: true, sshBinEnvOverride: true });
+  assert.match(flagged, /globalThis\.__agyWslEnvironment=true;/);
+  assert.match(flagged, /globalThis\.__agySshBinEnvOverride=true;/);
+
+  const host = await startHost(t, {
+    env: { ANTIGRAVITY_SSH_BIN: '/usr/bin/ssh' },
+    evaluateProbe: () => ({ result: { value: { isHub: true } } })
+  });
+  const attachScript = host.calls.find(call => call.method === 'Page.addScriptToEvaluateOnNewDocument');
+  assert.ok(attachScript, 'attach must inject nativeSource');
+  assert.match(attachScript.params.source, /globalThis\.__agyWslEnvironment=false;/);
+  assert.match(attachScript.params.source, /globalThis\.__agySshBinEnvOverride=true;/);
 });
 
 test('nativeSource closed-scope boot uses cached fast bridge when valid and falls back cleanly on stale hints', async t => {

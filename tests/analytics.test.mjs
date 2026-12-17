@@ -845,7 +845,7 @@ test('usageDashboard honors maxAgeMs cache TTL and invalidates archiveMemCache w
   }
 });
 
-test('native-host manual dashboard refresh picks up recent databases and shared peers', async () => {
+test('native-host manual dashboard refresh picks up recent databases and shared peers', async t => {
   const root = mkdtempSync(join(tmpdir(), 'agy-host-incremental-'));
   const appDir = join(root, 'antigravity');
   const dataDir = join(root, 'plugin-data');
@@ -903,6 +903,17 @@ test('native-host manual dashboard refresh picks up recent databases and shared 
     assert.equal(first.totalRequests, 1);
     assert.equal(first.requests[0].inputTokens, 100_000);
 
+    let clock = Date.now();
+    t.mock.method(Date, 'now', () => clock);
+    for (const syncEnabled of [true, false]) {
+      await rpc('settings.set', { settings: { syncEnabled } });
+      const before = await rpc('dashboard');
+      assert.ok(Number.isInteger(before.dataVersion));
+      clock += 31000;
+      assert.equal((await rpc('dashboard')).dataVersion, before.dataVersion);
+    }
+    Date.now.mock.restore();
+    await rpc('settings.set', { settings: { syncEnabled: true } });
     // A pinned stamp stays cached on passive calls, but manual refresh rereads the recent DB.
     writeSyntheticConversationDb(appDir, 'conv-host', { requestId: 'host-req-1', inTok: 200_000, sec });
     utimesSync(dbPath, sec, sec);
@@ -2030,6 +2041,56 @@ test('a corrupt archive payload does not erase unrelated deleted conversations',
   db.close();
   assert.deepEqual(scan().requests, [event]);
   assert.deepEqual(readSqliteArchiveCache(dir), [event]);
+});
+
+test('passive dashboard refresh preserves references and detects corrections and tie order', t => {
+  const { event, scan } = cacheFixture(t);
+  let now = event.timestampMs;
+  t.mock.method(Date, 'now', () => now);
+  const row = { ...event, inputTokens: 1, cacheReadTokens: 0, outputTokens: 2, retryErrors: ['retry'] };
+  const other = { ...row, id: 'other' };
+  const read = options => scan({ cloudRequests: [structuredClone(row), other], ...options });
+  let previous = read();
+  for (const maxAgeMs of [5000, 30000]) {
+    now += maxAgeMs + 1;
+    const next = read({ maxAgeMs });
+    assert.equal(next, previous);
+    for (const key of ['requests', 'errors', 'days']) assert.equal(next[key], previous[key]);
+  }
+  for (const correction of [{ accountEmail: 'a@example.com' }, { responseModelFull: 'route' },
+    { serviceTier: 'priority' }, { retryErrors: ['changed'] }, { inputTokens: 5 }]) {
+    Object.assign(row, correction);
+    const next = read();
+    assert.notEqual(next, previous);
+    assert.deepEqual(next.requests[0], row);
+    previous = next;
+  }
+  const reordered = scan({ cloudRequests: [other, row] });
+  assert.deepEqual(reordered.requests.map(r => r.id), ['other', 'old']);
+  for (const options of [{ force: true }, { refreshActive: true }]) {
+    const before = read();
+    assert.notEqual(read(options), before);
+  }
+});
+
+test('passive refresh notices an orphaned external archive appearing, changing and disappearing', t => {
+  const { event, dir, profile, scan } = cacheFixture(t);
+  const external = join(dir, 'external', 'retired');
+  const path = join(external, 'usage-history-cache.json');
+  const read = () => scan({ includeExternalAcp: true, home: profile, scanProcesses: false });
+  const empty = read();
+  mkdirSync(external, { recursive: true });
+  const row = { ...event, source: 'acp', inputTokens: 1, cacheReadTokens: 0, outputTokens: 2 };
+  writeFileSync(path, JSON.stringify([row]));
+  const first = read();
+  assert.notEqual(first, empty);
+  assert.equal(read(), first);
+  writeFileSync(path, JSON.stringify([{ ...row, acpLabel: 'Updated' }]));
+  const changed = read();
+  assert.notEqual(changed, first);
+  assert.equal(changed.requests.find(r => r.id === row.id)?.acpLabel, 'Updated');
+  rmSync(path);
+  assert.deepEqual(read().requests, empty.requests);
 });
 
 test('the final archived row is deleted when retention expires even with no live events', async t => {

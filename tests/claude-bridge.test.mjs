@@ -609,6 +609,113 @@ test('runClaudeExec retains explicit proxy values and preserves its default envi
   ]);
 });
 
+test('runClaudeExec resolves child proxy env by default and when subagents opt out, using the supplied home', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-claude-proxy-home-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dataDir = join(home, '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
+  mkdirSync(dataDir, { recursive: true });
+  const managed = 'http://managed.example:8080';
+  const bypass = 'localhost,127.0.0.1,::1';
+  const system = 'socks5h://system.example:1080';
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    proxyEnabled: true,
+    proxyUrl: managed,
+    proxyBypass: bypass
+  }));
+  const observed = [];
+  const stop = new Error('spawn captured');
+  const readSystemProxies = async () => [{ url: system }];
+  const run = (overrides = {}) => runClaudeExec({
+    binPath: process.execPath,
+    prompt: 'test',
+    home,
+    env: { PATH: '/usr/bin' },
+    readSystemProxies,
+    spawnFn: (_command, _args, { env: childEnv }) => { observed.push(childEnv); throw stop; },
+    ...overrides
+  });
+  const optOut = {
+    proxyExternalSubagents: false,
+    proxyEnabled: true,
+    proxyUrl: managed,
+    proxyBypass: bypass
+  };
+  const inherited = {
+    HTTP_PROXY: managed,
+    HTTPS_PROXY: managed,
+    NO_PROXY: bypass,
+    AGY_POWERTOOLS_PROXY_SPEC: `${managed}|${bypass}|auto`
+  };
+  await assert.rejects(run({ proxySettings: null }), /spawn captured/);
+  await assert.rejects(run({ proxySettings: { proxyExternalSubagents: true } }), /spawn captured/);
+  await assert.rejects(run({ proxySettings: optOut }), /spawn captured/);
+  await assert.rejects(run({ env: inherited, proxySettings: optOut }), /spawn captured/);
+  const defaults = { PATH: '/usr/bin', NO_COLOR: '1' };
+  assert.deepEqual(observed, [
+    { ...defaults, HTTP_PROXY: managed, HTTPS_PROXY: managed, NO_PROXY: bypass },
+    { ...defaults, HTTP_PROXY: managed, HTTPS_PROXY: managed, NO_PROXY: bypass },
+    { ...defaults, ALL_PROXY: system, NO_PROXY: bypass },
+    { ALL_PROXY: system, NO_COLOR: '1', NO_PROXY: bypass }
+  ]);
+});
+
+test('ExternalAgentService forwards home to runClaudeExec for Claude ask and worker delegation', async () => {
+  const s = makeSandbox('agy-claude-delegate-home-');
+  try {
+    createSettingsStore(s.dataDir).set({
+      enabled: true,
+      externalSubagents: true,
+      externalWorkerTarget: 'claude::sonnet',
+      externalPermission: 'read-only'
+    });
+    const calls = [];
+    const customHome = join(s.dir, 'custom-home');
+    const svc = createExternalAgentService({
+      dataDir: s.dataDir,
+      home: customHome,
+      env: { PATH: '/usr/bin' },
+      listCodexModelsFn: async () => ({ available: false }),
+      listClaudeModelsFn: async () => ({
+        available: true,
+        version: '2.1.336',
+        source: 'claude-cli',
+        path: '/usr/local/bin/claude',
+        fromPath: true,
+        capabilities: { permissionPromptsNone: true },
+        defaultModel: 'sonnet',
+        defaultEffort: 'medium',
+        models: [
+          { model: 'default', isDefault: true, supportedReasoningEfforts: [...CLAUDE_EFFORTS] },
+          { model: 'sonnet', isDefault: false, supportedReasoningEfforts: [...CLAUDE_EFFORTS] }
+        ]
+      }),
+      runClaudeExecFn: async opts => {
+        calls.push(opts);
+        return {
+          text: `ok:${opts.prompt}`,
+          model: opts.model || 'sonnet',
+          claudeSessionId: opts.sessionId || 'claude_sess_delegate',
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          durationMs: 10
+        };
+      }
+    });
+    const asked = await svc.ask({ target: 'claude::sonnet', prompt: 'Ask Claude' });
+    assert.equal(asked.ok, true, asked.error);
+    const worked = await svc.runWorker({ target: 'claude::sonnet', prompt: 'Work with Claude', cwd: s.workspace });
+    assert.equal(worked.ok, true, worked.error);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].prompt, 'Ask Claude');
+    assert.equal(calls[1].prompt, 'Work with Claude');
+    for (const call of calls) {
+      assert.equal(call.home, customHome);
+      assert.equal(call.proxySettings, null);
+    }
+  } finally {
+    s.clean();
+  }
+});
+
 test('runClaudeExec enforces stdin-only prompt delivery, env hygiene, stdout line cap, abort/timeout cleanup, and Windows .cmd resolution', async () => {
   const childEnv = buildClaudeChildEnv({
     PATH: '/usr/bin',

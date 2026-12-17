@@ -13,8 +13,8 @@ import { configureLaunchers, createColdStartRelaunchCoordinator, isRemoteSshEnvi
 import { checkProxyPortOpen, destroyProxyPools, inspectProxyRuntime } from '../../lib/proxy.mjs';
 import { startSidecarWebUi } from '../../lib/sidecar-ui.mjs';
 import { createLocalHtmlPreviewStore } from '../../lib/local-html-preview.mjs';
-import { checkForUpdates } from '../../lib/updates.mjs';
-import { startUpdate, updateStatus } from '../../lib/update-manager.mjs';
+import { checkForUpdates, createUpdateCheckStore } from '../../lib/updates.mjs';
+import { createCompatibilityRecoveryCoordinator, startUpdate, updateStatus } from '../../lib/update-manager.mjs';
 
 export { getAppDataDir, listRecentConversations, resolveConversationId, parseSessionData, exportTranscript };
 
@@ -106,15 +106,33 @@ if (isDirectRun) {
       void attemptBootProxy(0);
     }
   }
+  const version = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+  const updateChecks = createUpdateCheckStore(paths.data, { check: opts => checkForUpdates({ ...opts, home: paths.home }) });
+  updateChecks.setChannel(settings.get().updateChannel);
+  const compatRecovery = createCompatibilityRecoveryCoordinator({
+    currentVersion: version,
+    home: paths.home,
+    settings,
+    updateChecks,
+    remoteSsh,
+    onStatus: message => console.log(`[${new Date().toISOString()}] ${message}`)
+  });
   const stop = startNativeIntegration({
     parseSessionData,
     settings,
+    updateChecks,
     localHtmlPreview,
     getSidecarOrigin: () => sidecarOrigin,
     dataDir: paths.data,
     fxStore,
     home: paths.home,
     onStatus: message => console.log(`[${new Date().toISOString()}] ${message}`),
+    onCompatibilityError(info) {
+      void compatRecovery.report(info).catch(() => {});
+    },
+    onCompatibilityRecovered() {
+      compatRecovery.reset();
+    },
     onDebugPortReady() {
       const wasConnected = everConnectedDebugPort;
       everConnectedDebugPort = true;
@@ -163,7 +181,6 @@ if (isDirectRun) {
       }
     }
   });
-  const version = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
   const closeWebUi = await startSidecarWebUi({
     version,
     getStatus: async () => {
@@ -248,6 +265,7 @@ if (isDirectRun) {
   const stopWithFlush = async opts => {
     // Stop new watchdog work while the Sidecar drains.
     shuttingDown = true;
+    compatRecovery.dispose();
     stopWatchdog();
     try {
       await stop(opts);

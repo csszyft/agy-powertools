@@ -327,6 +327,27 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.12
+
+**Tính năng mới**
+- **ssh** Hỗ trợ triển khai và chạy tác tử phụ bên ngoài trọn gói trên máy chủ SSH từ xa với hộp thoại xác nhận rõ ràng, quyền mặc định chỉ đọc, đồng bộ cập nhật và gỡ bỏ một chạm (PR #644)
+- **ssh** Thêm tùy chọn đường dẫn ứng dụng SSH cục bộ chỉ hiển thị trong môi trường SSH và WSL, mặc định tự động dò tìm và không đồng bộ sang thiết bị khác (#672, PR #688)
+- **plugins** Thêm Overview Memo (ghi chú cục bộ trên bảng Tổng quan) vào danh mục tiện ích cộng đồng (PR #643)
+
+**Sửa lỗi**
+- **update** Khi nâng cấp ứng dụng làm hỏng giao diện do không tương thích, tiến trình nền có thể tự kiểm tra và cài bản sửa lỗi cùng phiên bản chính, kèm cơ chế chờ khi bị giới hạn và chống vòng lặp hoàn tác (PR #667)
+- **accounts** Hỗ trợ nhập xuất định dạng thông tin đăng nhập hợp nhất từ Antigravity 2.40+ và cho phép xác nhận tiếp nhận tài khoản hệ thống hiện tại sau khi công cụ bên ngoài chuyển tài khoản (#668, PR #669)
+- **accounts** Đồng bộ tài khoản Antigravity được chọn trong Orca sau khi chuyển đổi để Orca không khôi phục ngược thông tin đăng nhập cũ khi khởi chạy (#675, PR #676)
+- **ssh** Tải tài nguyên giao diện theo từng khối trên cửa sổ SSH và WSL2 đồng thời giữ lại lỗi ban đầu, khắc phục lỗi không gắn được giao diện do vượt giới hạn kích thước (#672, PR #686)
+- **sidebar** Sửa lỗi thay đổi số hội thoại hiển thị mặc định của dự án không có tác dụng và lỗi định vị thanh bên đã bản địa hóa, tự thu gọn nhóm đã mở khi đổi giới hạn (#671, PR #674)
+- **composer** Thử lại khi nhật ký hội thoại ghi chậm sau lúc trả lời xong để dự đoán ý định kích hoạt ổn định mà không chặn bấm chọn ô nhập hay dùng nhầm lượt cũ (#677, PR #687)
+- **subagents** Khôi phục thử lại trường token đầu ra của OpenAI, giữ nguyên lỗi giới hạn tốc độ và xác thực khi có ảnh, đồng thời sửa logic proxy của Claude (#680, PR #683)
+- **translation** Hủy ngay các yêu cầu song song còn lại khi một tác vụ dịch tóm tắt AI theo lô gặp lỗi và đếm đầy đủ chữ cái Unicode trong tiêu đề (#681, PR #684)
+- **sync** Sửa lỗi lọc thư mục bổ sung khi đồng bộ đa thiết bị, đặt lại sai thời gian chờ làm mới, xung đột lúc dừng tiến trình và dọn thư mục không rỗng trên Windows (#682, PR #685)
+- **windows** Mở rộng quét lối tắt Windows sang màn hình nền chuyển hướng, thư mục công cộng và khởi động cùng hệ thống; khi khôi phục chỉ gỡ tham số do Powertools thêm vào (#547, PR #690)
+- **perf** Tái sử dụng kết quả thống kê cũ khi bộ nhớ đệm hết hạn mà dữ liệu không đổi, tránh dựng lại hàng loạt bộ nhớ đệm phía sau (#679)
+- **perf** Giải phóng nhãn thời gian đã gỡ khỏi trang, thu hẹp phạm vi quét menu lời nhắc và tự động thu gọn, đồng thời đọc ngược hai lượt gần nhất cho dự đoán ý định (#678)
+
 ### v2.21.0-beta.11
 
 **Tính năng mới**
@@ -354,6 +375,9 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **native** Hỗ trợ Antigravity 2.41.0 và 2.41.1, khắc phục lỗi chú thích nổi và danh sách hội thoại thanh bên khiến giao diện tiện ích không tải được sau khi nâng cấp (#648, #660, PR #651, PR #653)
 - **stability** Dừng nạp lại kịch bản giao diện liên tục khi gặp lỗi tương thích, tránh tình trạng bộ nhớ tăng dần hoặc ứng dụng bị thoát đột ngột (#661, PR #662)
 
+<details>
+<summary>v2.21.0-beta.9 / v2.20.0</summary>
+
 ### v2.21.0-beta.9
 
 **Tính năng mới**
@@ -362,9 +386,6 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 **Sửa lỗi**
 - **macos** Giữ nguyên tham số cổng gỡ lỗi và proxy khi tự khởi động lại hoặc chuyển tài khoản trên macOS để tránh vòng lặp khởi động lại (#623)
 - **perf** Tạm dừng hiệu ứng ánh sáng ở ô nhập khi thẻ bị ẩn, cuộn ra khỏi khung nhìn hoặc cửa sổ mất tiêu điểm và tuân thủ giới hạn tốc độ khung hình để giảm tải GPU (#625)
-
-<details>
-<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 

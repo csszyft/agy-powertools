@@ -103,8 +103,8 @@ function nativeClient(text) {
     return superseded('Native client already removes upstream prompt injection and defaults to zero request hooks');
   }
   return edited(text, [
-    ['client-bridge-flag', '  let contextLimit=0,stageUpdatesEnabled=false,efficientIOEnabled=false,runtimeEnabled=true,sidebarProjectLimit=0;',
-      `  ${marker}\n  let contextLimit=0,stageUpdatesEnabled=false,efficientIOEnabled=false,externalSwarmBridgeEnabled=false,runtimeEnabled=true,sidebarProjectLimit=0;`],
+    ['client-bridge-flag', /  let contextLimit=0,stageUpdatesEnabled=false,efficientIOEnabled=false,runtimeEnabled=true,sidebarProjectLimit=0(?:,sidebarProjectLimitInitialized=false)?;/,
+      hit => `  ${marker}\n${hit.replace('runtimeEnabled=true,', 'externalSwarmBridgeEnabled=false,runtimeEnabled=true,')}`],
     ['client-strip-configure-request', /  function configureRequest\(base(,cascadeId='')?\) \{[\s\S]*?    return config;\r?\n  \}/,
       (_m, cidParam = '') => cidParam
         ? `  // 零上行提示词注入硬化：彻底移除提示词段改写，仅在用户显式开启单会话上下文目标时保留纯数值阈值
@@ -181,10 +181,12 @@ function nativePanels(text) {
     return superseded('Native panels already expose externalSwarmBridge toggle and hardened risk copy');
   }
   return edited(text, [
-    ['panels-swarm-bridge-toggle', /          h\('div',\{className:'pt-bubble-head pt-beam-subrow pt-sub-toggle-row','data-testid':'agy-setting-row-externalPermission'\},[\s\S]*?            permPickerEl\),/,
-      match => `          ${marker}
+    ['panels-swarm-bridge-toggle', /          (?:showConfigRows&&)?h\('div',\{className:'pt-bubble-head pt-beam-subrow pt-sub-toggle-row','data-testid':'agy-setting-row-externalPermission'\},[\s\S]*?            permPickerEl\),/,
+      match => {
+        const rowPrefix = match.trimStart().startsWith('showConfigRows&&') ? '          showConfigRows&&' : '          ';
+        return `          ${marker}
 ${match}
-          h('div',{className:'pt-bubble-head pt-beam-subrow pt-sub-toggle-row','data-testid':'agy-setting-row-externalSwarmBridge'},
+${rowPrefix}h('div',{className:'pt-bubble-head pt-beam-subrow pt-sub-toggle-row','data-testid':'agy-setting-row-externalSwarmBridge'},
             h('div',{className:'pt-bubble-meta'},
               h('div',{className:'pt-bubble-title'},text('原生 /swarm 蜂群桥接与自动唤醒（实验性）','Native /swarm bridge & auto-wake (Experimental)')),
               h('div',{className:'pt-muted',id:'agy-setting-description-externalSwarmBridge',style:{fontSize:12,marginTop:2}},text('默认关闭以保持零后台轮询。开启后允许外部子智能体读写原生 /swarm 讨论板并在完成时自动唤醒主会话。','Disabled by default for zero background polling. When enabled, allows external subagents to use the native /swarm board and auto-wake the parent session on completion.'))),
@@ -194,7 +196,8 @@ ${match}
               'aria-label':text('原生 /swarm 蜂群桥接与自动唤醒（实验性）','Native /swarm bridge & auto-wake (Experimental)'),
               'aria-describedby':'agy-setting-description-externalSwarmBridge',
               'data-testid':'agy-setting-external-swarm-bridge'
-            })),`],
+            })),`;
+      }],
     ['panels-stage-efficient-copy', `            {
               id:'stageUpdates',
               search:[text('阶段汇报','Stage updates'),text('类 Codex，Agent 在工作时会实时汇报当前进度。','Codex-style live progress updates while the agent is working.'),'Stage updates','stage','codex','progress','阶段','汇报'],

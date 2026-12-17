@@ -36,6 +36,7 @@ import {
   parseExternalTarget,
   readActiveConversationContext,
   readExternalSubagentSettings,
+  resolveEffectiveAppDataDir,
   resolveEffectivePermission,
   resolveParentConversationId,
   resolveSafeWorkspacePath,
@@ -59,6 +60,16 @@ function makeTempDir(prefix = 'agy-ext-test-') {
     clean: () => rmSync(dir, { recursive: true, force: true })
   };
 }
+
+test('standalone SSH data directory resolves Antigravity app data when app data env is absent', () => {
+  const home = '/tmp/agy-remote-home';
+  assert.equal(resolveEffectiveAppDataDir({
+    dataDir: join(home, '.local', 'share', 'agy-powertools-data'),
+    home,
+    env: {},
+    appDataDir: ''
+  }), join(home, '.gemini', 'antigravity'));
+});
 
 // Small decodable image fixtures.
 const PNG_FIXTURE = Buffer.from(
@@ -367,7 +378,7 @@ test('workspace sandbox enforces containment, glob_files, bounded read_file, acc
     assert.equal(gitBlocked.ok, false);
     assert.equal(gitBlocked.code, 'blocked-path');
 
-    // workspace-exec scrubs sensitive env vars, runs shell commands safely without shell:true, and blocks destructive commands
+    // workspace-exec scrubs sensitive env vars, runs shell commands safely without a command shell, and blocks destructive commands
     const prevOpenAi = process.env.OPENAI_API_KEY;
     const prevAws = process.env.AWS_SECRET_ACCESS_KEY;
     process.env.OPENAI_API_KEY = 'sk-should-not-leak';
@@ -637,6 +648,271 @@ test('runDirectWorker forwards read_file images to the next model turn while per
     tmp.clean();
   }
 });
+
+function makeDirectImageFailureFixture(t) {
+  const tmp = makeTempDir('agy-direct-image-failure-');
+  t.after(tmp.clean);
+  const dataDir = join(tmp.dir, 'data');
+  const cwd = join(tmp.dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  writeFileSync(join(cwd, 'shot.png'), PNG_WORKER_FIXTURE);
+  const provider = {
+    id: 'prov_img',
+    name: 'IMG',
+    protocol: 'openai',
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: 'sk-img',
+    models: ['gpt-6.2-astra']
+  };
+  const providerStore = {
+    list: () => [provider],
+    get: id => (id === provider.id ? provider : null),
+    resolveModel: ref => {
+      const [pid, model] = String(ref || '').split('::');
+      if (pid !== provider.id) return { ok: false, code: 'provider-not-found', error: 'Not found' };
+      return {
+        ok: true,
+        provider: { id: provider.id, name: provider.name, protocol: provider.protocol },
+        protocol: provider.protocol,
+        baseUrl: provider.baseUrl,
+        apiKey: provider.apiKey,
+        model
+      };
+    },
+    resolveModelAsync: async ref => providerStore.resolveModel(ref)
+  };
+  return { dataDir, cwd, providerStore };
+}
+
+function makeImageHistoryModelFn(fail) {
+  let calls = 0;
+  let sawImage = false;
+  const fn = async ({ messages }) => {
+    calls += 1;
+    if (calls === 1) {
+      return {
+        ok: true,
+        thinking: '',
+        text: 'Reading the screenshot.',
+        toolCalls: [{ id: 'tc_img_failure', name: 'read_file', arguments: { path: 'shot.png' } }],
+        usage: { inputTokens: 100, outputTokens: 10, cachedInputTokens: 0 }
+      };
+    }
+    sawImage = sawImage
+      || messages.some(msg => Array.isArray(msg.images) && msg.images.some(img => img && img.data));
+    return typeof fail === 'function' ? fail(calls - 1) : fail;
+  };
+  return {
+    fn,
+    get calls() { return calls; },
+    get sawImage() { return sawImage; }
+  };
+}
+
+test('runDirectWorker adds the image compatibility hint only to 400/415/422 payload rejections and preserves metadata', async t => {
+  for (const status of [400, 415, 422]) {
+    const fixture = makeDirectImageFailureFixture(t);
+    const providerCause = new Error(`provider rejected ${status}`);
+    const originalMessage = `HTTP ${status}: image payload format rejected`;
+    const mock = makeImageHistoryModelFn({
+      ok: false,
+      code: 'http-error',
+      status,
+      providerCode: 'invalid_image_payload',
+      providerParam: 'messages',
+      retryAfterMs: 125,
+      transportCode: 'ECONNRESET',
+      error: originalMessage,
+      cause: providerCause
+    });
+    let caught;
+    try {
+      await runDirectWorker({
+        target: 'prov_img::gpt-6.2-astra',
+        prompt: 'Inspect shot.png',
+        cwd: fixture.cwd,
+        permission: 'read-only',
+        dataDir: fixture.dataDir,
+        providerStore: fixture.providerStore,
+        completeAgentTurnFn: mock.fn,
+        enableProviderWebSearch: false
+      });
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught, `expected HTTP ${status} to fail`);
+    assert.equal(mock.calls, 2);
+    assert.equal(mock.sawImage, true);
+    assert.equal(caught.code, 'http-error');
+    assert.equal(caught.status, status);
+    assert.equal(caught.providerCode, 'invalid_image_payload');
+    assert.equal(caught.providerParam, 'messages');
+    assert.equal(caught.retryAfterMs, 125);
+    assert.equal(caught.transportCode, 'ECONNRESET');
+    assert.ok(caught.message.includes(originalMessage));
+    assert.ok(caught.message.includes(
+      'The model request with image attachments failed. Check that the model supports image input and the selected format.'
+    ));
+    assert.equal(caught.cause?.code, 'http-error');
+    assert.equal(caught.cause?.status, status);
+    assert.equal(caught.cause?.message, originalMessage);
+    assert.equal(caught.cause?.cause, providerCause);
+  }
+});
+
+test('runDirectWorker rethrows non-payload image-history errors unchanged', async t => {
+  const cases = [
+    {
+      name: 'HTTP 429 rate limit',
+      failure: {
+        ok: false, code: 'http-error', status: 429, providerCode: 'rate_limit_exceeded',
+        error: 'HTTP 429: Too Many Requests', retryAfterMs: 0
+      },
+      expected: { code: 'http-error', status: 429, providerCode: 'rate_limit_exceeded', calls: 4 }
+    },
+    {
+      name: 'HTTP 503 overloaded',
+      failure: {
+        ok: false, code: 'http-error', status: 503,
+        error: 'HTTP 503: Service Unavailable', retryAfterMs: 0
+      },
+      expected: { code: 'http-error', status: 503, calls: 4 }
+    },
+    {
+      name: 'HTTP 401 unauthorized',
+      failure: {
+        ok: false, code: 'http-error', status: 401,
+        error: 'HTTP 401: Unauthorized'
+      },
+      expected: { code: 'http-error', status: 401, calls: 2 }
+    },
+    {
+      name: 'HTTP 500 server error',
+      failure: {
+        ok: false, code: 'http-error', status: 500,
+        error: 'HTTP 500: Internal Server Error', retryAfterMs: 0
+      },
+      expected: { code: 'http-error', status: 500, calls: 4 }
+    },
+    {
+      name: 'timeout',
+      failure: {
+        ok: false, code: 'TIMEOUT', name: 'TimeoutError', status: 400,
+        error: 'HTTP 400: request timed out'
+      },
+      extra: { timeoutMs: 10_000 },
+      expected: { code: 'TIMEOUT', name: 'TimeoutError', status: 400, calls: 2 }
+    },
+    {
+      name: 'output parameter rejection',
+      failure: {
+        ok: false, code: 'http-error', status: 400, providerCode: 'unsupported_parameter',
+        providerParam: 'max_tokens', error: 'HTTP 400: Unsupported parameter: max_tokens'
+      },
+      expected: { code: 'http-error', status: 400, providerCode: 'unsupported_parameter', providerParam: 'max_tokens', calls: 2 }
+    },
+    {
+      name: 'malformed tool call',
+      failure: {
+        ok: false, code: 'http-error', status: 400, providerCode: 'tool_use_failed',
+        error: 'HTTP 400: Failed to call a function.', retryAfterMs: 0
+      },
+      expected: { code: 'http-error', status: 400, providerCode: 'tool_use_failed', calls: 4 }
+    },
+    {
+      name: 'abort',
+      failure: () => {
+        const err = new Error('HTTP 400: request aborted');
+        err.code = 'ABORT_ERR';
+        err.name = 'AbortError';
+        err.status = 400;
+        throw err;
+      },
+      expected: { code: 'ABORT_ERR', name: 'AbortError', status: 400, calls: 2 }
+    }
+  ];
+  for (const testCase of cases) {
+    const fixture = makeDirectImageFailureFixture(t);
+    const mock = makeImageHistoryModelFn(testCase.failure);
+    let caught;
+    try {
+      await runDirectWorker({
+        target: 'prov_img::gpt-6.2-astra',
+        prompt: 'Inspect shot.png',
+        cwd: fixture.cwd,
+        permission: 'read-only',
+        dataDir: fixture.dataDir,
+        providerStore: fixture.providerStore,
+        completeAgentTurnFn: mock.fn,
+        enableProviderWebSearch: false,
+        ...(testCase.extra || {})
+      });
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught, `${testCase.name}: expected failure`);
+    assert.equal(mock.calls, testCase.expected.calls, testCase.name);
+    assert.equal(mock.sawImage, true, `${testCase.name}: image should be in message history`);
+    assert.equal(caught.code, testCase.expected.code, testCase.name);
+    if (testCase.expected.name) assert.equal(caught.name, testCase.expected.name, testCase.name);
+    if (testCase.expected.status !== undefined) assert.equal(caught.status, testCase.expected.status, testCase.name);
+    if (testCase.expected.providerCode !== undefined) {
+      assert.equal(caught.providerCode, testCase.expected.providerCode, testCase.name);
+    }
+    if (testCase.expected.providerParam !== undefined) {
+      assert.equal(caught.providerParam, testCase.expected.providerParam, testCase.name);
+    }
+    const originalMessage = typeof testCase.failure === 'function'
+      ? 'HTTP 400: request aborted'
+      : testCase.failure.error;
+    assert.equal(caught.message, originalMessage, testCase.name);
+    assert.doesNotMatch(caught.message, /image attachments failed|supports image input/i, testCase.name);
+  }
+});
+
+for (const status of [429, 503]) {
+  test(`runWorker keeps HTTP ${status} image-history errors and records target cooldown`, async t => {
+    const fixture = makeDirectImageFailureFixture(t);
+    writeFileSync(join(fixture.dataDir, 'settings.json'), JSON.stringify({
+      enabled: true,
+      externalSubagents: true,
+      externalWorkerTarget: 'prov_img::gpt-6.2-astra',
+      externalPermission: 'read-only'
+    }));
+    const originalMessage = status === 429 ? 'HTTP 429: Too Many Requests' : 'HTTP 503: Service Unavailable';
+    const mock = makeImageHistoryModelFn({
+      ok: false,
+      code: 'http-error',
+      status,
+      error: originalMessage,
+      retryAfterMs: 0
+    });
+    const service = createExternalAgentService({
+      dataDir: fixture.dataDir,
+      providerStore: fixture.providerStore,
+      completeAgentTurnFn: mock.fn
+    });
+    const result = await service.runWorker({
+      prompt: 'Inspect shot.png',
+      cwd: fixture.cwd,
+      enableProviderWebSearch: false
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'http-error');
+    assert.equal(result.error, originalMessage);
+    assert.doesNotMatch(result.error, /image attachments failed|supports image input/i);
+    assert.equal(mock.calls, 4);
+    assert.equal(mock.sawImage, true);
+    const cooling = await service.ask({
+      target: 'prov_img::gpt-6.2-astra',
+      prompt: 'After rate limit',
+      ignoreDisabled: true
+    });
+    assert.equal(cooling.ok, false);
+    assert.equal(cooling.code, 'cooldown');
+  });
+}
 
 test('workspace search preserves regex matches, rejects oversized patterns, and handles cancellation and deadlines', async t => {
   const workspaceRoot = mkdtempSync(join(tmpdir(), 'agy-workspace-search-'));
@@ -5952,7 +6228,17 @@ test('Issue #496: dead host external workers reconcile to disk, unblock abort/cl
     // 4. Reused process.pid (without live in-process controller) reconciles cleanly and unblocks deleteSession / continueWorker
     const reusedPidId = 'codex_reused_self_pid';
     writeZombie(reusedPidId, { pid: process.pid });
-    const continued = await service.continueWorker({ sessionId: reusedPidId, prompt: 'Continue after crash', cwd: ws });
+    let started;
+    const continued = await service.continueWorker({
+      sessionId: reusedPidId, prompt: 'Continue after crash', cwd: ws,
+      onRunStarted(identity) {
+        const stale = service.markSessionError({ sessionId: reusedPidId, runId: 'run_previous' });
+        started = { identity, stale, active: service.getWorkerStatus({ sessionId: reusedPidId }).active };
+      }
+    });
+    assert.deepEqual(started.identity, { sessionId: reusedPidId, runId: continued.runId });
+    assert.equal(started.stale.code, 'run-mismatch');
+    assert.ok(started.active.some(record => record.runId === continued.runId));
     assert.equal(continued.ok, true, continued.error);
     assert.equal(continued.status, 'completed');
     assert.equal(service.getSessionDetail({ sessionId: reusedPidId }).session.runId, continued.runId);

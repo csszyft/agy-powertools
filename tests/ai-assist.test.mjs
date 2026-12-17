@@ -3135,6 +3135,50 @@ test('OpenAI Chat, OpenAI Responses and Gemini omit unspecified or invalid maxTo
   }
 });
 
+test('completeAgentTurn negotiates max_tokens to max_completion_tokens unless chatOutputTokenField is forced', async () => {
+  const bodies = [];
+  const fetcher = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if (Object.hasOwn(body, 'max_tokens')) {
+      return makeJsonResponse({
+        error: { param: 'max_tokens', message: 'Unsupported parameter: max_tokens. Use max_completion_tokens instead.' }
+      }, { status: 400 });
+    }
+    return makeJsonResponse({ choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }] });
+  };
+  const base = {
+    protocol: 'openai',
+    baseUrl: 'https://relay.example.com/v1',
+    model: 'gpt-5.4',
+    apiKey: 'sk-test',
+    messages: [{ role: 'user', content: 'Hi' }],
+    maxTokens: 512,
+    stream: false,
+    fetcher
+  };
+
+  const negotiated = await completeAgentTurn(base);
+  assert.equal(negotiated.ok, true, negotiated.error);
+  assert.equal(negotiated.text, 'OK');
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].max_tokens, 512);
+  assert.equal(Object.hasOwn(bodies[0], 'max_completion_tokens'), false);
+  assert.equal(bodies[1].max_completion_tokens, 512);
+  assert.equal(Object.hasOwn(bodies[1], 'max_tokens'), false);
+
+  const beforeForced = bodies.length;
+  const forced = await completeAgentTurn({ ...base, chatOutputTokenField: 'max_tokens' });
+  assert.equal(forced.ok, false);
+  assert.equal(forced.code, 'http-error');
+  assert.equal(forced.status, 400);
+  assert.equal(forced.providerParam, 'max_tokens');
+  assert.match(forced.error, /Unsupported parameter: max_tokens/);
+  assert.equal(bodies.length, beforeForced + 1);
+  assert.equal(bodies.at(-1).max_tokens, 512);
+  assert.equal(Object.hasOwn(bodies.at(-1), 'max_completion_tokens'), false);
+});
+
 test('Anthropic uses model-aware max_tokens defaults at the fetch boundary and honors explicit overrides', async () => {
   const cases = [
     ['claude-3-opus-20240229', {}, 4096],
@@ -4351,6 +4395,254 @@ test('native-host Beta AI RPCs manage providers, model discovery, tests, transla
       const legacyReply = await rpc({ method: removedMethod });
       assert.equal(legacyReply.error, '不支持的操作');
     }
+  } finally {
+    await stop?.();
+    globalThis.fetch = originalFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #677: completed prediction retries delayed transcripts and safely falls back to DOM snapshots', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-predict-retry-'));
+  const dataDir = join(dir, 'data');
+  const appDataDir = join(dir, 'antigravity');
+  mkdirSync(dataDir, { recursive: true });
+  const portFile = join(dir, 'DevToolsActivePort');
+  writeFileSync(portFile, '12351\n/devtools/browser/test\n');
+  const originalFetch = globalThis.fetch;
+  const target = {
+    id: 'predict-retry-win',
+    type: 'page',
+    title: 'Local - Antigravity',
+    url: 'https://127.0.0.1:5018/c/conv-predict',
+    webSocketDebuggerUrl: 'ws://127.0.0.1:12351/devtools/page/predict-retry-win'
+  };
+  globalThis.fetch = async () => ({ ok: true, json: async () => [target] });
+
+  const providerStore = createAiProvidersStore(dataDir);
+  const savedProvider = providerStore.upsert({
+    name: 'Predict Test',
+    protocol: 'openai',
+    baseUrl: 'http://127.0.0.1:8080/v1',
+    apiKey: '',
+    models: ['predict-model']
+  });
+  assert.equal(savedProvider.ok, true);
+  createSettingsStore(dataDir).set({
+    betaComposerPredict: true,
+    betaAiPredictModel: formatModelRef(savedProvider.provider.id, 'predict-model')
+  });
+
+  const predictCalls = [];
+  let capturedClient = null;
+  let stop;
+  const writeTurn = (conversationId, stepIndex) => {
+    const logs = join(appDataDir, 'brain', conversationId, '.system_generated', 'logs');
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, 'transcript.jsonl'), [
+      { step_index: stepIndex, type: 'USER_INPUT', content: `Prompt ${stepIndex}` },
+      { step_index: stepIndex + 1, type: 'PLANNER_RESPONSE', content: `Reply ${stepIndex}` }
+    ].map(record => JSON.stringify(record)).join('\n') + '\n');
+  };
+
+  try {
+    stop = startNativeIntegration({
+      portFile,
+      dataDir,
+      env: { ...process.env, ANTIGRAVITY_APP_DATA_DIR: appDataDir },
+      wsl: false,
+      onStatus() {},
+      parseSessionData: () => ({}),
+      discover: async () => ['sampleNativeName'],
+      completedTurnRetryDelays: [20, 60, 120],
+      intentPredictor: {
+        async predict(args) {
+          predictCalls.push(args);
+          if (args.conversationId === 'predict-failed') return { ok: false, suggestion: '' };
+          if (args.conversationId === 'predict-skipped' && args.turnId.startsWith('log-')) {
+            return { ok: true, skipped: true, suggestion: '' };
+          }
+          return { ok: true, suggestion: 'Run the test suite next', cached: false };
+        },
+        clear() {}
+      },
+      connect: async () => {
+        const listeners = new Set();
+        const replies = [];
+        const client = {
+          replies,
+          onEvent(fn) { listeners.add(fn); },
+          emit(event) { return Promise.all([...listeners].map(fn => fn(event))); },
+          socket: { addEventListener() {}, close() {} },
+          async send(method, params = {}) {
+            if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-frame' } } };
+            if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script-1' };
+            if (method === 'Runtime.evaluate') {
+              const expr = String(params.expression || '');
+              if (expr.includes('navigator.userAgent')) {
+                return { result: { value: { ua: 'Antigravity/2.35.2', isHub: true, sshKind: '', sshHost: '', title: target.title } } };
+              }
+              if (expr.includes('globalThis.__agyPowertoolsReceive')) {
+                const match = expr.match(/globalThis\.__agyPowertoolsReceive\?\.\((\d+),([\s\S]+)\)$/);
+                if (match) replies.push({ id: Number(match[1]), payload: JSON.parse(match[2]) });
+                return { result: { value: true } };
+              }
+              return { result: { value: false } };
+            }
+            return {};
+          }
+        };
+        capturedClient = client;
+        return client;
+      }
+    });
+
+    await stop.ready;
+    await capturedClient.emit({
+      method: 'Runtime.executionContextCreated',
+      params: { context: { id: 11, origin: 'https://127.0.0.1:5018', auxData: { isDefault: true, frameId: 'main-frame' } } }
+    });
+
+    let seq = 0;
+    const rpc = async body => {
+      const id = ++seq;
+      await capturedClient.emit({
+        method: 'Runtime.bindingCalled',
+        params: { name: '__agyPowertoolsHost', executionContextId: 11, payload: JSON.stringify({ id, ...body }) }
+      });
+      return capturedClient.replies.find(r => r.id === id)?.payload;
+    };
+
+    await t.test('waits through retries for a delayed transcript.jsonl flush', async () => {
+      const conversationId = 'delayed-flush';
+      const startedAt = Date.now();
+      const writeTimer = setTimeout(() => writeTurn(conversationId, 4), 120);
+      try {
+        const reply = await rpc({
+          method: 'beta.predictIntent',
+          completed: true,
+          conversationId,
+          language: 'en',
+          turns: [{ user: 'Prompt 4', assistant: '' }],
+          userStepIndex: 4
+        });
+        assert.equal(reply.ok, true);
+        assert.equal(reply.skipped, false);
+        assert.equal(reply.attempted, true);
+        assert.equal(reply.suggestion, 'Run the test suite next');
+        assert.equal(reply.stepIndex, 4);
+        assert.ok(Date.now() - startedAt >= 100, 'must wait past the initial attempt before succeeding');
+        const call = predictCalls.find(call => call.conversationId === conversationId);
+        assert.ok(call);
+        assert.equal(call.turnId.startsWith('log-'), true);
+        assert.deepEqual(call.turns, [{ user: 'Prompt 4', assistant: 'Reply 4', stepIndex: 4 }]);
+      } finally {
+        clearTimeout(writeTimer);
+      }
+    });
+
+    await t.test('skips an unindexed previous turn and allows focus prediction after the transcript flushes', async () => {
+      const conversationId = 'dom-fallback';
+      writeTurn(conversationId, 2);
+      const domTurns = [{ user: 'Prompt 2', assistant: 'Reply 2' }];
+      const reply = await rpc({
+        method: 'beta.predictIntent',
+        completed: true,
+        conversationId,
+        language: 'en',
+        turns: domTurns,
+        userStepIndex: 6
+      });
+      assert.equal(reply.ok, true);
+      assert.equal(reply.skipped, true);
+      assert.ok(!reply.attempted);
+      assert.equal(reply.suggestion, '');
+      assert.equal(reply.stepIndex, undefined);
+      assert.ok(!predictCalls.some(call => call.conversationId === conversationId));
+
+      writeTurn(conversationId, 6);
+      const focus = await rpc({ method: 'beta.predictIntent', conversationId, language: 'en', turns: [] });
+      assert.equal(focus.suggestion, 'Run the test suite next');
+      const call = predictCalls.find(call => call.conversationId === conversationId);
+      assert.deepEqual(call.turns, [{ user: 'Prompt 6', assistant: 'Reply 6', stepIndex: 6 }]);
+    });
+
+    await t.test('lookup preserves a skipped predictor result and leaves focus prediction available', async () => {
+      const conversationId = 'predict-skipped';
+      writeTurn(conversationId, 4);
+      const request = { conversationId, language: 'en', turns: [], userStepIndex: 4 };
+      const completion = await rpc({ ...request, method: 'beta.predictIntent', completed: true });
+      assert.equal(completion.skipped, true);
+      assert.equal(completion.attempted, false);
+      const lookup = await rpc({ ...request, method: 'beta.completedIntentState', action: 'lookup' });
+      assert.equal(lookup.turnId, completion.turnId);
+      assert.equal(lookup.skipped, true);
+      assert.equal(lookup.attempted, false);
+      const focus = await rpc({ ...request, method: 'beta.predictIntent' });
+      assert.equal(focus.suggestion, 'Run the test suite next');
+      assert.equal(predictCalls.filter(call => call.conversationId === conversationId).length, 2);
+    });
+
+    await t.test('skips stale, incomplete, and empty DOM snapshots without calling predict', async () => {
+      const cases = [
+        {
+          conversationId: 'dom-known-stale',
+          turns: [{ user: 'Old prompt', assistant: 'Old reply', stepIndex: 1 }],
+          userStepIndex: 5,
+          writeStale: true
+        },
+        {
+          conversationId: 'dom-missing-assistant',
+          turns: [{ user: 'Fresh prompt' }],
+          userStepIndex: 7,
+          writeStale: true
+        },
+        {
+          conversationId: 'dom-empty-background',
+          turns: [],
+          userStepIndex: 0,
+          stepCount: 10,
+          writeStale: true
+        }
+      ];
+      for (const item of cases) {
+        if (item.writeStale) writeTurn(item.conversationId, 2);
+        const before = predictCalls.length;
+        const reply = await rpc({
+          method: 'beta.predictIntent',
+          completed: true,
+          conversationId: item.conversationId,
+          language: 'en',
+          turns: item.turns,
+          userStepIndex: item.userStepIndex,
+          stepCount: item.stepCount
+        });
+        assert.equal(reply.ok, true, item.conversationId);
+        assert.equal(reply.skipped, true, item.conversationId);
+        assert.ok(!reply.attempted, item.conversationId);
+        assert.equal(reply.suggestion, '', item.conversationId);
+        assert.equal(predictCalls.length, before, item.conversationId);
+      }
+    });
+
+    await t.test('returns attempted: true when the completed predictor fails', async () => {
+      const conversationId = 'predict-failed';
+      writeTurn(conversationId, 4);
+      const reply = await rpc({
+        method: 'beta.predictIntent',
+        completed: true,
+        conversationId,
+        language: 'en',
+        turns: [{ user: 'Prompt 4', assistant: 'Reply 4', stepIndex: 4 }],
+        userStepIndex: 4
+      });
+      assert.equal(reply.ok, false);
+      assert.equal(reply.skipped, false);
+      assert.equal(reply.suggestion, '');
+      assert.equal(reply.attempted, true);
+      assert.equal(reply.stepIndex, 4);
+      assert.ok(predictCalls.some(call => call.conversationId === conversationId));
+    });
   } finally {
     await stop?.();
     globalThis.fetch = originalFetch;

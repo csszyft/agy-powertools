@@ -39,6 +39,7 @@ import {
 } from '../lib/external-wakeup.mjs';
 import { atomicWriteFile } from '../lib/atomic-fs.mjs';
 import { MAX_STEER_MESSAGE_CHARS, normalizeCommsQuestionId, normalizeCommsSessionId } from '../lib/external-steering.mjs';
+import { saveWorkerRuntimeEnv } from '../lib/external-worker-store.mjs';
 import { redactSensitiveText } from '../lib/sensitive-text.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -63,8 +64,8 @@ function readPluginVersion() {
   return '2.18.0';
 }
 
-function resolveDataDir() {
-  const fromEnv = (process.env.PLUGIN_DATA || process.env.AGY_POWERTOOLS_DATA_DIR || '').trim();
+export function resolveDataDir() {
+  const fromEnv = (process.env.AGY_POWERTOOLS_DATA_DIR || process.env.PLUGIN_DATA || '').trim();
   if (fromEnv) return fromEnv;
   return join(homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-powertools');
 }
@@ -2281,6 +2282,7 @@ async function settleWithin(promise, timeoutMs) {
 
 function startStdioServer() {
   const serverDataDir = resolveDataDir();
+  saveWorkerRuntimeEnv(serverDataDir, process.env);
   const server = createExternalAgentMcpServer({
     dataDir: serverDataDir
   });

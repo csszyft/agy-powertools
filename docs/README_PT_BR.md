@@ -327,6 +327,27 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.21.0-beta.12
+
+**Novos recursos**
+- **ssh** Suporte completo para implantar e executar subagentes externos em servidores SSH remotos com confirmação explícita, permissão padrão somente leitura, sincronização e remoção com um clique (PR #644)
+- **ssh** Adiciona opção local de caminho do cliente SSH exibida apenas em ambientes SSH e WSL, mantendo a detecção automática por padrão e fora da sincronização entre dispositivos (#672, PR #688)
+- **plugins** Adiciona o Overview Memo (bloco de notas local no painel de Visão geral) ao diretório de extensões da comunidade (PR #643)
+
+**Correções**
+- **update** Permite que o processo em segundo plano verifique e instale automaticamente atualizações compatíveis da mesma versão principal quando um upgrade do cliente quebra a interface, com espera contra limite de taxa e proteção persistente contra loops de reversão (PR #667)
+- **accounts** Suporta importação e exportação do formato unificado de credenciais do Antigravity 2.40+ e permite adotar explicitamente a conta ativa do sistema após uma troca feita por ferramenta externa (#668, PR #669)
+- **accounts** Sincroniza a conta Antigravity selecionada no Orca após trocar de conta para evitar que a inicialização do Orca restaure credenciais antigas (#675, PR #676)
+- **ssh** Carrega recursos de interface em blocos nas janelas SSH e WSL2 preservando o erro inicial, corrigindo falhas de montagem por limite de tamanho (#672, PR #686)
+- **sidebar** Corrige alterações no limite padrão de conversas por projeto que não surtiam efeito e falhas ao localizar a barra lateral traduzida, recolhendo grupos expandidos ao mudar o limite (#671, PR #674)
+- **composer** Tenta ler novamente transcrições atrasadas ao concluir um turno para acionar a previsão de intenção sem bloquear o foco nem prever sobre turnos antigos (#677, PR #687)
+- **subagents** Restaura a tentativa alternativa do campo de tokens OpenAI, preserva erros de limite e autenticação em requisições com imagem e corrige a resolução de proxy do Claude (#680, PR #683)
+- **translation** Cancela imediatamente as demais tarefas paralelas quando uma tradução de resumo IA em lote falha e contabiliza corretamente todas as letras Unicode em títulos (#681, PR #684)
+- **sync** Corrige filtragem de diretórios extras na sincronização, reinício indevido do tempo de espera, corrida no encerramento e limpeza de pastas não vazias em atualizações no Windows (#682, PR #685)
+- **windows** Inclui área de trabalho redirecionada, pastas públicas e de inicialização na busca de atalhos do Windows, removendo na restauração apenas parâmetros adicionados pelo Powertools (#547, PR #690)
+- **perf** Reaproveita o resultado inalterado do painel de uso ao expirar o cache, evitando reconstruções em cascata (#679)
+- **perf** Libera rótulos de tempo desconectados, reduz o alcance das varreduras do menu de prompts e do recolhimento automático e lê os dois turnos mais recentes de trás para frente na previsão (#678)
+
 ### v2.21.0-beta.11
 
 **Novos recursos**
@@ -354,6 +375,9 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **native** Compatibilidade com Antigravity 2.41.0 e 2.41.1, corrigindo falhas nas dicas flutuantes e na lista de conversas da barra lateral que impediam a interface do plugin de carregar (#648, #660, PR #651, PR #653)
 - **stability** Interrompe a reinjeção repetida do script de interface após um erro de compatibilidade, evitando crescimento contínuo de memória e travamentos do cliente (#661, PR #662)
 
+<details>
+<summary>v2.21.0-beta.9 / v2.20.0</summary>
+
 ### v2.21.0-beta.9
 
 **Novos recursos**
@@ -362,9 +386,6 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 **Correções**
 - **macos** Preserva os argumentos de depuração e proxy ao reiniciar automaticamente ou trocar de conta no macOS para evitar reinicializações repetidas (#623)
 - **perf** Pausa a animação luminosa do campo de entrada quando a aba está oculta, fora da tela ou sem foco e respeita o limite de quadros por segundo para reduzir o uso de GPU (#625)
-
-<details>
-<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 

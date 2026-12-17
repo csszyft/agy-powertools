@@ -298,7 +298,9 @@ const specs = [
 const marker = '/* __AGY_OVERVIEW_SCROLL_CLEAR_V1__ */';
 
 function hasNativeLiveStatusLock(text) {
-  return text.includes('export function withLiveStatusLock(') || text.includes('function liveStatusDirPath(');
+  return text.includes('export function withLiveStatusLock(')
+    || text.includes('function liveStatusDirPath(')
+    || (text.includes("from './external-worker-store.mjs'") && text.includes('liveStatusDirPath'));
 }
 
 function patchWithNativeGuard(file, edits) {

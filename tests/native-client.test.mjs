@@ -1153,6 +1153,89 @@ test('setSidebarProjectLimit controls per-project visible rows, supports show-al
   assert.equal(context.VWc,nativeFlat);
 });
 
+test('Issue #671: refreshSidebarList falls back to localized/aside sidebar selectors and resets expanded groups when limit changes after init',async t=>{
+  const { JSDOM }=await import('jsdom');
+  const { window }=new JSDOM('<aside></aside><aside role="navigation" aria-label="Barre latérale" data-agy-original-aria-label="Sidebar"><div data-testid="sidebar-navigation-items"></div></aside>');
+  t.after(()=>window.close());
+  const { document }=window;
+  const [decoyAside,sidebarNode]=document.querySelectorAll('aside');
+  const nativeFlat=args=>{
+    const out=[];
+    for(const g of args.groups){
+      out.push({type:'header',id:`header-${g.id}`,label:g.label});
+      const collapsed=args.onlyShowFirstFewConvos?.[g.id]??true;
+      const slice=collapsed?g.items.slice(0,6):g.items;
+      for(const it of slice)out.push({type:'row',id:it.cascadeId,cascadeId:it.cascadeId,isIndented:true,groupId:g.id});
+      if(g.items.length>6)out.push({type:'show-more',id:`show-more-${g.id}`,label:collapsed?`See all (${g.items.length})`:'See less',groupId:g.id,isIndented:true});
+    }
+    return out;
+  };
+  let sidebarState={onlyShowFirstFewConvos:{p1:false},otherFlag:true};
+  let dispatchCount=0;
+  const listFiber={
+    memoizedState:{
+      memoizedState:sidebarState,
+      queue:{
+        dispatch(updater){
+          dispatchCount++;
+          sidebarState=typeof updater==='function'?updater(sidebarState):updater;
+          listFiber.memoizedState.memoizedState=sidebarState;
+        }
+      }
+    }
+  };
+  sidebarNode['__reactFiber$sb']=listFiber;
+  let decoyDispatches=0;
+  const decoyFiber={memoizedState:{memoizedState:sidebarState,queue:{dispatch(){decoyDispatches++;}}}};
+  decoyAside['__reactFiber$decoy']=decoyFiber;
+  const context=vm.createContext({
+    document,
+    __agyNativeBindings:{names:{resolve:'sjc',segment:'Yyc',menu:'lHc',sidebarItems:'VWc'}},
+    VWc:nativeFlat
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js',import.meta.url),'utf8'),context);
+  const adapter=context.__agyNativeAdapter;
+  const groups=[{id:'p1',label:'Proj1',items:Array.from({length:8},(_,i)=>({cascadeId:`c${i}`}))}];
+  const call=()=>context.VWc({groups,groupBy:'project',onlyShowFirstFewConvos:sidebarState.onlyShowFirstFewConvos});
+
+  // 1. Initial hydration preserves existing manual expansion while still refreshing via localized selector
+  adapter.setEnabled(true);
+  adapter.setSidebarProjectLimit(5);
+  assert.equal(dispatchCount,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(sidebarState)),{onlyShowFirstFewConvos:{p1:false},otherFlag:true});
+  assert.equal(call().filter(x=>x.type==='row').length,8);
+
+  // 2. Subsequent user change to a concrete limit resets expanded groups and collapses immediately
+  adapter.setEnabled(true);
+  adapter.setSidebarProjectLimit(2);
+  assert.equal(dispatchCount,2);
+  assert.deepEqual(JSON.parse(JSON.stringify(sidebarState)),{onlyShowFirstFewConvos:{},otherFlag:true});
+  let items=call();
+  assert.equal(items.filter(x=>x.type==='row').length,2);
+  assert.equal(items.at(-1).label,'See all (8)');
+
+  // 3. Switching to show-all (-1) or toggling enabled preserves manual expand state; fallback to aside works too
+  sidebarState={onlyShowFirstFewConvos:{p1:false},otherFlag:true};
+  sidebarNode['__reactFiber$sb'].memoizedState.memoizedState=sidebarState;
+  sidebarNode.removeAttribute('data-agy-original-aria-label');
+  // The root sibling belongs to another panel, outside the sidebar subtree.
+  sidebarNode['__reactFiber$sb']={child:listFiber,sibling:decoyFiber};
+  adapter.setSidebarProjectLimit(-1);
+  assert.equal(dispatchCount,3);
+  assert.equal(decoyDispatches,0);
+  assert.deepEqual(JSON.parse(JSON.stringify(sidebarState)),{onlyShowFirstFewConvos:{p1:false},otherFlag:true});
+
+  adapter.setEnabled(false);
+  adapter.setEnabled(true);
+  assert.deepEqual(JSON.parse(JSON.stringify(sidebarState)),{onlyShowFirstFewConvos:{p1:false},otherFlag:true});
+
+  // 4. Switching back to default (0) resets expanded groups as well
+  adapter.setSidebarProjectLimit(0);
+  assert.deepEqual(JSON.parse(JSON.stringify(sidebarState)),{onlyShowFirstFewConvos:{},otherFlag:true});
+  assert.equal(context.VWc,nativeFlat);
+  adapter.dispose();
+});
+
 test('composerCascadeId resolves nearest conversationId or effectiveCascadeId for side-question and split-pane composers',()=>{
   const context=vm.createContext({document:{querySelector:()=>null}});
   vm.runInContext(readFileSync(new URL('../lib/native-client.js',import.meta.url),'utf8'),context);

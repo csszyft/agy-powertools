@@ -529,6 +529,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     refreshAccountCredentials: id => { hooks.onRefreshCredentials?.(id); return Promise.resolve({ ok: true }); },
     switchingInProgress: () => Boolean(hooks.switchingInProgress?.()),
     switchAccount: (id, options) => (hooks.switchAccountImpl ? hooks.switchAccountImpl(id, options) : Promise.resolve({ ok: true })),
+    adoptSystemAccount: hooks.adoptSystemAccount,
     startAddAccount: alias => (hooks.startAddAccountImpl ? hooks.startAddAccountImpl(alias) : Promise.resolve({ ok: true })),
     loginSession: () => (hooks.loginSession ? hooks.loginSession() : { active: false, authUrl: '', mode: 'none', canSwitchToAuthCode: false }),
     onLoginSessionChange: cb => (hooks.onLoginSessionChange ? hooks.onLoginSessionChange(cb) : () => {}),
@@ -10543,4 +10544,199 @@ test('OverviewExternalWorkers marks rows with a pendingQuestion using a compact 
   const enPill = enUi.find(enUi.find(enTree, 'agy-external-worker-row-sub_waiting'), 'agy-external-worker-waiting-pill');
   assert.equal(enUi.collectText(enPill), 'Waiting for reply');
   assert.equal(/[\u4e00-\u9fff]/.test(enUi.collectText(enTree)), false);
+});
+
+test('external switch adoption: auto-adds new accounts, recovers quarantined fresh logins via explicit adoptActiveAccount, adopts mismatched system credentials, and exposes UI action', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-external-adopt-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { extractCredentialMeta } = await import('../lib/credential-vault.mjs');
+  const makeEnvelope = (email, refreshToken, unified = false) => JSON.stringify({
+    auth_method: 'consumer',
+    ...(unified ? { unified: true } : {}),
+    id_token_email: email,
+    token: {
+      access_token: 'FAKE-access',
+      token_type: 'Bearer',
+      refresh_token: refreshToken,
+      expiry: '2026-12-21T23:59:59Z'
+    }
+  });
+  const activeKey = 'gemini:antigravity';
+  const slots = new Map([[activeKey, makeEnvelope('alpha@example.com', '1//FAKE-alpha-111')]]);
+  const inspectSlot = key => {
+    const val = slots.get(key);
+    if (!val) return { exists: false, hash: '' };
+    const meta = extractCredentialMeta(val);
+    const hash = createHash('sha256').update(val).digest('hex').slice(0, 12).toUpperCase();
+    return { exists: true, hash, ...meta };
+  };
+  const vault = {
+    supported: true,
+    backend: 'win32-credman',
+    targetFor: id => `agy-powertools:account:${id}`,
+    has: target => slots.has(target),
+    inspect: inspectSlot,
+    copy(from, to) {
+      if (!slots.has(from)) return { ok: false, error: 'missing' };
+      slots.set(to, slots.get(from));
+      return { ok: true, bytes: 128, ...inspectSlot(to) };
+    },
+    remove: target => { slots.delete(target); return { ok: true }; },
+    saveActiveTo(id) { return this.copy(activeKey, this.targetFor(id)); },
+    restoreToActive(id) { return this.copy(this.targetFor(id), activeKey); },
+    hasSaved(id) { return this.has(this.targetFor(id)); },
+    inspectSaved(id) { return this.inspect(this.targetFor(id)); },
+    inspectActive() { return this.inspect(activeKey); },
+    removeSaved(id) { return this.remove(this.targetFor(id)); }
+  };
+  let clock = 1_796_100_000_000;
+  let launchCount = 0;
+  let lastSwitch = null;
+  const store = createAccountsStore(dir, {
+    vault,
+    userDataDir: dir,
+    now: () => clock,
+    relaunch(opts) {
+      launchCount++;
+      lastSwitch = opts?.credentialSwitch || null;
+      return { scheduled: true };
+    }
+  });
+
+  // 1. Initial active sync registers alpha.
+  const first = store.syncActive({ email: 'alpha@example.com', name: 'Alpha' });
+  assert.equal(first.accounts.length, 1);
+  assert.equal(first.canRecordQuota, true);
+  const alphaId = first.activeId;
+
+  // 2. External tool switches credential & restarts client into beta (not previously in accounts.json).
+  slots.set(activeKey, makeEnvelope('beta@example.com', '1//FAKE-beta-222', true));
+  const externalSync = store.syncActive({ email: 'beta@example.com', name: 'Beta' });
+  assert.equal(externalSync.canRecordQuota, true);
+  assert.equal(externalSync.confirmedQuotaEmail, 'beta@example.com');
+  assert.equal(externalSync.accounts.length, 2);
+  const betaId = externalSync.activeId;
+  assert.notEqual(betaId, alphaId);
+  assert.equal(vault.hasSaved(betaId), true);
+
+  // 3. External tool switches active credential to gamma WHILE window stays on beta -> mismatch detected, adoptActiveAccount adds gamma & schedules relaunch.
+  slots.set(activeKey, makeEnvelope('gamma@example.com', '1//FAKE-gamma-333'));
+  const mismatch = store.syncActive({ email: 'beta@example.com' });
+  assert.equal(mismatch.canRecordQuota, false);
+  assert.equal(mismatch.credentialMismatch.uiEmail, 'beta@example.com');
+  assert.equal(mismatch.credentialMismatch.credentialEmail, 'gamma@example.com');
+
+  const beforeAccounts = readFileSync(join(dir, 'accounts.json'));
+  const beforeSlots = new Map(slots);
+  for (const expectedEmail of ['beta@example.com', '', undefined]) {
+    assert.throws(() => store.adoptActiveAccount({ expectedEmail }), { code: 'ADOPT_EMAIL_MISMATCH' });
+    assert.deepEqual(readFileSync(join(dir, 'accounts.json')), beforeAccounts);
+    assert.deepEqual(slots, beforeSlots);
+    assert.equal(launchCount, 0);
+  }
+  const adopted = store.adoptActiveAccount({ expectedEmail: '  GAMMA@Example.com ' });
+  assert.equal(adopted.ok, true);
+  assert.equal(adopted.adopted, true);
+  assert.equal(adopted.switchPending, true);
+  assert.equal(launchCount, 1);
+  assert.equal(adopted.accounts.length, 3);
+  const gammaAcct = adopted.accounts.find(a => a.email === 'gamma@example.com');
+  assert.ok(gammaAcct);
+  assert.equal(lastSwitch?.accountId, gammaAcct.id);
+  writeFileSync(join(dir, 'relaunch-ack.json'), JSON.stringify({ appliedSwitchId: lastSwitch.switchId, state: 'launched', ok: true, at: clock }));
+  clock += 1000;
+  const confirmedGamma = store.syncActive({ email: 'gamma@example.com' });
+  assert.equal(confirmedGamma.activeId, gammaAcct.id);
+  assert.equal(confirmedGamma.canRecordQuota, true);
+
+  // 4. Rejects unverified-jwt, conflicting refreshHash, disabled target, and missing credential.
+  slots.set(activeKey, JSON.stringify({ token: { refresh_token: '1//FAKE-unverified' }, id_token: `${Buffer.from('{"alg":"HS256"}').toString('base64url')}.${Buffer.from('{"email":"unv@example.com"}').toString('base64url')}.sig` }));
+  assert.throws(() => store.adoptActiveAccount({ expectedEmail: 'unv@example.com' }), { code: 'ADOPT_UNVERIFIED' });
+
+  slots.set(activeKey, makeEnvelope('delta@example.com', '1//FAKE-alpha-111'));
+  assert.throws(() => store.adoptActiveAccount({ expectedEmail: 'delta@example.com' }), { code: 'ADOPT_TOKEN_CONFLICT' });
+  slots.delete(activeKey);
+  assert.throws(() => store.adoptActiveAccount({ expectedEmail: 'delta@example.com' }), { code: 'ADOPT_MISSING' });
+
+  store.setDisabled(alphaId, true);
+  slots.set(activeKey, makeEnvelope('alpha@example.com', '1//FAKE-alpha-999'));
+  assert.throws(() => store.adoptActiveAccount({ expectedEmail: 'alpha@example.com' }), /已禁用/);
+  store.setDisabled(alphaId, false);
+
+  // 5. Quarantined account stays blocked on passive syncActive, but recovers cleanly on explicit adoptActiveAccount with a fresh credential.
+  const rawState = JSON.parse(readFileSync(join(dir, 'accounts.json'), 'utf8'));
+  const alphaEntry = rawState.accounts.find(a => a.id === alphaId);
+  alphaEntry.quarantined = true;
+  alphaEntry.invalidCredHash = alphaEntry.credHash;
+  alphaEntry.invalidRefreshHash = alphaEntry.refreshHash;
+  writeFileSync(join(dir, 'accounts.json'), JSON.stringify(rawState, null, 2));
+
+  // Same invalidated hash stays blocked on both syncActive and adoptActiveAccount.
+  slots.set(activeKey, makeEnvelope('alpha@example.com', '1//FAKE-alpha-111'));
+  assert.equal(store.syncActive({ email: 'alpha@example.com' }).canRecordQuota, false);
+  assert.throws(() => store.adoptActiveAccount({ expectedEmail: 'alpha@example.com' }), /失效|串号|隔离/);
+
+  // Fresh external credential stays guarded on passive syncActive, then clears quarantine on explicit adoptActiveAccount.
+  slots.set(activeKey, makeEnvelope('alpha@example.com', '1//FAKE-alpha-fresh-888'));
+  assert.equal(store.syncActive({ email: 'alpha@example.com' }).canRecordQuota, false);
+  const adoptedRecovery = store.adoptActiveAccount({ expectedEmail: 'alpha@example.com' });
+  assert.equal(adoptedRecovery.ok, true);
+  writeFileSync(join(dir, 'relaunch-ack.json'), JSON.stringify({ appliedSwitchId: lastSwitch.switchId, state: 'launched', ok: true, at: clock }));
+  clock += 1000;
+  const recovered = store.syncActive({ email: 'alpha@example.com' });
+  assert.equal(recovered.canRecordQuota, true);
+  assert.equal(recovered.activeId, alphaId);
+  const persistedAlpha = JSON.parse(readFileSync(join(dir, 'accounts.json'), 'utf8')).accounts.find(a => a.id === alphaId);
+  assert.equal(persistedAlpha.quarantined, false);
+  assert.equal(persistedAlpha.hasCredential, true);
+
+  // 6. UI surfaces "采用系统账号并重启" button in both Popover and Settings when credential differs from UI window.
+  const adoptCalls = [];
+  const ui = createPanelHarness(
+    {
+      activeId: betaId,
+      accounts: recovered.accounts,
+      credentialMismatch: { uiEmail: 'beta@example.com', credentialEmail: 'gamma@example.com' }
+    },
+    { multiAccount: true, language: 'zh-CN' },
+    {
+      capabilities: { email: 'beta@example.com', name: 'Beta' },
+      adoptSystemAccount: async email => { adoptCalls.push(email); return { ok: true, relaunching: true }; }
+    }
+  );
+  const quotasTree = ui.renderQuotas();
+  const adoptBtn = ui.find(quotasTree, 'agy-adopt-system-account');
+  assert.ok(adoptBtn, 'Accounts page mismatch banner exposes adopt button');
+  assert.equal(ui.collectText(adoptBtn), '采用系统账号并重启');
+  adoptBtn.props.onClick();
+  const dialog = ui.find(ui.renderQuotas(), 'agy-account-switch-dialog');
+  assert.ok(dialog);
+  ui.find(dialog, 'agy-switch-confirm').props.onClick();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(adoptCalls, ['gamma@example.com']);
+
+  let popTree = ui.renderSwitcher();
+  ui.find(popTree, 'agy-account-switcher-trigger').props.onClick();
+  popTree = ui.renderSwitcher();
+  assert.ok(ui.find(popTree, 'agy-popover-adopt-system-account'), 'Popover mismatch banner exposes adopt button');
+  ui.find(popTree, 'agy-popover-adopt-system-account').props.onClick();
+  const popDialog = ui.find(ui.renderSwitcher(), 'agy-account-switch-dialog');
+  ui.find(popDialog, 'agy-switch-confirm').props.onClick();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(adoptCalls, ['gamma@example.com', 'gamma@example.com']);
+
+  // 7. Equal-email quarantined mismatch also surfaces explicit adopt button.
+  const sameEmailUi = createPanelHarness(
+    {
+      activeId: alphaId,
+      accounts: recovered.accounts,
+      credentialMismatch: { uiEmail: 'alpha@example.com', credentialEmail: 'alpha@example.com', reason: 'quarantined' }
+    },
+    { multiAccount: true, language: 'zh-CN' },
+    {
+      capabilities: { email: 'alpha@example.com', name: 'Alpha' },
+      adoptSystemAccount: async () => ({ ok: true, relaunching: true })
+    }
+  );
+  assert.ok(ui.find(sameEmailUi.renderQuotas(), 'agy-adopt-system-account'), 'Equal-email quarantine mismatch exposes adopt button');
 });

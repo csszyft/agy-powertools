@@ -107,8 +107,8 @@ test('Issue #138: resolveWindowsSidecarNodeCommand is a no-op on non-win32 and o
   for (const platform of ['darwin', 'linux']) {
     const res = resolveWindowsSidecarNodeCommand({
       platform,
-      home: '/Users/张三',
-      env: { USERPROFILE: '/Users/张三', APPDATA: '/Users/张三/AppData' },
+      home: '/fixtures/张三',
+      env: { USERPROFILE: '/fixtures/张三', APPDATA: '/fixtures/张三/AppData' },
       execPath: '/usr/local/bin/node',
       probeNode,
       findNodeInPath
@@ -151,8 +151,8 @@ test('Issue #138: resolveWindowsSidecarNodeCommand checks ASCII execPath first, 
   // 1. Pure-ASCII execPath >= 22.13 wins immediately
   const direct = resolveWindowsSidecarNodeCommand({
     platform: 'win32',
-    home: 'C:\\Users\\张三',
-    env: { USERPROFILE: 'C:\\Users\\张三', APPDATA: 'C:\\Users\\张三\\AppData\\Roaming' },
+    home: 'C:\\fixtures\\张三',
+    env: { USERPROFILE: 'C:\\fixtures\\张三', APPDATA: 'C:\\fixtures\\张三\\AppData\\Roaming' },
     execPath: 'C:\\Program Files\\nodejs\\node.exe',
     probeNode: cmd => {
       probed.push(cmd);
@@ -168,8 +168,8 @@ test('Issue #138: resolveWindowsSidecarNodeCommand checks ASCII execPath first, 
   const probed2 = [];
   const fallback = resolveWindowsSidecarNodeCommand({
     platform: 'win32',
-    home: 'C:\\Users\\Alice',
-    env: { USERPROFILE: 'C:\\Users\\Alice', APPDATA: 'C:\\Users\\测试\\AppData\\Roaming' },
+    home: 'C:\\fixtures\\Alice',
+    env: { USERPROFILE: 'C:\\fixtures\\Alice', APPDATA: 'C:\\fixtures\\测试\\AppData\\Roaming' },
     execPath: 'C:\\Program Files\\Antigravity\\Antigravity.exe',
     probeNode: cmd => {
       probed2.push(cmd);
@@ -179,7 +179,7 @@ test('Issue #138: resolveWindowsSidecarNodeCommand checks ASCII execPath first, 
       return { exit: 1, version: '' };
     },
     findNodeInPath: () => [
-      'C:\\Users\\测试\\AppData\\Roaming\\nvm\\v22.14.0\\node.exe',
+      'C:\\fixtures\\测试\\AppData\\Roaming\\nvm\\v22.14.0\\node.exe',
       'C:\\Program Files\\Antigravity\\bin\\agy-node.cmd',
       'C:\\OldNode\\node.exe',
       'c:\\oldnode\\node.exe',
@@ -273,7 +273,7 @@ test('Issue #138: installPlugin patches sidecar.json to pure-ASCII node.exe for 
       stop: noopStop,
       platform: 'win32',
       env: { USERPROFILE: s.home, APPDATA: join(s.home, 'AppData', 'Roaming') },
-      execPath: 'C:\\Users\\用户目录\\AppData\\Local\\nvm\\v22.14.0\\node.exe',
+      execPath: 'C:\\fixtures\\用户目录\\AppData\\Local\\nvm\\v22.14.0\\node.exe',
       probeNode: cmd => cmd === asciiNode ? { exit: 0, version: 'v22.15.0\r\n' } : { exit: 1, version: '' },
       findNodeInPath: () => [asciiNode]
     });
@@ -352,9 +352,9 @@ test('Issue #138: installPlugin keeps command "node" and returns a clean Chinese
       stop: noopStop,
       platform: 'win32',
       env: { USERPROFILE: s.home, APPDATA: join(s.home, 'AppData', 'Roaming') },
-      execPath: 'C:\\Users\\非ASCII用户\\node\\node.exe',
+      execPath: 'C:\\fixtures\\非ASCII用户\\node\\node.exe',
       probeNode: () => ({ exit: 0, version: 'v20.18.0\r\n' }),
-      findNodeInPath: () => ['C:\\OldNode\\node.exe', 'C:\\Users\\非ASCII用户\\node\\node.exe']
+      findNodeInPath: () => ['C:\\OldNode\\node.exe', 'C:\\fixtures\\非ASCII用户\\node\\node.exe']
     });
 
     assert.equal(typeof result.sidecarNodeWarning, 'string');
@@ -476,6 +476,12 @@ test('mid-flight steering module ships in release archives and is enforced as re
     files: bundle.files.filter(f => f.path !== 'lib/external-steering.mjs')
   };
   assert.throws(() => validatePackage(withoutSteering), /lib\/external-steering\.mjs/);
+});
+
+test('remote wakeup Sidecar entrypoint ships in release archives and is required', () => {
+  const path = 'scripts/external-wakeup-sidecar.mjs';
+  assert.ok(bundle.files.some(file => file.path === path));
+  assert.throws(() => validatePackage({ ...bundle, files: bundle.files.filter(file => file.path !== path) }), /scripts\/external-wakeup-sidecar\.mjs/);
 });
 
 test('WebDAV runtime and locale modules are required in release archives', () => {

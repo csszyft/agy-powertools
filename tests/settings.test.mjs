@@ -20,6 +20,7 @@ import {
   FILE_REVEAL_CLICK_MODIFIERS,
   formatPromptEnhanceHotkey,
   isValidPromptEnhanceHotkey,
+  isValidSshBin,
   matchPromptEnhanceHotkey,
   NON_PORTABLE_SETTING_KEYS,
   normalizePromptEnhanceHotkey,
@@ -41,6 +42,64 @@ import {
   validatePromptEnhanceHotkey
 } from '../lib/settings.mjs';
 import { startNativeIntegration } from '../lib/native-host.mjs';
+
+test('sshBin defaults to empty, validates safe executable paths, persists locally, and stays out of exports/imports', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-sshbin-settings-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const settings = createSettingsStore(directory);
+  assert.equal(DEFAULT_SETTINGS.sshBin, '');
+  assert.equal(settings.get().sshBin, '');
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('sshBin'), true);
+
+  for (const value of [
+    '', '   ', 'ssh', 'ssh.exe', '  ssh.exe  ',
+    '/usr/bin/ssh', '/usr/local/bin/ssh', '/mnt/c/Program Files/Git/usr/bin/ssh.exe',
+    'C:\\Program Files\\OpenSSH\\ssh.exe', 'c:/Program Files/OpenSSH/ssh.exe', '  D:\\Tools\\ssh.exe  '
+  ]) {
+    assert.equal(isValidSshBin(value), true, `expected valid sshBin: ${JSON.stringify(value)}`);
+  }
+  for (const value of [
+    null, undefined, 123, true, {}, [],
+    'ssh -o ProxyCommand=calc', 'ssh -T', 'ssh\t-o', 'ssh\n', 'ssh\r',
+    '.', '..', 'C:ssh.exe', 'ssh:name', 'ssh+tool',
+    '-oProxyCommand=calc', '--version',
+    'ssh;id', 'ssh&&calc', 'ssh|calc', 'ssh`id`', 'ssh$(id)', 'ssh"x', "ssh'x", 'ssh$x', 'ssh<x', 'ssh>x',
+    'ssh\x00', 'ssh\x01', 'ssh\x7f', '/usr/bin/ssh\n',
+    './ssh', '../ssh', 'bin/ssh', 'bin\\ssh', 'C:ssh\\ssh.exe', 'relative\\ssh.exe',
+    '//server/share/ssh', '\\\\server\\share\\ssh.exe',
+    '/usr/bin/../bin/ssh', 'C:\\tools\\..\\ssh.exe',
+    '/usr/bin/', '/usr/bin//', 'C:\\OpenSSH\\', '/',
+    'a'.repeat(513), `/usr/bin/${'a'.repeat(510)}`
+  ]) {
+    assert.equal(isValidSshBin(value), false, `expected invalid sshBin: ${JSON.stringify(value)}`);
+  }
+
+  const updated = settings.set({ sshBin: '  /usr/bin/ssh  ' });
+  assert.equal(updated.sshBin, '/usr/bin/ssh');
+  assert.equal(createSettingsStore(directory).get().sshBin, '/usr/bin/ssh');
+  assert.equal(normalizeSettings({ sshBin: '  ssh.exe  ' }).sshBin, 'ssh.exe');
+  assert.equal(normalizeSettings({ sshBin: 'relative/ssh' }).sshBin, '');
+  assert.equal(normalizeSettings({ sshBin: 42 }).sshBin, '');
+  assert.throws(() => settings.set({ sshBin: '-oProxyCommand=calc' }), /设置/);
+  assert.equal(createSettingsStore(directory).get().sshBin, '/usr/bin/ssh');
+
+  const exported = exportSettingsPayload(settings.get());
+  assert.equal(Object.hasOwn(exported.settings, 'sshBin'), false);
+  const sanitized = sanitizeImportedSettings({
+    ...exported,
+    settings: { ...exported.settings, sshBin: '/usr/bin/ssh' }
+  });
+  assert.equal(Object.hasOwn(sanitized.patch, 'sshBin'), false);
+  assert.equal(sanitized.skippedKeys.includes('sshBin'), true);
+  assert.throws(() => sanitizeImportedSettings({
+    format: SETTINGS_EXPORT_FORMAT,
+    schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
+    settings: { sshBin: '/usr/bin/ssh' }
+  }), { code: 'no-applicable-settings' });
+
+  assert.equal(settings.reset().sshBin, '');
+  assert.equal(createSettingsStore(directory).get().sshBin, '');
+});
 
 test('local HTML preview is opt-in and portable', t => {
   const directory = mkdtempSync(join(tmpdir(), 'agy-html-settings-'));

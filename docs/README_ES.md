@@ -327,6 +327,27 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.21.0-beta.12
+
+**Nuevas funciones**
+- **ssh** Permite desplegar y ejecutar subagentes externos de extremo a extremo en servidores SSH remotos con confirmación explícita, permiso de solo lectura por defecto, actualización y desinstalación en un clic (PR #644)
+- **ssh** Añade un ajuste local de ruta del cliente SSH visible únicamente en entornos SSH y WSL, excluido de la sincronización entre dispositivos (#672, PR #688)
+- **plugins** Añade Overview Memo (notas locales en el panel lateral de Resumen) al directorio de extensiones comunitarias (PR #643)
+
+**Correcciones**
+- **update** Permite que el sidecar busque e instale automáticamente una actualización compatible de la misma versión mayor si una actualización del cliente rompe la interfaz, con espera ante límites y protección persistente frente a bucles (PR #667)
+- **accounts** Admite importar y exportar el formato unificado de credenciales de Antigravity 2.40+ y adoptar explícitamente la cuenta del sistema tras un cambio externo (#668, PR #669)
+- **accounts** Sincroniza la cuenta de Antigravity seleccionada en Orca tras cambiar de cuenta para evitar que Orca restaure credenciales anteriores al iniciarse (#675, PR #676)
+- **ssh** Lee los recursos de interfaz por bloques en ventanas SSH y WSL2 conservando el error inicial, evitando fallos de montaje por tamaño de mensaje (#672, PR #686)
+- **sidebar** Corrige que el cambio de límite de conversaciones por proyecto no surta efecto y mejora la detección localizada de la barra lateral, restableciendo grupos expandidos al cambiar el límite (#671, PR #674)
+- **composer** Reintenta leer transcripciones diferidas al finalizar un turno para disparar la predicción de intención sin bloquear el foco ni predecir sobre turnos antiguos (#677, PR #687)
+- **subagents** Restaura el reintento automático del campo de tokens en OpenAI, conserva los errores de límite y autenticación con imágenes y corrige la resolución del proxy de Claude (#680, PR #683)
+- **translation** Cancela de inmediato el resto de solicitudes paralelas cuando falla una traducción IA por lotes y contabiliza todas las letras Unicode en los títulos (#681, PR #684)
+- **sync** Corrige el filtrado de carpetas adicionales, el reinicio indebido del enfriamiento de refresco, la carrera al detener el host y la limpieza de carpetas no vacías en Windows (#682, PR #685)
+- **windows** Incluye escritorios redirigidos, carpetas públicas y de inicio al escanear accesos directos de Windows, y al restaurar elimina solo los parámetros añadidos por Powertools (#547, PR #690)
+- **perf** Reutiliza el resultado sin cambios del panel de uso al vencer la caché para evitar reconstrucciones en cascada (#679)
+- **perf** Libera etiquetas de tiempo desconectadas, limita el escaneo del menú de prompts y el plegado automático, y extrae en orden inverso solo los últimos dos turnos para la predicción (#678)
+
 ### v2.21.0-beta.11
 
 **Nuevas funciones**
@@ -354,6 +375,9 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **native** Compatibilidad con Antigravity 2.41.0 y 2.41.1 para restaurar las descripciones emergentes y la lista de conversaciones en la barra lateral tras actualizar (#648, #660, PR #651, PR #653)
 - **stability** Detiene la reinyección repetida del script de interfaz tras un error de compatibilidad para evitar aumentos de memoria o cierres inesperados del cliente (#661, PR #662)
 
+<details>
+<summary>v2.21.0-beta.9 / v2.20.0</summary>
+
 ### v2.21.0-beta.9
 
 **Nuevas funciones**
@@ -362,9 +386,6 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 **Correcciones**
 - **macos** Mantiene los argumentos de depuración y proxy al reiniciar automáticamente o cambiar de cuenta en macOS para evitar reinicios repetidos (#623)
 - **perf** Pausa la animación de luz del cuadro de entrada cuando la pestaña está oculta, fuera de vista o sin foco y respeta el límite de fotogramas para reducir el uso de GPU (#625)
-
-<details>
-<summary>v2.21.0-beta.8 / v2.20.0</summary>
 
 ### v2.21.0-beta.8
 

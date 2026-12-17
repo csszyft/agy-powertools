@@ -247,6 +247,30 @@ test('placeholder detection, title skipping, and sanitization protect non-transl
   assert.equal(sanitizeTranslatedTitle('x'.repeat(250), 'Original').length, 200);
 });
 
+test('shouldSkipConversationTitle translates Thai, Arabic, and Greek titles instead of treating them as letterless', () => {
+  const thai = 'การแปลชื่อบทสนทนา';
+  const arabic = 'ترجمة عنوان المحادثة';
+  const greek = 'Μετάφραση τίτλου συνομιλίας';
+
+  // Non-target Unicode scripts must not be miscounted as 0 letters and skipped.
+  assert.equal(shouldSkipConversationTitle(thai, 'zh-CN'), false);
+  assert.equal(shouldSkipConversationTitle(thai, 'en'), false);
+  assert.equal(shouldSkipConversationTitle(arabic, 'zh-CN'), false);
+  assert.equal(shouldSkipConversationTitle(arabic, 'en'), false);
+  assert.equal(shouldSkipConversationTitle(greek, 'zh-CN'), false);
+  assert.equal(shouldSkipConversationTitle(greek, 'en'), false);
+
+  // Titles already in the target language are still skipped.
+  assert.equal(shouldSkipConversationTitle(thai, 'th'), true);
+  assert.equal(shouldSkipConversationTitle('สวัสดีชาวโลก', 'th'), true);
+
+  // Non-letter, single-letter, numeric, acronym, and placeholder titles remain skipped.
+  for (const value of ['!!', '...', '12345', '42', 'α', 'x', 'API', 'New Conversation']) {
+    assert.equal(shouldSkipConversationTitle(value, 'zh-CN'), true, `Expected skip for ${JSON.stringify(value)}`);
+    assert.equal(shouldSkipConversationTitle(value, 'en'), true, `Expected skip for ${JSON.stringify(value)}`);
+  }
+});
+
 test('createConversationTitleAutoRenamer has zero idle cost when disabled or missing loopback service', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-title-idle-'));
   try {

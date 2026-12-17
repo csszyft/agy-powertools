@@ -21,6 +21,7 @@ import {
   hashPrompt,
   isAgentApiWakeAvailable,
   probeWakeupCapability,
+  defaultDataDir,
   readBatch,
   reconcileDeadWorkerBatches,
   recordBatchMemberResult,
@@ -30,6 +31,7 @@ import {
   steeringClaimPrompt
 } from '../lib/external-wakeup.mjs';
 import { createExternalAgentMcpServer } from '../scripts/external-agent-mcp.mjs';
+import { startRemoteWakeupSidecar } from '../scripts/external-wakeup-sidecar.mjs';
 
 const HOOK_SCRIPT = fileURLToPath(new URL('../scripts/external-worker-hook.mjs', import.meta.url));
 const PLUGIN_ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -87,6 +89,87 @@ function makeTempDir(prefix = 'agy-wakeup-test-') {
     clean: () => rmSync(dir, { recursive: true, force: true })
   };
 }
+
+test('remote wakeup Sidecar advertises native push, accepts wake requests, and stops with its runtime record removed', async t => {
+  const { dir: dataDir, clean } = makeTempDir('agy-remote-wakeup-sidecar-');
+  t.after(clean);
+  const injectedPluginData = join(dataDir, 'plugin_data', 'agy-powertools-wakeup');
+  const env = {
+    ANTIGRAVITY_AGENTAPI_EXE: '/mock/antigravity',
+    ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41234',
+    PLUGIN_DATA: injectedPluginData,
+    AGY_POWERTOOLS_DATA_DIR: dataDir
+  };
+  const received = [];
+  const close = await startRemoteWakeupSidecar({
+    env,
+    version: 'test-version',
+    externalWakeFn: async args => { received.push(args); return { ok: true, dispatched: true }; },
+    serveRuntimeFn: options => serveRuntime({ ...options, exit: () => {} })
+  });
+  const records = runtimeRecords(join(dataDir, 'runtime'));
+  assert.equal(records.length, 1);
+  assert.equal(existsSync(join(injectedPluginData, 'runtime')), false);
+  const capability = await probeWakeupCapability({ dataDir, env, pluginRoot: PLUGIN_ROOT });
+  assert.deepEqual(capability, {
+    nativePushAvailable: true,
+    via: 'sidecar',
+    sidecarAvailable: true,
+    preToolHookConfigured: capability.preToolHookConfigured
+  });
+  const wakeResponse = await fetch(`http://127.0.0.1:${records[0].port}/external-worker/wake`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${records[0].token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ batchId: 'batch_sidecar', generation: 2, wakeToken: 'w'.repeat(32) })
+  });
+  assert.equal(wakeResponse.status, 200);
+  assert.deepEqual(await wakeResponse.json(), { ok: true, dispatched: true });
+  assert.deepEqual(received, [{ batchId: 'batch_sidecar', generation: 2, wakeToken: 'w'.repeat(32), dataDir, env }]);
+  const stopResponse = await fetch(`http://127.0.0.1:${records[0].port}/stop`, {
+    method: 'POST', headers: { authorization: `Bearer ${records[0].token}` }
+  });
+  assert.equal(stopResponse.status, 200);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(existsSync(records[0].file), false);
+  await close();
+});
+
+test('AGY_POWERTOOLS_DATA_DIR takes precedence over Antigravity PLUGIN_DATA', async () => {
+  const priorAgy = process.env.AGY_POWERTOOLS_DATA_DIR;
+  const priorPlugin = process.env.PLUGIN_DATA;
+  const expected = '/tmp/agy-preferred-data';
+  process.env.AGY_POWERTOOLS_DATA_DIR = expected;
+  process.env.PLUGIN_DATA = '/tmp/agy-injected-plugin-data';
+  try {
+    assert.equal(defaultDataDir(), expected);
+    const { resolveDataDir } = await import('../scripts/external-agent-mcp.mjs');
+    assert.equal(resolveDataDir(), expected);
+  } finally {
+    if (priorAgy === undefined) delete process.env.AGY_POWERTOOLS_DATA_DIR;
+    else process.env.AGY_POWERTOOLS_DATA_DIR = priorAgy;
+    if (priorPlugin === undefined) delete process.env.PLUGIN_DATA;
+    else process.env.PLUGIN_DATA = priorPlugin;
+  }
+});
+
+test('remote wakeup Sidecar watchdog reconciles enabled external workers and stops on close', async t => {
+  const { dir: dataDir, clean } = makeTempDir('agy-remote-wakeup-watchdog-');
+  t.after(clean);
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, externalSubagents: true }));
+  let calls = 0;
+  let continueCheck;
+  const close = await startRemoteWakeupSidecar({
+    dataDir,
+    reconcileIntervalMs: 5,
+    reconcileFn: async args => { calls += 1; continueCheck = args.canContinue; },
+    serveRuntimeFn: options => serveRuntime({ ...options, exit: () => {} })
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(calls >= 1);
+  assert.equal(continueCheck(), true);
+  await close();
+  assert.equal(continueCheck(), false);
+});
 
 function runHookProcess(payload, dataDir) {
   return spawnSync(process.execPath, [HOOK_SCRIPT], {
@@ -371,19 +454,18 @@ test('End-to-end single-worker reactive wakeup via Sidecar /external-worker/wake
     return { stdout: 'ok', stderr: '' };
   };
 
-  const closeRuntime = await serveRuntime({
-    directory: runtimeDir,
+  const closeRuntime = await startRemoteWakeupSidecar({
+    dataDir,
+    runtimeDir,
     version: '2.21.0',
-    stop: async () => {},
-    health: async () => ({ healthy: true, externalWakeCapable: isAgentApiWakeAvailable(sidecarEnv) }),
-    onExternalWake: ({ batchId, generation, wakeToken }) => handleSidecarExternalWake({
+    env: sidecarEnv,
+    externalWakeFn: args => handleSidecarExternalWake({
+      ...args,
       dataDir,
-      batchId,
-      generation,
-      wakeToken,
       env: sidecarEnv,
       execFileFn: mockExecFile
-    })
+    }),
+    serveRuntimeFn: options => serveRuntime({ ...options, exit: () => {} })
   });
   t.after(async () => { await closeRuntime(); });
 
