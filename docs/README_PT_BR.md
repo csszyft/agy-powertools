@@ -327,6 +327,26 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.21.0-beta.13
+
+**Novos recursos**
+- **ai** Expandir a extração de contexto da conversa para previsão de intenção e melhoria de prompts, com número de turnos, limite de caracteres e atividade de ferramentas configuráveis (PR #714)
+- **sidebar** Adicionar opção (desativada por padrão) para exibir o nome do projeto no subtítulo de conversas fixadas (PR #712)
+- **i18n** Aumentar o limite do dicionário de tradução personalizado para 5000 entradas e registrar aviso quando houver truncamento (#708, PR #711)
+- **plugins** Adicionar Chat Images (mural de imagens e arquivos da conversa com visualização e salto para a mensagem) ao diretório de extensões da comunidade (PR #703)
+
+**Correções**
+- **compat** Exibir um cartão de aviso flutuante no canto inferior direito da janela principal quando uma atualização quebrar a compatibilidade, com verificação, instalação em um clique e diagnóstico recolhível (#704, PR #710)
+- **update** Delegar a recuperação de falhas do serviço gerenciado pelo host para um processo separado com espera progressiva e limite de tentativas, evitando reinícios repetidos ou estados antigos de reversão (#693, PR #695)
+- **windows** Suportar elevação de administrador sob demanda ao reiniciar um cliente Antigravity em execução elevada (#706, PR #707)
+- **native** Usar sempre leitura em partes quando a leitura local de recursos falhar, expor a acessibilidade da porta de depuração no diagnóstico e ignorar proxies de ambiente vazados em chamadas locais (#649)
+- **accounts** Recorrer à leitura de bytes brutos no chaveiro do Linux quando a decodificação UTF-8 falhar ao ler credenciais (#701, PR #705)
+- **accounts** Informar os grupos de cota da conta ao verificar suporte a modelos para evitar erros de elegibilidade entre grupos (PR #700)
+- **ui** Detectar painéis de extensões complementares na barra auxiliar direita e excluí-los da alternância entre abas vizinhas para evitar sobreposição (#691, PR #696)
+- **composer** Permitir anexar automaticamente texto colado de até 1 MB como arquivo `.txt` em janelas SSH remotas (#713, PR #716)
+- **proxy** Suportar padrões com múltiplos curingas `*.` e domínios com ponto inicial nas regras de exceção de proxy (PR #699)
+- **plugins** Separar o uso de contexto do último turno do total acumulado da sessão para extensões complementares (#697, PR #698)
+
 ### v2.21.0-beta.12
 
 **Novos recursos**
@@ -369,14 +389,14 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **macos** Evita tratar janelas locais do macOS como sessões SSH remotas quando variáveis SSH do terminal são herdadas (PR #663)
 - **i18n** Refina rótulos em chinês e inglês para diferenciar ações de worktree e conversa, e corrige traduções de reserva e formas no plural (PR #641, PR #642)
 
+<details>
+<summary>v2.21.0-beta.10 / v2.20.0</summary>
+
 ### v2.21.0-beta.10
 
 **Correções**
 - **native** Compatibilidade com Antigravity 2.41.0 e 2.41.1, corrigindo falhas nas dicas flutuantes e na lista de conversas da barra lateral que impediam a interface do plugin de carregar (#648, #660, PR #651, PR #653)
 - **stability** Interrompe a reinjeção repetida do script de interface após um erro de compatibilidade, evitando crescimento contínuo de memória e travamentos do cliente (#661, PR #662)
-
-<details>
-<summary>v2.21.0-beta.9 / v2.20.0</summary>
 
 ### v2.21.0-beta.9
 

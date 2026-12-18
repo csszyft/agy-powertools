@@ -161,7 +161,9 @@ Powertools 会以 `[entry, action]` 启动适配器，并在 `stdin` 写入一�
      - `{"type":"tool_start","id":"t1","name":"edit_file","path":"src/app.js"}`
      - `{"type":"tool_end","id":"t1","ok":true,"path":"src/app.js","added":12,"removed":3}`
      - `{"type":"delta","text":"部分输出..."}`
-     - `{"type":"usage","inputTokens":1200,"outputTokens":340,"cachedInputTokens":400,"totalTokens":1540}`
+     - `{"type":"usage","inputTokens":5400,"outputTokens":820,"cachedInputTokens":3200,"totalTokens":6220,"lastUsage":{"inputTokens":2100,"outputTokens":340,"cachedInputTokens":1500,"totalTokens":2440}}`
+       - 顶层字段（或嵌套 `usage` 对象）表示本次运行累计 Token 用量；可选字段 `lastUsage`（兼容别名 `contextUsage`）表示**最近一次单步模型调用**的用量，供多步工具调用会话准确计算上下文窗口占用与缓存命中率（未提供时回退至累计 `usage.inputTokens`）。
+       - 字段约定：`inputTokens` 须包含 `cachedInputTokens`（即总输入 Token，`cachedInputTokens <= inputTokens`），`done` 事件同样支持可选携带 `usage` 与 `lastUsage`。
      - `{"type":"done","text":"最终回答","sessionId":"cur_123","model":"claude-sonnet-4","resumeCommand":"cursor-agent --resume cur_123"}`
      - 异常时输出 `{"type":"error","code":"auth-required","message":"Please sign in first"}` 并以非 0 码退出。
 
@@ -337,3 +339,7 @@ Powertools invokes `node <entry> <action>`, writes a single JSON line to `stdin`
 2. **`run`**:
    - `stdin`: `{"protocolVersion":1,"action":"run","adapterId":"cursor-cli","prompt":"...","systemPrompt":"...","cwd":"/abs/project","permission":"read-only","model":"auto","reasoningEffort":"medium","sessionId":"","ephemeral":false}`
    - `stdout`: NDJSON stream (`<= 4 MiB` per line) emitting `init`, `phase`, `thinking`, `tool_start`, `tool_end`, `delta`, `usage`, `done`, or `error` events (see the Chinese section above for the complete ~45-line runnable `adapter.mjs` starter skeleton).
+   - **Usage & context window semantics (`usage` / `done`)**:
+     - Top-level token fields on `usage` (or nested `usage: { ... }` on `usage` / `done`) represent **cumulative** token usage for the run.
+     - Multi-step tool-calling adapters should also emit optional `lastUsage` (alias `contextUsage`) with the **latest single-step LLM call** usage so Powertools computes `contextWindow.usedTokens` and cache hit rate from the current prompt window rather than cumulative totals (when omitted, Powertools falls back to cumulative `usage.inputTokens`, or `totalTokens` if `inputTokens` is `0`).
+     - `inputTokens` MUST include `cachedInputTokens` (total input tokens, with `cachedInputTokens <= inputTokens`) so `newInputTokens` and `cacheHitPercent` remain accurate.

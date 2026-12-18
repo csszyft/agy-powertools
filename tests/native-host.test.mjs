@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { renameSync, appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,7 +9,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { createNativeDeclarationCache } from '../lib/native-cache.mjs';
-import { CDP_REPLY_CHUNK_CHARS, NATIVE_BUNDLE_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, connectCdp, fetchBundleFromPage, nativeSource, pricedSession, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
+import { CDP_REPLY_CHUNK_CHARS, NATIVE_BUNDLE_CHUNK_CHARS, STATE_RECENT_SPEED_LIMIT, compactStateForRenderer, connectCdp, detectLeakedEnvProxyConfig, fetchBundleFromPage, nativeSource, pricedSession, sanitizePollError, sendHostReply, startNativeIntegration } from '../lib/native-host.mjs';
 
 import { createSettingsStore, DEFAULT_SETTINGS, exportSettingsPayload } from '../lib/settings.mjs';
 
@@ -27,6 +29,8 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
   const calls = [];
   const replies = new Map();
   const replyChunks = new Map();
+  const remoteObjects = new Map();
+  let remoteObjectSeq = 0;
   let receive;
   let closed = false;
   let requestId = 0;
@@ -84,7 +88,24 @@ async function startHost(t, { evaluateProbe, evaluate, platform = process.platfo
           });
           return { result: { value: chunkResult } };
         }
-        if (method === 'Runtime.evaluate' && evaluate) return { result: { value: params.awaitPromise ? await evaluate(params) : evaluate(params) } };
+        if (method === 'Runtime.evaluate' && evaluate) {
+          const value = params.awaitPromise ? await evaluate(params) : evaluate(params);
+          if (params.returnByValue === false) {
+            const objectId = `remote-object-${++remoteObjectSeq}`;
+            remoteObjects.set(objectId, value);
+            return { result: { objectId } };
+          }
+          return { result: { value } };
+        }
+        if (method === 'Runtime.callFunctionOn' && remoteObjects.has(params.objectId)) {
+          const fn = runInNewContext(`(${params.functionDeclaration})`);
+          const args = (params.arguments || []).map(arg => arg.value);
+          return { result: { value: fn.apply(remoteObjects.get(params.objectId), args) } };
+        }
+        if (method === 'Runtime.releaseObject') {
+          remoteObjects.delete(params.objectId);
+          return {};
+        }
         return { result: { value: false } };
       }
     }))
@@ -2042,4 +2063,248 @@ test('WSL revealUri validates before requesting host fallback and keeps SSH bloc
     platform: 'linux', options, evaluateProbe: () => ({ result: { value: { isHub: true, sshKind: 'ssh' } } })
   });
   for (const method of ['file.revealUri', 'file.reveal']) assert.match((await ssh.rpc(method, uri)).error, /SSH/);
+});
+
+test('Issue #649: local window falls back to chunked fetchBundleFromPage when direct readLocalBundle fails', async t => {
+  const cacheDir = mkdtempSync(join(tmpdir(), 'agy-local-chunked-'));
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }));
+  const localSource = `const LocalAlpha=1;const pad="${'a'.repeat(NATIVE_BUNDLE_CHUNK_CHARS - 20)}😀";function LocalBeta(){}`;
+  const page = createPageBundleClient({ source: localSource, headers: { etag: '"local-v1"' } });
+  let directAttempts = 0;
+  let capturedOpts = null;
+  const baseDiscover = createNativeDeclarationCache({
+    directory: cacheDir,
+    request: async () => {
+      directAttempts += 1;
+      throw Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:54999'), { code: 'ECONNREFUSED' });
+    }
+  });
+  let discoveredNames = null;
+  await startHost(t, {
+    options: {
+      wsl: false,
+      connect: async () => ({
+        socket: { addEventListener() {}, close() {} },
+        onEvent() {},
+        async send(method, params = {}) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+          if (method === 'Runtime.evaluate' && params.expression?.includes('const isHub=')) {
+            return { result: { value: { ua: 'Antigravity/2.41.0', isHub: true, sshKind: '', sshHost: '', title: 'Antigravity' } } };
+          }
+          if (method === 'Runtime.evaluate' || method === 'Runtime.callFunctionOn' || method === 'Runtime.releaseObject') {
+            return page.send(method, params);
+          }
+          return {};
+        }
+      }),
+      discover: async (targetOrigin, opts) => {
+        capturedOpts = opts;
+        discoveredNames = await baseDiscover(targetOrigin, opts);
+        return discoveredNames;
+      }
+    }
+  });
+
+  assert.equal(directAttempts, 1, 'local window still attempts direct request first');
+  assert.equal(capturedOpts?.preferFallback, undefined, 'local window must not set preferFallback');
+  assert.deepEqual([...discoveredNames], ['LocalAlpha', 'pad', 'LocalBeta']);
+
+  const fetchEvalCalls = page.calls.filter(call => call.method === 'Runtime.evaluate' && call.params.expression?.startsWith('fetch('));
+  assert.equal(fetchEvalCalls.length, 1);
+  assert.equal(fetchEvalCalls[0].params.returnByValue, false, 'local window fallback must use chunked mode (returnByValue: false)');
+  const chunkCalls = page.calls.filter(call => call.method === 'Runtime.callFunctionOn');
+  assert.ok(chunkCalls.length >= 3, 'chunked fallback must read metadata + multiple chunks');
+  assert.equal(page.state.released, 'bundle-object-1', 'chunked fallback must release the remote bundle object');
+});
+
+test('Issue #649: /health exposes debugPortReached and sanitized lastPollError across missing port, /json/list failure, zero targets, attach failure, and recovery', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-health-diag-'));
+  const portFile = join(dir, 'DevToolsActivePort');
+  const statuses = [];
+  let mode = 'missing-port';
+  let attachShouldFail = false;
+  const hubTarget = { id: 'hub-1', type: 'page', title: 'Antigravity', url: origin, webSocketDebuggerUrl: 'ws://127.0.0.1:54999/devtools/page/hub-1' };
+  const otherTarget = { id: 'other-1', type: 'page', title: 'Blank Page', url: 'http://127.0.0.1:54999/blank', webSocketDebuggerUrl: 'ws://127.0.0.1:54999/devtools/page/other-1' };
+
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (mode === 'refused') {
+      throw Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:54999'), { code: 'ECONNREFUSED' })
+      });
+    }
+    if (mode === 'http-503') {
+      return { ok: false, status: 503, json: async () => [] };
+    }
+    if (mode === 'zero-targets') {
+      return { ok: true, json: async () => [otherTarget] };
+    }
+    return { ok: true, json: async () => [hubTarget] };
+  });
+
+  const host = startNativeIntegration({
+    dataDir: dir,
+    portFile,
+    wsl: false,
+    env: {},
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus: msg => statuses.push(msg),
+    discover: async () => [],
+    connect: async () => {
+      if (attachShouldFail) {
+        throw new Error(`CDP attach failed for ws://127.0.0.1:54999/devtools/page/hub-1?token=secret123 at ${portFile}`);
+      }
+      return {
+        socket: { addEventListener() {}, close() {} },
+        onEvent() {},
+        async send(method, params = {}) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+          if (method === 'Runtime.evaluate' && params.expression?.includes('const isHub=')) {
+            return { result: { value: { ua: 'Antigravity/2.41.0', isHub: true, title: 'Antigravity', sshHost: '', sshKind: '' } } };
+          }
+          return { result: { value: true } };
+        }
+      };
+    }
+  });
+  t.after(async () => {
+    await host();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // 1. Missing DevToolsActivePort -> debugPortReached: false, sanitized ENOENT without local path, deduplicated log
+  await host.ready;
+  let health = await host.health();
+  assert.equal(health.connected, false);
+  assert.equal(health.debugPortReached, false);
+  assert.match(health.lastPollError, /ENOENT/);
+  assert.ok(!health.lastPollError.includes(dir), 'lastPollError must not leak local filesystem paths');
+  const statusCountAfterFirstMissing = statuses.length;
+  await host.check();
+  assert.equal(statuses.length, statusCountAfterFirstMissing, 'identical poll failures must be deduplicated in logs');
+
+  // 2. /json/list ECONNREFUSED -> debugPortReached: false, sanitized ECONNREFUSED
+  writeFileSync(portFile, '54999\n');
+  mode = 'refused';
+  await host.check();
+  health = await host.health();
+  assert.equal(health.connected, false);
+  assert.equal(health.debugPortReached, false);
+  assert.match(health.lastPollError, /ECONNREFUSED/);
+  assert.ok(statuses.some(s => s.includes('ECONNREFUSED')), 'discovery failure detail must be logged');
+
+  // 3. /json/list HTTP 503 -> debugPortReached: false, sanitized HTTP status
+  mode = 'http-503';
+  await host.check();
+  health = await host.health();
+  assert.equal(health.connected, false);
+  assert.equal(health.debugPortReached, false);
+  assert.match(health.lastPollError, /503/);
+
+  // 4. Zero matched targets -> debugPortReached: true, lastPollError cleared to null
+  mode = 'zero-targets';
+  await host.check();
+  health = await host.health();
+  assert.equal(health.connected, false);
+  assert.equal(health.debugPortReached, true);
+  assert.equal(health.lastPollError, null);
+  assert.deepEqual(health.pageTargets, [{ title: 'Blank Page', matched: false }]);
+
+  // 5. attach() failure -> debugPortReached: true, connected: false, sanitized lastPollError
+  mode = 'hub';
+  attachShouldFail = true;
+  await host.check();
+  health = await host.health();
+  assert.equal(health.connected, false);
+  assert.equal(health.debugPortReached, true);
+  assert.match(health.lastPollError, /CDP attach failed/);
+  assert.ok(!health.lastPollError.includes('secret123'), 'URL query tokens must be stripped from lastPollError');
+  assert.ok(!health.lastPollError.includes(dir), 'local paths must be stripped from lastPollError');
+
+  // 6. Connected -> debugPortReached: true, connected: true, lastPollError cleared to null
+  attachShouldFail = false;
+  await host.check();
+  health = await host.health();
+  assert.equal(health.connected, true);
+  assert.equal(health.debugPortReached, true);
+  assert.equal(health.lastPollError, null);
+});
+
+test('Issue #649: sanitizePollError strips query tokens, secrets, and paths while preserving error codes', () => {
+  assert.equal(
+    sanitizePollError(Object.assign(new Error("ENOENT: no such file or directory, open '/Users/alice/Library/Application Support/Antigravity/DevToolsActivePort'"), { code: 'ENOENT' })),
+    'ENOENT: no such file or directory'
+  );
+  const agg = Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new AggregateError([Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9222'), { code: 'ECONNREFUSED' })], ''), { code: 'ECONNREFUSED' })
+  });
+  assert.equal(sanitizePollError(agg), 'connect ECONNREFUSED 127.0.0.1:9222');
+  const leaky = new Error('Proxy error http://user:pass@127.0.0.1:7890/json/list?token=mysecret&key=123 at C:\\Users\\alice\\app\\file.txt');
+  const clean = sanitizePollError(leaky);
+  assert.ok(!clean.includes('user:pass'));
+  assert.ok(!clean.includes('mysecret'));
+  assert.ok(!clean.includes('C:\\Users\\alice'));
+});
+
+test('Issue #649: leaked NODE_OPTIONS=--use-env-proxy / NODE_USE_ENV_PROXY=1 emits one-time sanitized warning and bypasses proxy on loopback /json/list', async t => {
+  assert.deepEqual(detectLeakedEnvProxyConfig({}), []);
+  assert.deepEqual(detectLeakedEnvProxyConfig({ NODE_USE_ENV_PROXY: '0', NODE_OPTIONS: '--max-old-space-size=4096' }), []);
+  assert.deepEqual(detectLeakedEnvProxyConfig({ NODE_OPTIONS: '--max-old-space-size=4096 --use-env-proxy' }), ['NODE_OPTIONS=--use-env-proxy']);
+  assert.deepEqual(detectLeakedEnvProxyConfig({ NODE_USE_ENV_PROXY: '1', NODE_OPTIONS: '--use-env-proxy --title=secret' }), ['NODE_OPTIONS=--use-env-proxy', 'NODE_USE_ENV_PROXY=1']);
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-env-proxy-guard-'));
+  const portFile = join(dir, 'DevToolsActivePort');
+  const server = createServer((req, res) => {
+    if (req.url === '/json/list') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([]));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  writeFileSync(portFile, `${port}\n`);
+
+  const statuses = [];
+  // Simulate globalThis.fetch failing because leaked env proxy intercepted 127.0.0.1
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:1'), { code: 'ECONNREFUSED' })
+    });
+  });
+
+  const host = startNativeIntegration({
+    dataDir: dir,
+    portFile,
+    wsl: false,
+    env: {
+      NODE_USE_ENV_PROXY: '1',
+      NODE_OPTIONS: '--use-env-proxy --secret-flag=supersecret',
+      HTTP_PROXY: 'http://user:pass@127.0.0.1:1'
+    },
+    settings: { get: () => ({ ...DEFAULT_SETTINGS, enabled: true }) },
+    parseSessionData: () => ({}),
+    onStatus: msg => statuses.push(msg),
+    discover: async () => []
+  });
+  t.after(async () => {
+    await host();
+    await new Promise(resolve => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  await host.ready;
+  await host.check();
+  const warnings = statuses.filter(msg => msg.includes('NODE_USE_ENV_PROXY=1') && msg.includes('NODE_OPTIONS=--use-env-proxy'));
+  assert.equal(warnings.length, 1, 'env proxy diagnostic warning must be emitted exactly once at startup');
+  assert.ok(!warnings[0].includes('supersecret'), 'warning must not leak raw NODE_OPTIONS values');
+  assert.ok(!warnings[0].includes('user:pass'), 'warning must not leak proxy credentials');
+
+  const health = await host.health();
+  assert.equal(health.debugPortReached, true, 'direct loopback fallback must reach /json/list when leaked env proxy breaks fetch');
+  assert.equal(health.lastPollError, null);
 });

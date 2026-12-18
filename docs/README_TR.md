@@ -327,6 +327,26 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.21.0-beta.13
+
+**Yeni özellikler**
+- **ai** Niyet tahmini ve istem geliştirme için sohbet bağlamı çıkarımını genişleterek ayarlarda tur sayısı, karakter sınırı ve araç etkinliği seçenekleri eklendi (PR #714)
+- **sidebar** Sabitlenmiş sohbet alt başlıklarında proje adını göstermek için isteğe bağlı ayar eklendi (varsayılan kapalı) (PR #712)
+- **i18n** Özel çeviri sözlüğü sınırı 5000 kayda çıkarıldı ve sınır aşıldığında kırpma uyarısı eklendi (#708, PR #711)
+- **plugins** Topluluk eşlikçi eklenti dizinine Chat Images (sohbet görsel ve dosya önizleme ile mesaja atlama) eklendi (PR #703)
+
+**Düzeltmeler**
+- **compat** İstemci güncellemesi uyumluluğu bozduğunda ana pencerenin sağ alt köşesinde tek tıkla güncelleme ve katlanabilir tanılama içeren bağımsız uyarı kartı gösterilir (#704, PR #710)
+- **update** Ana bilgisayar tarafından yönetilen arka plan hizmeti güncellemede başarısız olduğunda kurtarma işlemi bekleme süresi ve deneme sınırı olan ayrı bir sürece devredilir (#693, PR #695)
+- **windows** Yönetici yetkisiyle çalışan Antigravity istemcisini yeniden başlatırken isteğe bağlı yönetici yükseltme devri desteklendi (#706, PR #707)
+- **native** Yerel arayüz kaynakları doğrudan okunamadığında her zaman parçalı okumaya geçilir, tanılama çıktısına hata ayıklama bağlantı noktası erişilebilirliği eklenir ve yerel isteklerde sızan ortam vekilleri atlanır (#649)
+- **accounts** Linux anahtarlığında kimlik bilgisi okunurken UTF-8 çözümleme hatası oluşursa ham bayt okumaya otomatik geçilir (#701, PR #705)
+- **accounts** Hesabın model desteği kontrol edilirken kota grupları da iletilerek gruplar arası yanlış değerlendirmeler düzeltildi (PR #700)
+- **ui** Sağ yardımcı bölmedeki eşlikçi eklenti panelleri algılanarak komşu sekme geçişlerinden hariç tutuldu (#691, PR #696)
+- **composer** SSH uzak pencerelerinde 1 MB boyutuna kadar yapıştırılan uzun metinlerin otomatik olarak `.txt` eki olarak eklenmesine izin verildi (#713, PR #716)
+- **proxy** Vekil atlama kurallarında birden fazla joker içeren `*.` ve noktayla başlayan alan adı kalıpları desteklendi (PR #699)
+- **plugins** Eşlikçi eklentiler için son tur bağlam kullanımı ile toplam oturum kullanımı birbirinden ayrıldı (#697, PR #698)
+
 ### v2.21.0-beta.12
 
 **Yeni özellikler**
@@ -369,14 +389,14 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **macos** Terminalden SSH ortam değişkenlerini devralan yerel macOS masaüstü pencerelerinin yanlışlıkla uzak SSH oturumu sayılması önlendi (PR #663)
 - **i18n** Worktree ve sohbet işlemlerini netleştirmek için Çince ve İngilizce etiketler düzenlendi; eksik çeviri yedekleri ve çoğul biçimleri düzeltildi (PR #641, PR #642)
 
+<details>
+<summary>v2.21.0-beta.10 / v2.20.0</summary>
+
 ### v2.21.0-beta.10
 
 **Düzeltmeler**
 - **native** Antigravity 2.41.0 ve 2.41.1 desteği eklendi; güncelleme sonrasında araç ipuçları ve kenar çubuğu sohbet listesi bozulduğu için eklenti arayüzünün yüklenmemesi sorunu giderildi (#648, #660, PR #651, PR #653)
 - **stability** Uyumluluk hatası sonrasında arayüz betiğinin arka planda tekrar tekrar enjekte edilmesi durdurularak bellek artışı ve istemci çökmesi önlendi (#661, PR #662)
-
-<details>
-<summary>v2.21.0-beta.9 / v2.20.0</summary>
 
 ### v2.21.0-beta.9
 

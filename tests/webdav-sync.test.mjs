@@ -424,3 +424,29 @@ test('WebDAV cross-device sync excludes machine-local sshBin on push and pull', 
   await service.dispatch('apply', { file, previewToken: pulled.previewToken, mode: 'merge' });
   assert.equal(settings.get().sshBin, '/usr/local/bin/ssh');
 });
+
+test('sidebarPinnedProject round-trips through WebDAV portable settings and strict validation', async t => {
+  const portable = portableSettings({ ...DEFAULT_SETTINGS, sidebarPinnedProject: true });
+  assert.equal(portable.sidebarPinnedProject, true);
+  assert.deepEqual(portableSettings({ sidebarPinnedProject: true }, { strict: true }), { sidebarPinnedProject: true });
+  assert.deepEqual(portableSettings({ sidebarPinnedProject: false }, { strict: true }), { sidebarPinnedProject: false });
+  assert.throws(() => portableSettings({ sidebarPinnedProject: 'true' }, { strict: true }), { code: 'webdavSnapshot' });
+
+  const { service, settings, puts, publish, preview } = fixture(t);
+  settings.set({ sidebarPinnedProject: true });
+  assert.deepEqual(await service.dispatch('upload'), { duplicate: false });
+  const [[file]] = puts;
+
+  settings.set({ sidebarPinnedProject: false });
+  const review = await preview(file);
+  assert.ok(review.modes.merge.diff.settings.includes('sidebarPinnedProject'));
+  const applied = await service.dispatch('apply', { file, previewToken: review.previewToken, mode: 'merge' });
+  assert.equal(applied.restored, true);
+  assert.equal(settings.get().sidebarPinnedProject, true);
+
+  const legacyFile = publish({ settings: { compact: false } });
+  const legacy = await preview(legacyFile);
+  await service.dispatch('apply', { file: legacyFile, previewToken: legacy.previewToken, mode: 'merge' });
+  assert.equal(settings.get().compact, false);
+  assert.equal(settings.get().sidebarPinnedProject, true);
+});

@@ -30,6 +30,7 @@ Agy Powertools supports persistent, hot-reloaded user CSS stored outside the plu
 | --- | --- | --- |
 | Sidebar row hover archive button | `.agy-row-actions [data-testid="conversation-archive-button"]` | Hides only the quick hover button; keeps Archive in the `...` more menu (Issue #184). |
 | Sidebar row action bar | `.agy-row-actions` | Container for hover actions on conversation rows. |
+| Pinned sidebar row project prefix | `[data-agy-pinned-project]::before` | Project name prepended before the host subtitle on pinned sidebar rows when enabled. |
 | Model selector dropdown menu | `[data-testid="model-selector-panel"]` | Model picker popover container. |
 | Model selector trigger button | `[data-testid="model-selector-trigger"]` | Model switcher button in the composer bar. |
 | Composer card container | `.surface-composer-card` | Chat input box card. |

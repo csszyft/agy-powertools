@@ -1,17 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join, parse, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { UPDATE_TIMEOUT_MS, atomicJson, installPlugin, maintenancePaths } from '../lib/lifecycle.mjs';
+import { UPDATE_TIMEOUT_MS, atomicJson, installPlugin, maintenancePaths, markHostManagedSidecar, inspectPendingInstallRecovery, isMaintenanceLockBusy } from '../lib/lifecycle.mjs';
 import { collectPackage, encodePackage, releaseName, sha256 } from '../lib/package.mjs';
 import { waitForRuntime } from '../lib/runtime-control.mjs';
-import { CHECKSUM_ATTEMPT_TIMEOUT_MS, DOWNLOAD_ATTEMPT_TIMEOUT_MS, awaitUpdateWorkerGrant, isSupportedUpdateNodeVersion, launchWindowsUpdateWorker, recoverUpdateJob, runUpdateJob, runUpdateWorkerCli, startUpdate, updateStatus } from '../lib/update-manager.mjs';
+import { CHECKSUM_ATTEMPT_TIMEOUT_MS, DETACHED_RECOVERY_COOLDOWN_MS, DETACHED_RECOVERY_MAX_ATTEMPTS, DOWNLOAD_ATTEMPT_TIMEOUT_MS, awaitUpdateWorkerGrant, isSupportedUpdateNodeVersion, launchWindowsUpdateWorker, recoverUpdateJob, resetDetachedInstallRecoveryAttempts, runRecoveryJob, runUpdateJob, runUpdateWorkerCli, scheduleDetachedInstallRecovery, startUpdate, updateStatus } from '../lib/update-manager.mjs';
+import { waitForStartupInstallRecovery } from '../sidecars/inspector/main.mjs';
 import { checkForUpdates, compareVersions, createUpdateCheckStore, extractChangelogSection, extractReleaseNotesForLanguage, fetchLocalizedReleaseNotes, githubRepository, isSameMajorVersion } from '../lib/updates.mjs';
 import { DEFAULT_PROXY_BYPASS } from '../lib/proxy.mjs';
 
@@ -2294,4 +2295,508 @@ test('a checksum download that times out twice fails with checksum-specific guid
     }
   }), /下载安装包失败 \(HTTP 404\)/);
   assert.equal(hardCalls, 1);
+});
+
+test('Issue #693: host-managed updateStatus schedules detached recovery for verifying installs and stays passive during live installation', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-host-recovery-'));
+  t.after(() => { markHostManagedSidecar(false); rmSync(home, { recursive: true, force: true }); });
+  const paths = maintenancePaths(home);
+  const id = '11111111-2222-3333-4444-555555555555';
+  const backup = join(paths.data, 'backups', id, 'plugin');
+  const marker = join(paths.data, 'install-recovery.json');
+  const previous = { enabled: true, extra: 'kept' };
+  atomicJson(paths.config, { plugins: { 'agy-powertools': { enabled: true, extra: 'candidate' }, other: { enabled: true } } });
+  atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: '2.99.0' });
+  writeFileSync(join(paths.installed, 'candidate.txt'), 'candidate');
+  atomicJson(join(backup, 'plugin.json'), { name: 'agy-powertools', version: '2.21.0' });
+  writeFileSync(join(backup, 'previous.txt'), 'previous');
+  atomicJson(marker, { id, previous, replacement: 'directory', hadInstallation: true, phase: 'verifying' });
+  atomicJson(join(paths.data, 'update-state.json'), { status: 'installing', version: '2.99.0', attemptId: 'attempt-1', at: Date.now() - 10_000 });
+  atomicJson(join(paths.data, 'update.lock'), { pid: 999999999, nonce: 'dead-update-worker', startedAt: Date.now() - 1000 });
+  atomicJson(join(paths.data, 'maintenance.lock'), { pid: 999999999, nonce: 'stale-maintenance', startedAt: Date.now() - 1000 });
+
+  let captured;
+  const scheduledEvents = [];
+  markHostManagedSidecar(true);
+  const configBefore = readFileSync(paths.config, 'utf8');
+  const status = await updateStatus(home, '', undefined, {
+    platform: 'linux',
+    onRecoveryScheduled: info => scheduledEvents.push(info),
+    launch: async (script, planPath, launchHome) => {
+      captured = { script, planPath, launchHome, plan: JSON.parse(readFileSync(planPath, 'utf8')) };
+      return process.pid;
+    }
+  });
+  assert.ok(captured, 'detached install recovery must be scheduled');
+  assert.equal(captured.launchHome, home);
+  assert.equal(captured.script, join(captured.plan.job, 'bootstrap', 'scripts', 'update-worker.mjs'));
+  assert.equal(existsSync(captured.script), true);
+  assert.equal(existsSync(join(captured.plan.job, 'bootstrap', 'lib', 'update-manager.mjs')), true);
+  assert.equal(captured.plan.format, 1);
+  assert.equal(captured.plan.kind, 'recover-install');
+  assert.equal(captured.plan.home, paths.home);
+  assert.equal(captured.plan.expectedRoot, paths.root);
+  assert.equal(captured.plan.expectedAppRoot, paths.appRoot);
+  assert.equal(captured.plan.version, '2.99.0');
+  assert.equal(captured.plan.attemptId, 'attempt-1');
+  const lock = JSON.parse(readFileSync(join(paths.data, 'update.lock'), 'utf8'));
+  assert.equal(lock.nonce, captured.plan.lockNonce);
+  assert.equal(lock.pid, process.pid);
+  assert.equal(readFileSync(paths.config, 'utf8'), configBefore, 'config.json must not be disabled in-process');
+  assert.equal(JSON.parse(readFileSync(paths.config, 'utf8')).plugins['agy-powertools'].enabled, true);
+  assert.equal(existsSync(marker), true);
+  assert.equal(existsSync(join(paths.data, 'maintenance.lock')), false);
+  assert.equal(status.status, 'installing');
+  assert.equal(scheduledEvents.length, 1);
+  assert.equal(scheduledEvents[0].scheduled, true);
+  assert.equal(scheduledEvents[0].pid, process.pid);
+});
+
+test('Issue #693: host-managed updateStatus does not schedule recovery while maintenance.lock has a live owner', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-host-live-'));
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  await new Promise((resolveSpawn, rejectSpawn) => {
+    child.once('spawn', resolveSpawn);
+    child.once('error', rejectSpawn);
+  });
+  t.after(async () => {
+    markHostManagedSidecar(false);
+    const exited = new Promise(resolveExit => child.once('exit', resolveExit));
+    child.kill();
+    await exited;
+    rmSync(home, { recursive: true, force: true });
+  });
+  const paths = maintenancePaths(home);
+  const id = '11111111-2222-3333-4444-555555555555';
+  const backup = join(paths.data, 'backups', id, 'plugin');
+  const marker = join(paths.data, 'install-recovery.json');
+  atomicJson(paths.config, { plugins: { 'agy-powertools': { enabled: true, extra: 'candidate' } } });
+  atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: '2.99.0' });
+  atomicJson(join(backup, 'plugin.json'), { name: 'agy-powertools', version: '2.21.0' });
+  atomicJson(marker, { id, previous: { enabled: true, extra: 'kept' }, replacement: 'directory', hadInstallation: true, phase: 'verifying' });
+  atomicJson(join(paths.data, 'update-state.json'), { status: 'installing', version: '2.99.0', at: Date.now() - 10_000 });
+  atomicJson(join(paths.data, 'maintenance.lock'), { pid: child.pid, nonce: 'live-maintenance', startedAt: Date.now() });
+  atomicJson(join(paths.data, 'update.lock'), { pid: child.pid, nonce: 'live-update', startedAt: Date.now() });
+  const launch = t.mock.fn(async () => { throw Error('must not schedule recovery during live installation'); });
+
+  markHostManagedSidecar(true);
+  assert.equal(isMaintenanceLockBusy(paths), true);
+  assert.equal(inspectPendingInstallRecovery(paths).needsRollback, true);
+  let recoveryNotified = false;
+  const status = await updateStatus(home, '', undefined, {
+    platform: 'linux',
+    launch,
+    onRecoveryScheduled: () => { recoveryNotified = true; }
+  });
+  assert.equal(status.status, 'installing');
+  assert.equal(launch.mock.callCount(), 0);
+  assert.equal(recoveryNotified, false);
+  assert.equal(JSON.parse(readFileSync(paths.config, 'utf8')).plugins['agy-powertools'].enabled, true);
+  assert.equal(existsSync(marker), true);
+  assert.deepEqual(await scheduleDetachedInstallRecovery(home, { platform: 'linux', launch }), { scheduled: false, reason: 'busy' });
+  assert.equal(launch.mock.callCount(), 0);
+  rmSync(join(paths.data, 'maintenance.lock'));
+  assert.deepEqual(await scheduleDetachedInstallRecovery(home, { platform: 'linux', launch }), { scheduled: false, reason: 'busy' });
+  assert.equal(launch.mock.callCount(), 0);
+});
+
+test('Issue #693: detached recovery worker rolls back an interrupted verifying install in a real child process', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-detached-recovery-'));
+  t.after(() => { markHostManagedSidecar(false); rmSync(home, { recursive: true, force: true }); });
+  const paths = maintenancePaths(home);
+  const id = '11111111-2222-3333-4444-555555555555';
+  const backup = join(paths.data, 'backups', id, 'plugin');
+  const marker = join(paths.data, 'install-recovery.json');
+  const previous = { enabled: true, extra: 'kept' };
+  atomicJson(paths.config, { plugins: { 'agy-powertools': { enabled: true, extra: 'candidate' }, other: { enabled: true } } });
+  atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: '2.99.0' });
+  writeFileSync(join(paths.installed, 'candidate.txt'), 'candidate');
+  atomicJson(join(backup, 'plugin.json'), { name: 'agy-powertools', version: '2.21.0' });
+  writeFileSync(join(backup, 'previous.txt'), 'previous');
+  atomicJson(marker, { id, previous, replacement: 'directory', hadInstallation: true, phase: 'verifying' });
+  atomicJson(join(paths.data, 'update-state.json'), { status: 'installing', version: '2.99.0', attemptId: 'recover-attempt', at: Date.now() });
+
+  let captured;
+  markHostManagedSidecar(true);
+  const scheduled = await scheduleDetachedInstallRecovery(home, {
+    platform: 'linux',
+    launch: async (script, planPath) => {
+      captured = { script, planPath, plan: JSON.parse(readFileSync(planPath, 'utf8')) };
+      return process.pid;
+    }
+  });
+  assert.equal(scheduled.scheduled, true);
+  assert.equal(existsSync(captured.plan.job), true);
+  const managerUrl = pathToFileURL(join(captured.plan.job, 'bootstrap', 'lib', 'update-manager.mjs')).href;
+  const harness = join(home, 'recovery-harness.mjs');
+  writeFileSync(harness, `
+    import { runUpdateWorkerCli } from ${JSON.stringify(managerUrl)};
+    process.exitCode = await runUpdateWorkerCli(process.argv[1], {
+      planPath: ${JSON.stringify(captured.planPath)},
+      platform: 'linux',
+      env: process.env,
+      awaitGrant: async () => {}
+    });
+  `);
+  const logPath = join(home, 'recovery-child.log');
+  const logFd = openSync(logPath, 'w');
+  let exitCode;
+  try {
+    exitCode = await new Promise((resolveExit, rejectExit) => {
+      const child = spawn(process.execPath, [harness, captured.script], { stdio: ['ignore', 'ignore', logFd], windowsHide: true });
+      child.once('error', rejectExit);
+      child.once('exit', code => resolveExit(code));
+    });
+  } finally {
+    closeSync(logFd);
+  }
+  assert.equal(exitCode, 0, existsSync(logPath) ? readFileSync(logPath, 'utf8') : 'recovery child failed');
+  assert.deepEqual(JSON.parse(readFileSync(paths.config, 'utf8')).plugins['agy-powertools'], previous);
+  assert.equal(JSON.parse(readFileSync(join(paths.installed, 'plugin.json'), 'utf8')).version, '2.21.0');
+  assert.equal(readFileSync(join(paths.installed, 'previous.txt'), 'utf8'), 'previous');
+  assert.equal(existsSync(join(paths.installed, 'candidate.txt')), false);
+  assert.equal(existsSync(marker), false);
+  const state = JSON.parse(readFileSync(join(paths.data, 'update-state.json'), 'utf8'));
+  assert.equal(state.status, 'rolled-back');
+  assert.equal(state.version, '2.99.0');
+  assert.equal(state.attemptId, 'recover-attempt');
+  assert.equal(state.error, '已恢复中断的安装');
+  assert.equal(existsSync(join(paths.data, 'update.lock')), false);
+  assert.equal(existsSync(join(paths.data, 'maintenance.lock')), false);
+  assert.equal(existsSync(captured.plan.job), false);
+});
+
+test('Issue #693: recoverUpdateJob handles a crashed recover-install worker and preserves metadata', async t => {
+  const fixture = workerFixture(t);
+  const id = '11111111-2222-3333-4444-555555555555';
+  const backup = join(fixture.paths.data, 'backups', id, 'plugin');
+  const marker = join(fixture.paths.data, 'install-recovery.json');
+  const previous = { enabled: true, extra: 'kept' };
+  atomicJson(fixture.paths.config, { plugins: { 'agy-powertools': { enabled: true, extra: 'candidate' } } });
+  atomicJson(join(fixture.paths.installed, 'plugin.json'), { name: 'agy-powertools', version: '2.99.0' });
+  atomicJson(join(backup, 'plugin.json'), { name: 'agy-powertools', version: '2.21.0' });
+  atomicJson(marker, { id, previous, replacement: 'directory', hadInstallation: true, phase: 'verifying' });
+  atomicJson(join(fixture.paths.data, 'update-state.json'), { status: 'installing', version: '2.99.0', attemptId: 'recover-attempt', at: Date.now() });
+  const plan = detachPlan(fixture, { kind: 'recover-install', version: '2.99.0', attemptId: 'recover-attempt' });
+  atomicJson(join(fixture.paths.data, 'update.lock'), { pid: 999999999, nonce: plan.lockNonce });
+  await recoverUpdateJob(plan, fixture.planPath);
+  assert.equal(existsSync(marker), false);
+  assert.deepEqual(JSON.parse(readFileSync(fixture.paths.config, 'utf8')).plugins['agy-powertools'], previous);
+  const state = JSON.parse(readFileSync(join(fixture.paths.data, 'update-state.json'), 'utf8'));
+  assert.equal(state.status, 'rolled-back');
+  assert.equal(state.version, '2.99.0');
+  assert.equal(state.attemptId, 'recover-attempt');
+  assert.equal(state.error, '已恢复中断的安装');
+  assert.equal(existsSync(join(fixture.paths.data, 'update.lock')), false);
+  assert.equal(existsSync(fixture.job), false);
+});
+
+test('Issue #693: runUpdateWorkerCli routes recover-install plans to runRecovery with the Windows grant handshake', async t => {
+  const fixture = workerFixture(t);
+  const plan = detachPlan(fixture, { kind: 'recover-install', version: '2.99.0', attemptId: 'recover-attempt' });
+  for (const platform of ['win32', 'linux']) {
+    const awaitGrant = t.mock.fn(async () => {});
+    const runRecovery = t.mock.fn(async () => true);
+    const runJob = t.mock.fn(async () => { throw Error('unexpected update job'); });
+    const env = { ELECTRON_RUN_AS_NODE: '1' };
+    const code = await runUpdateWorkerCli(resolve('scripts/update-worker.mjs'), {
+      planPath: fixture.planPath, platform, env, awaitGrant, runRecovery, runJob
+    });
+    assert.equal(code, 0);
+    assert.equal(awaitGrant.mock.callCount(), platform === 'win32' ? 1 : 0);
+    if (platform === 'win32') assert.deepEqual(awaitGrant.mock.calls[0].arguments, [plan, fixture.planPath]);
+    assert.equal(runJob.mock.callCount(), 0);
+    assert.equal(runRecovery.mock.callCount(), 1);
+    assert.equal(runRecovery.mock.calls[0].arguments[0].kind, 'recover-install');
+    assert.deepEqual(runRecovery.mock.calls[0].arguments[1], { env });
+  }
+});
+
+test('Issue #693: sidecar startup marks host-managed before updateStatus, uses per-call callback, and exits cleanly if rollback replaced or disabled the plugin', () => {
+  const mainSrc = readFileSync(new URL('../sidecars/inspector/main.mjs', import.meta.url), 'utf8');
+  assert.match(mainSrc, /import\s*\{[^}]*markHostManagedSidecar[^}]*inspectPendingInstallRecovery[^}]*\}\s*from\s*'\.\.\/\.\.\/lib\/lifecycle\.mjs'/);
+  assert.doesNotMatch(mainSrc, /consumeDetachedInstallRecoveryScheduled/);
+  const directStart = mainSrc.slice(mainSrc.indexOf('if (isDirectRun)'));
+  const markIndex = directStart.indexOf('markHostManagedSidecar(true)');
+  const statusIndex = directStart.indexOf('await updateStatus(paths.home');
+  const waitIndex = directStart.indexOf('await waitForStartupInstallRecovery(');
+  const repairIndex = directStart.indexOf('repairWakeup(12)');
+  assert.ok(markIndex >= 0, 'markHostManagedSidecar(true) must be called during direct startup');
+  assert.ok(statusIndex > markIndex, 'updateStatus must run after markHostManagedSidecar(true)');
+  assert.ok(waitIndex > statusIndex, 'waitForStartupInstallRecovery must run after updateStatus');
+  assert.ok(repairIndex > waitIndex, 'waitForStartupInstallRecovery must run before repairWakeup(12)');
+  assert.match(directStart, /onRecoveryScheduled:/);
+  assert.match(directStart, /if\s*\(recoveryCheck\.shouldExit\)\s*process\.exit\(0\)/);
+});
+
+test('PR #695 audit: permanent detached recovery failure respects 30s cooldown and 3-attempt cap per marker identity/mtime', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-recovery-throttle-'));
+  t.after(() => {
+    markHostManagedSidecar(false);
+    resetDetachedInstallRecoveryAttempts(home);
+    rmSync(home, { recursive: true, force: true });
+  });
+  const paths = maintenancePaths(home);
+  const id = '11111111-2222-3333-4444-555555555555';
+  const backup = join(paths.data, 'backups', id, 'plugin');
+  const marker = join(paths.data, 'install-recovery.json');
+  atomicJson(paths.config, { plugins: { 'agy-powertools': { enabled: true } } });
+  atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: '2.99.0' });
+  atomicJson(join(backup, 'plugin.json'), { name: 'agy-powertools', version: '2.21.0' });
+  atomicJson(marker, { id, previous: { enabled: true }, replacement: 'directory', hadInstallation: true, phase: 'verifying' });
+  atomicJson(join(paths.data, 'update-state.json'), { status: 'installing', version: '2.99.0', at: Date.now() - 10_000 });
+
+  assert.ok(DETACHED_RECOVERY_COOLDOWN_MS >= 30_000, 'default cooldown must be >= 30s');
+  assert.equal(DETACHED_RECOVERY_MAX_ATTEMPTS, 3);
+
+  let clock = 1_000_000;
+  let launches = 0;
+  const launch = async (script, planPath) => {
+    launches++;
+    // Simulate a worker that immediately exits with a permanent error (leaving marker on disk and unlocking update.lock)
+    const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+    rmSync(join(paths.data, 'update.lock'), { force: true });
+    rmSync(plan.job, { recursive: true, force: true });
+    return 999999999;
+  };
+
+  markHostManagedSidecar(true);
+
+  // Attempt 1 succeeds at t=0
+  const scheduled = [];
+  await updateStatus(home, '', undefined, { platform: 'linux', launch, now: () => clock, onRecoveryScheduled: info => scheduled.push(info) });
+  assert.equal(launches, 1);
+  assert.equal(scheduled.length, 1);
+
+  // Rapid polls within cooldown window must NOT spawn or stage bootstrap jobs
+  clock += DETACHED_RECOVERY_COOLDOWN_MS - 1;
+  const cooled = await scheduleDetachedInstallRecovery(home, { platform: 'linux', launch, now: () => clock });
+  assert.equal(cooled.scheduled, false);
+  assert.equal(cooled.reason, 'cooldown');
+  assert.equal(launches, 1);
+  await updateStatus(home, '', undefined, { platform: 'linux', launch, now: () => clock, onRecoveryScheduled: info => scheduled.push(info) });
+  assert.equal(launches, 1);
+  assert.equal(scheduled.length, 1);
+
+  // Attempt 2 allowed once cooldown elapses
+  clock += 1;
+  const attempt2 = await scheduleDetachedInstallRecovery(home, { platform: 'linux', launch, now: () => clock });
+  assert.equal(attempt2.scheduled, true);
+  assert.equal(attempt2.attempt, 2);
+  assert.equal(launches, 2);
+
+  // Attempt 3 allowed after another cooldown window, simulating persistent launch throw (e.g. EPERM)
+  clock += DETACHED_RECOVERY_COOLDOWN_MS;
+  await assert.rejects(
+    () => scheduleDetachedInstallRecovery(home, {
+      platform: 'linux',
+      now: () => clock,
+      launch: async () => { launches++; throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); }
+    }),
+    /EPERM/
+  );
+  assert.equal(launches, 3);
+
+  // Further polls beyond retry cap must NOT spawn even after long wait
+  clock += DETACHED_RECOVERY_COOLDOWN_MS * 10;
+  const capped = await scheduleDetachedInstallRecovery(home, { platform: 'linux', launch, now: () => clock });
+  assert.equal(capped.scheduled, false);
+  assert.equal(capped.reason, 'retry-limit');
+  assert.equal(capped.attempts, 3);
+  assert.equal(launches, 3);
+  await updateStatus(home, '', undefined, { platform: 'linux', launch, now: () => clock, onRecoveryScheduled: info => scheduled.push(info) });
+  assert.equal(launches, 3);
+  assert.equal(scheduled.length, 1);
+
+  // Updating marker mtime (new recovery attempt on disk) resets throttle cleanly
+  const nextMtime = new Date(Date.now() + 60_000);
+  utimesSync(marker, nextMtime, nextMtime);
+  const resetAfterChange = await scheduleDetachedInstallRecovery(home, { platform: 'linux', launch, now: () => clock });
+  assert.equal(resetAfterChange.scheduled, true);
+  assert.equal(resetAfterChange.attempt, 1);
+  assert.equal(launches, 4);
+});
+
+test('PR #695 audit: malformed and missing-backup recovery markers never spawn detached workers or stage bootstrap jobs', async t => {
+  for (const scenario of ['malformed-json', 'missing-fields', 'missing-backup']) {
+    await t.test(scenario, async t => {
+      const home = mkdtempSync(join(tmpdir(), `agy-unrecoverable-${scenario}-`));
+      t.after(() => {
+        markHostManagedSidecar(false);
+        resetDetachedInstallRecoveryAttempts(home);
+        rmSync(home, { recursive: true, force: true });
+      });
+      const paths = maintenancePaths(home);
+      const id = '11111111-2222-3333-4444-555555555555';
+      const marker = join(paths.data, 'install-recovery.json');
+      atomicJson(paths.config, { plugins: { 'agy-powertools': { enabled: true } } });
+      atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: '2.99.0' });
+      mkdirSync(paths.data, { recursive: true });
+      if (scenario === 'malformed-json') {
+        writeFileSync(marker, '{not-valid-json');
+      } else if (scenario === 'missing-fields') {
+        atomicJson(marker, { phase: 'verifying' });
+      } else {
+        atomicJson(marker, { id, previous: { enabled: true }, replacement: 'directory', hadInstallation: true, phase: 'verifying' });
+      }
+      const launch = t.mock.fn(async () => { throw Error('must not launch detached worker for unrecoverable marker'); });
+      let notified = false;
+      markHostManagedSidecar(true);
+
+      const expectedReason = scenario === 'missing-backup' ? 'missing-backup' : 'malformed';
+      const pending = inspectPendingInstallRecovery(paths);
+      assert.equal(pending.exists, true);
+      assert.equal(pending.recoverable, false);
+      assert.equal(pending.needsRollback, false);
+      assert.equal(pending.reason, expectedReason);
+
+      const direct = await scheduleDetachedInstallRecovery(home, { platform: 'linux', launch });
+      assert.deepEqual(direct, { scheduled: false, reason: expectedReason });
+
+      await updateStatus(home, '', undefined, {
+        platform: 'linux',
+        launch,
+        onRecoveryScheduled: () => { notified = true; }
+      });
+      assert.equal(launch.mock.callCount(), 0);
+      assert.equal(notified, false);
+      const jobsDir = join(paths.data, 'jobs');
+      assert.equal(existsSync(jobsDir) ? readdirSync(jobsDir).length : 0, 0, 'must not copy bootstrap files for unrecoverable marker');
+    });
+  }
+});
+
+test('PR #695 audit: waitForStartupInstallRecovery detects version rollback, removed install, or disabled config and exits cleanly', async t => {
+  for (const scenario of ['rolled-back-version', 'disabled-config', 'removed-install', 'still-matching-enabled']) {
+    await t.test(scenario, async t => {
+      const home = mkdtempSync(join(tmpdir(), `agy-startup-wait-${scenario}-`));
+      t.after(() => rmSync(home, { recursive: true, force: true }));
+      const paths = maintenancePaths(home);
+      const id = '11111111-2222-3333-4444-555555555555';
+      const marker = join(paths.data, 'install-recovery.json');
+      const backup = join(paths.data, 'backups', id, 'plugin');
+      atomicJson(paths.config, { plugins: { 'agy-powertools': { enabled: true } } });
+      atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: '2.99.0' });
+      atomicJson(join(paths.installed, 'package.json'), { name: 'agy-powertools', version: '2.99.0' });
+      atomicJson(join(backup, 'plugin.json'), { name: 'agy-powertools', version: '2.21.0' });
+      atomicJson(marker, { id, previous: { enabled: true }, replacement: 'directory', hadInstallation: true, phase: 'verifying' });
+
+      let polls = 0;
+      let clock = 1000;
+      const result = await waitForStartupInstallRecovery(paths, {
+        loadedVersion: '2.99.0',
+        timeoutMs: 4000,
+        pollIntervalMs: 100,
+        now: () => clock,
+        sleep: async ms => {
+          clock += ms;
+          polls++;
+          if (polls === 1) {
+            // Simulate detached recovery worker completing during the startup wait
+            rmSync(marker, { force: true });
+            if (scenario === 'rolled-back-version') {
+              atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: '2.21.0' });
+              atomicJson(join(paths.installed, 'package.json'), { name: 'agy-powertools', version: '2.21.0' });
+            } else if (scenario === 'disabled-config') {
+              atomicJson(paths.config, { plugins: { 'agy-powertools': { enabled: false } } });
+            } else if (scenario === 'removed-install') {
+              rmSync(paths.installed, { recursive: true, force: true });
+            }
+          }
+        }
+      });
+
+      assert.equal(polls, 1);
+      assert.equal(result.stillPending, false);
+      if (scenario === 'still-matching-enabled') {
+        assert.equal(result.shouldExit, false);
+        assert.equal(result.reason, 'ok');
+      } else if (scenario === 'disabled-config') {
+        assert.equal(result.shouldExit, true);
+        assert.equal(result.reason, 'disabled');
+      } else {
+        assert.equal(result.shouldExit, true);
+        assert.equal(result.reason, 'version-mismatch');
+      }
+    });
+  }
+});
+
+test('PR #695 audit: concurrent updateStatus calls do not clobber per-call recovery scheduling state', async t => {
+  const homeA = mkdtempSync(join(tmpdir(), 'agy-concurrent-a-'));
+  const homeB = mkdtempSync(join(tmpdir(), 'agy-concurrent-b-'));
+  t.after(() => {
+    markHostManagedSidecar(false);
+    resetDetachedInstallRecoveryAttempts(homeA);
+    resetDetachedInstallRecoveryAttempts(homeB);
+    rmSync(homeA, { recursive: true, force: true });
+    rmSync(homeB, { recursive: true, force: true });
+  });
+
+  const setupPending = home => {
+    const paths = maintenancePaths(home);
+    const id = '11111111-2222-3333-4444-555555555555';
+    const backup = join(paths.data, 'backups', id, 'plugin');
+    atomicJson(paths.config, { plugins: { 'agy-powertools': { enabled: true } } });
+    atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: '2.99.0' });
+    atomicJson(join(backup, 'plugin.json'), { name: 'agy-powertools', version: '2.21.0' });
+    atomicJson(join(paths.data, 'install-recovery.json'), { id, previous: { enabled: true }, replacement: 'directory', hadInstallation: true, phase: 'verifying' });
+    atomicJson(join(paths.data, 'update-state.json'), { status: 'installing', version: '2.99.0', at: Date.now() });
+    return paths;
+  };
+
+  setupPending(homeA);
+  // homeB has no pending recovery
+  const pathsB = maintenancePaths(homeB);
+  atomicJson(pathsB.config, { plugins: { 'agy-powertools': { enabled: true } } });
+
+  let releaseLaunch;
+  const launchStarted = new Promise(resolveStart => {
+    releaseLaunch = resolveStart;
+  });
+  let finishLaunch;
+  const launchGate = new Promise(resolveGate => {
+    finishLaunch = resolveGate;
+  });
+
+  let launchesA = 0;
+  const launchA = async () => {
+    launchesA++;
+    releaseLaunch();
+    await launchGate;
+    return process.pid;
+  };
+
+  markHostManagedSidecar(true);
+
+  let callAScheduled = false;
+  let callBSameHomeScheduled = false;
+  let callCOtherHomeScheduled = false;
+
+  const pA = updateStatus(homeA, '', undefined, {
+    platform: 'linux',
+    launch: launchA,
+    onRecoveryScheduled: () => { callAScheduled = true; }
+  });
+  await launchStarted;
+
+  // Concurrent calls while call A is mid-launch: one against the same home, one against a clean home
+  const pB = updateStatus(homeA, '', undefined, {
+    platform: 'linux',
+    launch: async () => { throw Error('concurrent same-home call must not launch duplicate worker'); },
+    onRecoveryScheduled: () => { callBSameHomeScheduled = true; }
+  });
+  const pC = updateStatus(homeB, '', undefined, {
+    platform: 'linux',
+    onRecoveryScheduled: () => { callCOtherHomeScheduled = true; }
+  });
+
+  await Promise.all([pB, pC]);
+  finishLaunch();
+  await pA;
+
+  assert.equal(launchesA, 1);
+  assert.equal(callAScheduled, true, 'call A must still observe its own recovery scheduling despite concurrent calls');
+  assert.equal(callBSameHomeScheduled, false, 'concurrent same-home call must not claim it scheduled recovery');
+  assert.equal(callCOtherHomeScheduled, false, 'clean-home call must not claim recovery was scheduled');
 });

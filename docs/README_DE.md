@@ -327,6 +327,26 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.13
+
+**Neue Funktionen**
+- **ai** Gesprächskontext-Extraktion für Absichtsvorhersage und Prompt-Verbesserung erweitert, mit einstellbarer Rundenzahl, Zeichenlimit und Werkzeugaktivität (PR #714)
+- **sidebar** Optionale Einstellung (standardmäßig aus) ergänzt, um den Projektnamen im Untertitel angehefteter Chats anzuzeigen (PR #712)
+- **i18n** Limit für eigene Übersetzungswörterbücher auf 5000 Einträge erhöht und Kürzungswarnung bei Überschreitung ergänzt (#708, PR #711)
+- **plugins** Chat Images (Medien- und Dateiübersicht im Chat mit Vorschau und Nachrichtensprung) zum Verzeichnis für Community-Erweiterungen hinzugefügt (PR #703)
+
+**Fehlerbehebungen**
+- **compat** Eigenständige Hinweiskarte unten rechts im Hauptfenster bei Kompatibilitätsfehlern nach Client-Updates anzeigen, inklusive Update-Prüfung, Ein-Klick-Installation und ausklappbarer Diagnose (#704, PR #710)
+- **update** Fehlgeschlagene Wiederherstellungen hostverwalteter Hintergrunddienste an einen getrennten Prozess mit Wartezeit und Versuchslimit auslagern, um Neustartschleifen und veraltete Rollback-Status zu vermeiden (#693, PR #695)
+- **windows** Bedarfsgerechte Administrator-Übergabe beim Neustart eines erhöht gestarteten Antigravity-Clients unterstützen (#706, PR #707)
+- **native** Bei fehlgeschlagenem lokalem Ressourcenlesen immer blockweise nachladen, Port-Erreichbarkeit in der Diagnose melden und durchgesickerte Umgebungs-Proxys für lokale Loopback-Anfragen umgehen (#649)
+- **accounts** Beim Lesen aus dem Linux-Schlüsselbund bei UTF-8-Dekodierungsfehlern automatisch auf rohe Byte-Anmeldedaten zurückfallen (#701, PR #705)
+- **accounts** Kontingentgruppen des Kontos bei der Modellverfügbarkeitsprüfung berücksichtigen, um Fehleinschätzungen zwischen Gruppen zu beheben (PR #700)
+- **ui** Begleit-Plugin-Panels im rechten Zusatzbereich erkennen und vom benachbarten Tab-Wechsel ausschließen, um unbeabsichtigtes Verdecken zu verhindern (#691, PR #696)
+- **composer** Automatisches Anhängen von eingefügtem Text bis 1 MB als `.txt`-Datei auch in SSH-Remote-Fenstern erlauben (#713, PR #716)
+- **proxy** Mehrere Platzhalter in `*.`-Regeln und Domains mit führendem Punkt in Proxy-Ausnahmen unterstützen (PR #699)
+- **plugins** Aktuelle Einzelrunden-Kontextnutzung und kumulierte Sitzungswerte für Begleit-Erweiterungen getrennt melden (#697, PR #698)
+
 ### v2.21.0-beta.12
 
 **Neue Funktionen**
@@ -369,14 +389,14 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **macos** Verhindert, dass lokale macOS-Desktopfenster wegen vererbter SSH-Umgebungsvariablen fälschlich als SSH-Remote-Sitzung erkannt werden (PR #663)
 - **i18n** Präzisiert chinesische und englische Beschriftungen für Worktree- und Gesprächsaktionen und behebt fehlende Übersetzungs-Fallbacks sowie Pluralformen (PR #641, PR #642)
 
+<details>
+<summary>v2.21.0-beta.10 / v2.20.0</summary>
+
 ### v2.21.0-beta.10
 
 **Fehlerbehebungen**
 - **native** Unterstützung für Antigravity 2.41.0 und 2.41.1 ergänzt, sodass Kurzinfos und Seitenleisten-Gesprächsliste nach dem Update wieder laden (#648, #660, PR #651, PR #653)
 - **stability** Wiederholtes Nachladen des Oberflächenskripts nach Kompatibilitätsfehlern gestoppt, um steigenden Speicherverbrauch und Abstürze zu vermeiden (#661, PR #662)
-
-<details>
-<summary>v2.21.0-beta.9 / v2.20.0</summary>
 
 ### v2.21.0-beta.9
 

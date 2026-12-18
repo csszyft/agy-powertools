@@ -15,6 +15,9 @@ import {
   listWindowsCredentialWriters,
   verifiedSwitchProfileDir,
   buildCleanTargetEnv,
+  resolveWindowsUserIdentity,
+  resolveElevationNodePath,
+  elevateWindowsRelaunchWorker,
   runRelaunchJob,
   runRelaunchWorkerCli
 } from '../scripts/relaunch-worker.mjs';
@@ -1921,4 +1924,831 @@ test('relaunch-worker lives in lib/ with zero static relative imports and script
   assert.match(accountsSrc, /from\s+['"]\.\/relaunch-worker\.mjs['"]/);
   assert.doesNotMatch(launcherSrc, /from\s+['"]\.\.\/scripts\/relaunch-worker\.mjs['"]/);
   assert.match(launcherSrc, /from\s+['"]\.\/relaunch-worker\.mjs['"]/);
+});
+
+test('Issue #706: stuck elevated Antigravity.exe (EPERM) holds claim during UAC, hands off to elevated worker retrying claim, and confirms takeover via ACK', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-worker-elevate-handoff-'));
+  try {
+    const target = join(root, 'Antigravity.exe');
+    writeFileSync(target, 'fixture');
+    const jobPath = join(root, 'relaunch-job.json');
+    const ackPath = join(root, 'relaunch-ack.json');
+    const logPath = join(root, 'relaunch.log');
+    const nonce = '70600001-1234-1234-1234-1234567890ab';
+    const claimPath = join(root, `.relaunch-job.json.${nonce}.claim`);
+    const aliceEnv = { USERDOMAIN: 'CORP', USERNAME: 'Alice' };
+    writeFileSync(jobPath, JSON.stringify({
+      format: 1,
+      nonce,
+      requestedAt: Date.now(),
+      target,
+      args: ['--remote-debugging-port=0'],
+      proxyEnabled: false,
+      forceHttp1: false,
+      proxyEnv: null,
+      ownerUser: 'CORP\\Alice',
+      onboardingSync: null,
+      credentialSwitch: { accountId: 'acct-beta', expectedEmail: 'beta@example.com' },
+      ackPath,
+      logPath
+    }));
+
+    const elevateCalls = [];
+    let claimPresentDuringElevate = null;
+    let competingNonElevatedReason = '';
+    let restoreCalls = 0;
+    let spawnCalls = 0;
+    let elevatedPids = [88101];
+    let elevatedPromise = null;
+
+    const handoffRes = await runRelaunchJob(jobPath, {
+      env: aliceEnv,
+      listTargetPids: () => [88101],
+      listLanguageServerPids: () => [],
+      gracefulClosePid: () => {},
+      forceKillPid: () => {
+        const err = new Error('operation not permitted');
+        err.code = 'EPERM';
+        throw err;
+      },
+      elevateSelf: async info => {
+        elevateCalls.push(info);
+        claimPresentDuringElevate = existsSync(claimPath);
+        // Competing non-elevated transport during blocking UAC prompt must be blocked by .claim
+        const competitor = await runRelaunchJob(jobPath, { env: aliceEnv });
+        competingNonElevatedReason = competitor.reason;
+        // Spawn simulated elevated worker BEFORE parent releases .claim so it exercises EEXIST retry
+        elevatedPromise = runRelaunchJob(jobPath, {
+          elevated: true,
+          expectedUser: info.expectedUser,
+          env: { USERDOMAIN: 'corp', USERNAME: 'alice' },
+          listTargetPids: () => elevatedPids,
+          listLanguageServerPids: () => [],
+          listWriterPids: () => [],
+          gracefulClosePid: () => { elevatedPids = []; },
+          forceKillPid: () => { elevatedPids = []; },
+          elevateSelf: () => assert.fail('elevated worker must never request elevation again'),
+          restoreCredential: async () => { restoreCalls++; return { ok: true }; },
+          spawnProcess: () => { spawnCalls++; return { pid: process.pid, on() {}, unref() {} }; },
+          claimRetryTimeoutMs: 2000,
+          claimRetryPollMs: 15,
+          settleMs: 5,
+          gracefulTimeoutMs: 20,
+          forceTimeoutMs: 20,
+          postExitSettleMs: 5,
+          verifyDelayMs: 5,
+          pollMs: 10
+        });
+        await new Promise(r => setTimeout(r, 35));
+        assert.equal(existsSync(claimPath), true, '.claim must remain held until elevateSelf returns true');
+        return true;
+      },
+      restoreCredential: async () => { restoreCalls++; return { ok: true }; },
+      spawnProcess: () => { spawnCalls++; return { pid: process.pid, on() {}, unref() {} }; },
+      handoffVerifyTimeoutMs: 2000,
+      handoffVerifyPollMs: 15,
+      settleMs: 5,
+      gracefulTimeoutMs: 20,
+      forceTimeoutMs: 20,
+      postExitSettleMs: 5,
+      verifyDelayMs: 5,
+      pollMs: 10
+    });
+
+    assert.equal(handoffRes.ok, true);
+    assert.equal(handoffRes.elevatedHandoff, true);
+    assert.equal(elevateCalls.length, 1);
+    assert.equal(elevateCalls[0].label, 'Antigravity');
+    assert.deepEqual(elevateCalls[0].pids, [88101]);
+    assert.equal(elevateCalls[0].expectedUser, 'CORP\\Alice');
+    assert.equal(claimPresentDuringElevate, true, '.claim lock must remain held while elevateSelf runs');
+    assert.equal(competingNonElevatedReason, 'job-already-claimed');
+
+    assert.ok(elevatedPromise, 'elevated worker must have been launched');
+    const elevatedRes = await elevatedPromise;
+    assert.equal(elevatedRes.ok, true);
+    assert.equal(restoreCalls, 1);
+    assert.equal(spawnCalls, 1);
+    assert.equal(existsSync(jobPath), false);
+    const finalAck = JSON.parse(readFileSync(ackPath, 'utf8'));
+    assert.equal(finalAck.state, 'launched');
+    assert.equal(finalAck.ok, true);
+    assert.equal(finalAck.elevated, true);
+    const logText = readFileSync(logPath, 'utf8');
+    assert.match(logText, /requesting UAC elevation/);
+    assert.match(logText, /elevated worker takeover confirmed/);
+    assert.match(logText, /elevated=true/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Issue #706: slow normal exit without EPERM skips UAC; UAC decline keeps claim held; elevated worker never loops; language_server only elevates for account switches', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-worker-elevate-fallback-'));
+  try {
+    const target = join(root, 'Antigravity.exe');
+    writeFileSync(target, 'fixture');
+    const aliceEnv = { USERDOMAIN: 'CORP', USERNAME: 'Alice' };
+    const throwEperm = () => {
+      const err = new Error('operation not permitted');
+      err.code = 'EPERM';
+      throw err;
+    };
+    const makeJob = (name, nonce, extra = {}) => {
+      const jobPath = join(root, `${name}.json`);
+      const ackPath = join(root, `${name}-ack.json`);
+      writeFileSync(jobPath, JSON.stringify({
+        format: 1,
+        nonce,
+        requestedAt: Date.now(),
+        target,
+        args: ['--remote-debugging-port=0'],
+        proxyEnabled: false,
+        forceHttp1: false,
+        proxyEnv: null,
+        ownerUser: 'CORP\\Alice',
+        onboardingSync: null,
+        ackPath,
+        ...extra
+      }));
+      return { jobPath, ackPath, claimPath: join(root, `.${name}.json.${nonce}.claim`) };
+    };
+    const fastTimings = {
+      settleMs: 5,
+      gracefulTimeoutMs: 20,
+      forceTimeoutMs: 20,
+      postExitSettleMs: 5,
+      verifyDelayMs: 5,
+      pollMs: 10,
+      handoffVerifyTimeoutMs: 400,
+      handoffVerifyPollMs: 15
+    };
+
+    // 0. Slow normal exit WITHOUT EPERM must NOT trigger UAC (neither Antigravity nor language_server)
+    const slowApp = makeJob('slow-app', '70600010-1234-1234-1234-1234567890ab');
+    let slowAppElevateCalls = 0;
+    const slowAppRes = await runRelaunchJob(slowApp.jobPath, {
+      ...fastTimings,
+      env: aliceEnv,
+      listTargetPids: () => [88200],
+      listLanguageServerPids: () => [],
+      gracefulClosePid: () => {},
+      forceKillPid: () => {},
+      elevateSelf: () => { slowAppElevateCalls++; return true; },
+      spawnProcess: () => assert.fail('must not spawn when Antigravity is still running')
+    });
+    assert.equal(slowAppElevateCalls, 0, 'slow normal exit without EPERM must never trigger UAC');
+    assert.equal(slowAppRes.ok, false);
+    assert.equal(slowAppRes.reason, 'elevated-process-running');
+
+    const slowLs = makeJob('slow-ls', '70600011-1234-1234-1234-1234567890ab', {
+      credentialSwitch: { accountId: 'acct-beta', expectedEmail: 'beta@example.com' }
+    });
+    let slowLsElevateCalls = 0;
+    let slowLsSpawns = 0;
+    const slowLsRes = await runRelaunchJob(slowLs.jobPath, {
+      ...fastTimings,
+      env: aliceEnv,
+      listTargetPids: () => [],
+      listLanguageServerPids: () => [88211],
+      gracefulClosePid: () => {},
+      forceKillPid: () => {},
+      elevateSelf: () => { slowLsElevateCalls++; return true; },
+      restoreCredential: async () => assert.fail('must skip restore when language_server survived'),
+      spawnProcess: () => { slowLsSpawns++; return { pid: process.pid, on() {}, unref() {} }; }
+    });
+    assert.equal(slowLsElevateCalls, 0, 'slow language_server exit without EPERM must never trigger UAC');
+    assert.equal(slowLsRes.restoreFailed, true);
+    assert.equal(slowLsSpawns, 1);
+
+    // 0b. probePidAccessDenied reporting EPERM on a surviving PID DOES trigger UAC
+    const probed = makeJob('probed-eperm', '70600012-1234-1234-1234-1234567890ab');
+    let probeElevateCalls = 0;
+    const probedRes = await runRelaunchJob(probed.jobPath, {
+      ...fastTimings,
+      env: aliceEnv,
+      listTargetPids: () => [88212],
+      listLanguageServerPids: () => [],
+      gracefulClosePid: () => {},
+      forceKillPid: () => {},
+      probePidAccessDenied: pid => pid === 88212,
+      elevateSelf: () => { probeElevateCalls++; return false; },
+      spawnProcess: () => assert.fail('must not spawn when Antigravity is still stuck')
+    });
+    assert.equal(probeElevateCalls, 1, 'probePidAccessDenied EPERM must trigger UAC');
+    assert.equal(probedRes.ok, false);
+
+    // 1. User declines UAC on stuck EPERM Antigravity.exe -> .claim stays held during elevateSelf and fails closed
+    const declined = makeJob('declined', '70600002-1234-1234-1234-1234567890ab');
+    let declineCalls = 0;
+    let claimHeldOnDecline = null;
+    const declinedRes = await runRelaunchJob(declined.jobPath, {
+      ...fastTimings,
+      env: aliceEnv,
+      listTargetPids: () => [88201],
+      listLanguageServerPids: () => [],
+      gracefulClosePid: () => {},
+      forceKillPid: throwEperm,
+      elevateSelf: () => {
+        declineCalls++;
+        claimHeldOnDecline = existsSync(declined.claimPath);
+        return false;
+      },
+      spawnProcess: () => assert.fail('must not spawn when Antigravity is still stuck')
+    });
+    assert.equal(declineCalls, 1);
+    assert.equal(claimHeldOnDecline, true);
+    assert.equal(declinedRes.ok, false);
+    assert.equal(declinedRes.reason, 'elevated-process-running');
+    assert.equal(existsSync(declined.jobPath), false);
+    assert.equal(existsSync(declined.claimPath), false, '.claim must be cleaned up in finally');
+    assert.equal(JSON.parse(readFileSync(declined.ackPath, 'utf8')).reason, 'elevated-process-running');
+
+    // 2. Already elevated worker still seeing stuck EPERM PIDs -> never calls elevateSelf again
+    const noLoop = makeJob('noloop', '70600003-1234-1234-1234-1234567890ab');
+    let loopElevateCalls = 0;
+    const noLoopRes = await runRelaunchJob(noLoop.jobPath, {
+      ...fastTimings,
+      elevated: true,
+      expectedUser: 'CORP\\Alice',
+      env: aliceEnv,
+      listTargetPids: () => [88202],
+      listLanguageServerPids: () => [],
+      gracefulClosePid: () => {},
+      forceKillPid: throwEperm,
+      elevateSelf: () => { loopElevateCalls++; return true; },
+      spawnProcess: () => assert.fail('must not spawn when Antigravity is still stuck')
+    });
+    assert.equal(loopElevateCalls, 0);
+    assert.equal(noLoopRes.ok, false);
+    assert.equal(noLoopRes.reason, 'elevated-process-running');
+
+    // 3. Stuck elevated language_server during account switch -> requests UAC; if approved hands off after takeover ACK, if declined keeps .claim held while reopening IDE
+    const lsSwitchApprove = makeJob('ls-sw-ok', '70600004-1234-1234-1234-1234567890ab', {
+      credentialSwitch: { accountId: 'acct-beta', expectedEmail: 'beta@example.com' }
+    });
+    let lsApproveCalls = 0;
+    const lsApproveRes = await runRelaunchJob(lsSwitchApprove.jobPath, {
+      ...fastTimings,
+      env: aliceEnv,
+      listTargetPids: () => [],
+      listLanguageServerPids: () => [88203],
+      gracefulClosePid: () => {},
+      forceKillPid: throwEperm,
+      elevateSelf: info => {
+        lsApproveCalls++;
+        assert.equal(info.label, 'language_server');
+        setTimeout(() => {
+          writeFileSync(lsSwitchApprove.ackPath, JSON.stringify({
+            nonce: '70600004-1234-1234-1234-1234567890ab',
+            pid: process.pid + 1000,
+            elevated: true,
+            state: 'ready',
+            at: Date.now()
+          }));
+        }, 25);
+        return true;
+      },
+      spawnProcess: () => assert.fail('should hand off to elevated worker instead of reopening early')
+    });
+    assert.equal(lsApproveCalls, 1);
+    assert.equal(lsApproveRes.ok, true);
+    assert.equal(lsApproveRes.elevatedHandoff, true);
+    assert.equal(existsSync(lsSwitchApprove.jobPath), true);
+
+    const lsSwitchDecline = makeJob('ls-sw-no', '70600005-1234-1234-1234-1234567890ab', {
+      credentialSwitch: { accountId: 'acct-beta', expectedEmail: 'beta@example.com' }
+    });
+    let lsDeclineSpawns = 0;
+    let claimHeldDuringFallbackSpawn = null;
+    const lsDeclineRes = await runRelaunchJob(lsSwitchDecline.jobPath, {
+      ...fastTimings,
+      env: aliceEnv,
+      listTargetPids: () => [],
+      listLanguageServerPids: () => [88204],
+      gracefulClosePid: () => {},
+      forceKillPid: throwEperm,
+      elevateSelf: () => false,
+      restoreCredential: async () => assert.fail('must skip restore when language_server survived'),
+      spawnProcess: () => {
+        lsDeclineSpawns++;
+        claimHeldDuringFallbackSpawn = existsSync(lsSwitchDecline.claimPath);
+        return { pid: process.pid, on() {}, unref() {} };
+      }
+    });
+    assert.equal(lsDeclineRes.ok, true);
+    assert.equal(lsDeclineRes.restoreFailed, true);
+    assert.equal(lsDeclineRes.reason, 'elevated-process-running');
+    assert.equal(lsDeclineSpawns, 1);
+    assert.equal(claimHeldDuringFallbackSpawn, true, '.claim must remain held during fallback reopen after UAC cancel');
+
+    // 4. Non-switch relaunch with stuck EPERM language_server -> skips UAC and relaunches directly
+    const lsPlain = makeJob('ls-plain', '70600006-1234-1234-1234-1234567890ab');
+    let lsPlainElevateCalls = 0;
+    let lsPlainSpawns = 0;
+    const lsPlainRes = await runRelaunchJob(lsPlain.jobPath, {
+      ...fastTimings,
+      env: aliceEnv,
+      listTargetPids: () => [],
+      listLanguageServerPids: () => [88205],
+      gracefulClosePid: () => {},
+      forceKillPid: throwEperm,
+      elevateSelf: () => { lsPlainElevateCalls++; return true; },
+      spawnProcess: () => { lsPlainSpawns++; return { pid: process.pid, on() {}, unref() {} }; }
+    });
+    assert.equal(lsPlainElevateCalls, 0);
+    assert.equal(lsPlainSpawns, 1);
+    assert.equal(lsPlainRes.ok, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('P0-1: resolveElevationNodePath and elevateWindowsRelaunchWorker enforce strict allowlist, lstatSync.isFile, skip CWD/TEMP, and fail closed without full-path powershell.exe', () => {
+  const files = new Set([
+    'C:\\Program Files\\nodejs\\node.exe',
+    'C:\\Users\\Alice\\AppData\\Roaming\\Antigravity\\bin\\agy-node.exe',
+    'C:\\Users\\Alice\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe',
+    'C:\\Users\\Alice\\Downloads\\node.exe',
+    'C:\\Users\\Alice\\AppData\\Local\\Temp\\node.exe',
+    'C:\\Users\\Alice\\AppData\\Local\\Temp\\sub\\node.exe',
+    'C:\\CustomBin\\node.exe',
+    'C:\\CustomBin\\node.cmd',
+    'C:\\CustomBin\\cmd.exe',
+    'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    'D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+  ]);
+  const symlinks = new Set([
+    'C:\\SymlinkBin\\node.exe',
+    'C:\\BadWin\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+  ]);
+  const dirs = new Set([
+    'C:\\DirBin\\node.exe'
+  ]);
+  const lstat = p => {
+    if (symlinks.has(p)) return { isFile: () => false, isSymbolicLink: () => true };
+    if (dirs.has(p)) return { isFile: () => false, isSymbolicLink: () => false };
+    if (files.has(p)) return { isFile: () => true, isSymbolicLink: () => false };
+    const err = new Error('ENOENT');
+    err.code = 'ENOENT';
+    throw err;
+  };
+  const safeCwd = () => 'C:\\Users\\Alice\\Downloads';
+  const baseEnv = {
+    TEMP: 'C:\\Users\\Alice\\AppData\\Local\\Temp',
+    TMP: 'C:\\Users\\Alice\\AppData\\Local\\Temp'
+  };
+
+  // 1. Direct node.exe execPath outside CWD/TEMP
+  assert.equal(
+    resolveElevationNodePath({ execPath: 'C:\\Program Files\\nodejs\\node.exe', env: baseEnv, lstat, cwd: safeCwd }),
+    'C:\\Program Files\\nodejs\\node.exe'
+  );
+
+  // 2. Rejects non-Node binaries (Antigravity.exe, cmd.exe, node.cmd), symlinks, directories, CWD node.exe, and TEMP node.exe
+  for (const badExec of [
+    'C:\\Users\\Alice\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe',
+    'C:\\CustomBin\\cmd.exe',
+    'C:\\CustomBin\\node.cmd',
+    'C:\\SymlinkBin\\node.exe',
+    'C:\\DirBin\\node.exe',
+    'C:\\Users\\Alice\\Downloads\\node.exe',
+    'C:\\Users\\Alice\\AppData\\Local\\Temp\\node.exe',
+    'C:\\Users\\Alice\\AppData\\Local\\Temp\\sub\\node.exe'
+  ]) {
+    assert.equal(
+      resolveElevationNodePath({ execPath: badExec, env: baseEnv, lstat, cwd: safeCwd }),
+      '',
+      `must reject untrusted execPath: ${badExec}`
+    );
+  }
+
+  // 3. Falls back to trusted paths (%APPDATA%\Antigravity\bin\agy-node.exe, %ProgramFiles%\nodejs\node.exe)
+  assert.equal(
+    resolveElevationNodePath({
+      execPath: 'C:\\Users\\Alice\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe',
+      env: { ...baseEnv, APPDATA: 'C:\\Users\\Alice\\AppData\\Roaming' },
+      lstat,
+      cwd: safeCwd
+    }),
+    'C:\\Users\\Alice\\AppData\\Roaming\\Antigravity\\bin\\agy-node.exe'
+  );
+  assert.equal(
+    resolveElevationNodePath({
+      execPath: 'C:\\Users\\Alice\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe',
+      env: { ...baseEnv, ProgramFiles: 'C:\\Program Files' },
+      lstat,
+      cwd: safeCwd
+    }),
+    'C:\\Program Files\\nodejs\\node.exe'
+  );
+
+  // 4. Scans explicit PATH entries strictly skipping empty, relative, UNC, CWD, TEMP/TMP, symlinks, and directories
+  assert.equal(
+    resolveElevationNodePath({
+      execPath: 'C:\\Users\\Alice\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe',
+      env: {
+        ...baseEnv,
+        Path: [
+          '',
+          '.',
+          '.\\bin',
+          '\\\\evil\\share\\bin',
+          'C:\\Users\\Alice\\Downloads',
+          'C:\\Users\\Alice\\AppData\\Local\\Temp',
+          'C:\\Users\\Alice\\AppData\\Local\\Temp\\sub',
+          'C:\\SymlinkBin',
+          'C:\\DirBin',
+          '"C:\\CustomBin"'
+        ].join(';')
+      },
+      lstat,
+      cwd: safeCwd
+    }),
+    'C:\\CustomBin\\node.exe'
+  );
+
+  // 5. Real filesystem lstatSync check: rejects a real directory named node.exe and accepts a real regular file
+  const fsRoot = mkdtempSync(join(tmpdir(), 'agy-elev-lstat-'));
+  try {
+    if (process.platform === 'win32') {
+      const dirBin = join(fsRoot, 'dirbin');
+      const goodBin = join(fsRoot, 'goodbin');
+      mkdirSync(join(dirBin, 'node.exe'), { recursive: true });
+      mkdirSync(goodBin, { recursive: true });
+      const realNode = join(goodBin, 'node.exe');
+      writeFileSync(realNode, '');
+      assert.equal(
+        resolveElevationNodePath({
+          execPath: join(dirBin, 'node.exe'),
+          env: { PATH: `${dirBin};${goodBin}`, TEMP: 'C:\\OtherTemp', TMP: 'C:\\OtherTemp' },
+          cwd: () => 'C:\\OtherCwd'
+        }),
+        realNode
+      );
+    }
+  } finally {
+    rmSync(fsRoot, { recursive: true, force: true });
+  }
+
+  // 6. elevateWindowsRelaunchWorker passes script/job/--expected-user via env vars, uses SystemRoot or WINDIR, and fails closed if powershell.exe missing or symlinked
+  const calls = [];
+  const ok = elevateWindowsRelaunchWorker({
+    scriptPath: 'C:\\Users\\My User\\plugins\\lib\\relaunch-worker.mjs',
+    jobPath: 'C:\\Users\\My User\\data\\relaunch-job.json',
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    env: { ...baseEnv, SystemRoot: 'C:\\Windows', USERDOMAIN: 'CORP', USERNAME: 'Alice' },
+    lstat,
+    cwd: safeCwd,
+    runCommand: (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      return { status: 0 };
+    }
+  });
+  assert.equal(ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  const psCommand = calls[0].args[calls[0].args.length - 1];
+  assert.match(psCommand, /Start-Process -FilePath \$env:AGY_ELEV_BIN -ArgumentList \$env:AGY_ELEV_ARGS -Verb RunAs/);
+  assert.equal(psCommand.includes('My User'), false, 'user paths must never be interpolated into PowerShell command text');
+  assert.equal(calls[0].opts.env.AGY_ELEV_BIN, 'C:\\Program Files\\nodejs\\node.exe');
+  assert.equal(
+    calls[0].opts.env.AGY_ELEV_ARGS,
+    '"C:\\Users\\My User\\plugins\\lib\\relaunch-worker.mjs" "C:\\Users\\My User\\data\\relaunch-job.json" "--elevated" "--expected-user=CORP\\Alice"'
+  );
+
+  // Supports WINDIR when SystemRoot is absent
+  const windirCalls = [];
+  assert.equal(elevateWindowsRelaunchWorker({
+    scriptPath: 'C:\\Users\\My User\\plugins\\lib\\relaunch-worker.mjs',
+    jobPath: 'C:\\Users\\My User\\data\\relaunch-job.json',
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    env: { ...baseEnv, WINDIR: 'D:\\Windows', USERDOMAIN: 'CORP', USERNAME: 'Alice' },
+    lstat,
+    cwd: safeCwd,
+    runCommand: cmd => { windirCalls.push(cmd); return { status: 0 }; }
+  }), true);
+  assert.deepEqual(windirCalls, ['D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe']);
+
+  // Fails closed when powershell.exe is missing, symlinked, or SystemRoot/WINDIR unset (NEVER invokes bare powershell.exe)
+  for (const badPsEnv of [
+    { ...baseEnv, USERDOMAIN: 'CORP', USERNAME: 'Alice' },
+    { ...baseEnv, SystemRoot: 'C:\\MissingWin', USERDOMAIN: 'CORP', USERNAME: 'Alice' },
+    { ...baseEnv, SystemRoot: 'C:\\BadWin', USERDOMAIN: 'CORP', USERNAME: 'Alice' },
+    { ...baseEnv, SystemRoot: 'C:\\Windows' } // missing requesting user identity
+  ]) {
+    assert.equal(elevateWindowsRelaunchWorker({
+      scriptPath: 'C:\\Users\\My User\\plugins\\lib\\relaunch-worker.mjs',
+      jobPath: 'C:\\Users\\My User\\data\\relaunch-job.json',
+      execPath: 'C:\\Program Files\\nodejs\\node.exe',
+      env: badPsEnv,
+      lstat,
+      cwd: safeCwd,
+      runCommand: () => assert.fail('must fail closed without invoking bare powershell.exe')
+    }), false);
+  }
+
+  // Non-zero exit (UAC canceled) returns false
+  assert.equal(elevateWindowsRelaunchWorker({
+    scriptPath: 'C:\\Users\\My User\\plugins\\lib\\relaunch-worker.mjs',
+    jobPath: 'C:\\Users\\My User\\data\\relaunch-job.json',
+    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+    env: { ...baseEnv, SystemRoot: 'C:\\Windows', USERDOMAIN: 'CORP', USERNAME: 'Alice' },
+    lstat,
+    cwd: safeCwd,
+    runCommand: () => ({ status: 1 })
+  }), false);
+});
+
+test('P0-2: elevated worker fails closed on Over-The-Shoulder UAC user mismatch before touching vault, dictation tokens, profile, or spawning Antigravity', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-worker-ots-mismatch-'));
+  try {
+    const target = join(root, 'Antigravity.exe');
+    writeFileSync(target, 'fixture');
+    const rawProfileDir = join(root, 'Antigravity');
+    mkdirSync(rawProfileDir, { recursive: true });
+    const profileDir = verifiedSwitchProfileDir(rawProfileDir);
+    const scopePath = join(profileDir, 'credential-user-scope');
+    writeFileSync(scopePath, 'keep-scope');
+    const appStoragePath = join(profileDir, 'app_storage.json');
+    writeFileSync(appStoragePath, JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'old@example.com' }));
+
+    const switchId = '70600099-1234-1234-1234-1234567890ab';
+    const makeJob = (name, nonce, extra = {}) => {
+      const jobPath = join(root, `${name}.json`);
+      const ackPath = join(root, `${name}-ack.json`);
+      writeFileSync(jobPath, JSON.stringify({
+        format: 1,
+        nonce,
+        requestedAt: Date.now(),
+        target,
+        args: ['--remote-debugging-port=0'],
+        proxyEnabled: false,
+        forceHttp1: false,
+        proxyEnv: null,
+        ownerUser: 'CORP\\Alice',
+        profileDir,
+        clearScopePath: scopePath,
+        clearDictationToken: true,
+        onboardingSync: { email: 'beta@example.com', isGcpTos: true, appStoragePath },
+        credentialSwitch: {
+          accountId: 'acct-beta',
+          expectedEmail: 'beta@example.com',
+          expectedHash: '0123456789ab',
+          switchId
+        },
+        ackPath,
+        ...extra
+      }));
+      return { jobPath, ackPath };
+    };
+
+    // 1. Over-The-Shoulder UAC: BobAdmin runs Alice's job -> fail closed immediately before any side effects
+    const ots = makeJob('ots', '70600021-1234-1234-1234-1234567890ab');
+    let restoreCalls = 0;
+    let dictationCalls = 0;
+    let spawnCalls = 0;
+    let listCalls = 0;
+    const otsRes = await runRelaunchJob(ots.jobPath, {
+      elevated: true,
+      expectedUser: 'CORP\\Alice',
+      env: { USERDOMAIN: 'CORP', USERNAME: 'BobAdmin' },
+      listTargetPids: () => { listCalls++; return []; },
+      restoreCredential: async () => { restoreCalls++; return { ok: true }; },
+      clearDictation: () => { dictationCalls++; },
+      spawnProcess: () => { spawnCalls++; return { pid: process.pid, on() {}, unref() {} }; }
+    });
+    assert.equal(otsRes.ok, false);
+    assert.equal(otsRes.reason, 'elevated-user-mismatch');
+    assert.equal(listCalls, 0);
+    assert.equal(restoreCalls, 0);
+    assert.equal(dictationCalls, 0);
+    assert.equal(spawnCalls, 0);
+    assert.equal(existsSync(scopePath), true, 'must not delete credential-user-scope on user mismatch');
+    assert.equal(JSON.parse(readFileSync(appStoragePath, 'utf8'))['agy.onboarding.lastLoginUsername'], 'old@example.com');
+    assert.equal(existsSync(ots.jobPath), false);
+    const otsAck = JSON.parse(readFileSync(ots.ackPath, 'utf8'));
+    assert.equal(otsAck.state, 'failed');
+    assert.equal(otsAck.ok, false);
+    assert.equal(otsAck.elevated, true);
+    assert.equal(otsAck.reason, 'elevated-user-mismatch');
+    assert.equal(otsAck.failedSwitchId, switchId);
+
+    // 2. Spoofed expectedUser matching BobAdmin still fails against job.ownerUser (Alice)
+    const spoofed = makeJob('spoofed', '70600022-1234-1234-1234-1234567890ab');
+    const spoofedRes = await runRelaunchJob(spoofed.jobPath, {
+      elevated: true,
+      expectedUser: 'CORP\\BobAdmin',
+      env: { USERDOMAIN: 'CORP', USERNAME: 'BobAdmin' },
+      restoreCredential: async () => assert.fail('must not touch vault on job.ownerUser mismatch'),
+      spawnProcess: () => assert.fail('must not spawn on job.ownerUser mismatch')
+    });
+    assert.equal(spoofedRes.ok, false);
+    assert.equal(spoofedRes.reason, 'elevated-user-mismatch');
+
+    // 3. Elevated worker without any expectedUser or job.ownerUser fails closed
+    const missingUser = makeJob('missing-user', '70600023-1234-1234-1234-1234567890ab', { ownerUser: undefined });
+    const missingUserRes = await runRelaunchJob(missingUser.jobPath, {
+      elevated: true,
+      env: { USERDOMAIN: 'CORP', USERNAME: 'Alice' },
+      restoreCredential: async () => assert.fail('must not touch vault without expected user identity'),
+      spawnProcess: () => assert.fail('must not spawn without expected user identity')
+    });
+    assert.equal(missingUserRes.ok, false);
+    assert.equal(missingUserRes.reason, 'elevated-user-mismatch');
+
+    // 4. validateRelaunchJob rejects malformed ownerUser and resolveWindowsUserIdentity formats DOMAIN\USER cleanly
+    const badOwner = JSON.parse(readFileSync(
+      makeJob('bad-owner', '70600024-1234-1234-1234-1234567890ab', { ownerUser: 'CORP\\Alice;calc' }).jobPath,
+      'utf8'
+    ));
+    assert.equal(validateRelaunchJob(badOwner, { jobPath: join(root, 'bad-owner.json') }).reason, 'invalid-owner-user');
+    assert.equal(resolveWindowsUserIdentity({ USERDOMAIN: 'CORP', USERNAME: 'Alice' }), 'CORP\\Alice');
+    assert.equal(resolveWindowsUserIdentity({ USERNAME: 'Alice' }), 'Alice');
+    assert.equal(resolveWindowsUserIdentity({ USERNAME: 'bad"user' }), '');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('P1-1 & P2-1: unverified elevated handoff fails closed instead of stranding pendingSwitch, extended TTL applies only to elevated jobs, and executeRelaunchJob ignores global process.argv', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-worker-p1-p2-'));
+  try {
+    const target = join(root, 'Antigravity.exe');
+    writeFileSync(target, 'fixture');
+    const rawProfileDir = join(root, 'Antigravity');
+    mkdirSync(rawProfileDir, { recursive: true });
+    const profileDir = verifiedSwitchProfileDir(rawProfileDir);
+    const switchId = '70600088-1234-1234-1234-1234567890ab';
+    const aliceEnv = { USERDOMAIN: 'CORP', USERNAME: 'Alice' };
+
+    // 1. Unverified handoff: elevateSelf returns true, but elevated worker never starts -> fail closed with failedSwitchId
+    const jobPath1 = join(root, 'stranded.json');
+    const ackPath1 = join(root, 'stranded-ack.json');
+    const logPath1 = join(root, 'stranded.log');
+    const nonce1 = '70600031-1234-1234-1234-1234567890ab';
+    writeFileSync(join(root, 'accounts.json'), JSON.stringify({
+      accounts: [{ id: 'acct-beta', email: 'beta@example.com', credHash: '0123456789ab' }],
+      pendingSwitch: { switchId, targetId: 'acct-beta', profileDir, atMs: Date.now() }
+    }));
+    writeFileSync(jobPath1, JSON.stringify({
+      format: 1,
+      nonce: nonce1,
+      requestedAt: Date.now(),
+      target,
+      args: ['--remote-debugging-port=0'],
+      proxyEnabled: false,
+      forceHttp1: false,
+      proxyEnv: null,
+      ownerUser: 'CORP\\Alice',
+      profileDir,
+      onboardingSync: null,
+      credentialSwitch: {
+        accountId: 'acct-beta',
+        expectedEmail: 'beta@example.com',
+        expectedHash: '0123456789ab',
+        switchId
+      },
+      ackPath: ackPath1,
+      logPath: logPath1
+    }));
+
+    const unverifiedRes = await runRelaunchJob(jobPath1, {
+      env: aliceEnv,
+      listTargetPids: () => [88301],
+      listLanguageServerPids: () => [],
+      gracefulClosePid: () => {},
+      forceKillPid: () => { const e = new Error('EPERM'); e.code = 'EPERM'; throw e; },
+      elevateSelf: () => true, // simulates elevated worker killed by AV/EDR before starting
+      handoffVerifyTimeoutMs: 70,
+      handoffVerifyPollMs: 15,
+      settleMs: 5,
+      gracefulTimeoutMs: 20,
+      forceTimeoutMs: 20,
+      pollMs: 10
+    });
+    assert.equal(unverifiedRes.ok, false);
+    assert.equal(unverifiedRes.reason, 'elevated-process-running');
+    assert.equal(existsSync(jobPath1), false, 'unverified handoff must clean up job file');
+    const unverifiedAck = JSON.parse(readFileSync(ackPath1, 'utf8'));
+    assert.equal(unverifiedAck.ok, false);
+    assert.equal(unverifiedAck.reason, 'elevated-process-running');
+    assert.equal(unverifiedAck.failedSwitchId, switchId, 'must write failedSwitchId so pendingSwitch is not stranded for 5 minutes');
+    assert.match(readFileSync(logPath1, 'utf8'), /failed to take over before timeout/);
+
+    // 2. Extended TTL: 75s-old job rejected for non-elevated, accepted for elevated (up to 95s), 96s-old rejected for both
+    const now = 1_750_000_000_000;
+    const jobPath2 = join(root, 'ttl.json');
+    const ackPath2 = join(root, 'ttl-ack.json');
+    const baseTtlJob = {
+      format: 1,
+      nonce: '70600032-1234-1234-1234-1234567890ab',
+      requestedAt: now - 75_000,
+      target,
+      args: ['--remote-debugging-port=0'],
+      proxyEnabled: false,
+      forceHttp1: false,
+      proxyEnv: null,
+      ownerUser: 'CORP\\Alice',
+      onboardingSync: null,
+      ackPath: ackPath2
+    };
+    assert.equal(validateRelaunchJob(baseTtlJob, { jobPath: jobPath2, now: () => now, elevated: false }).reason, 'expired-job');
+    assert.equal(validateRelaunchJob(baseTtlJob, { jobPath: jobPath2, now: () => now, elevated: true }).valid, true);
+    assert.equal(validateRelaunchJob({ ...baseTtlJob, requestedAt: now - 96_000 }, { jobPath: jobPath2, now: () => now, elevated: true }).reason, 'expired-job');
+    assert.equal(validateRelaunchJob({ ...baseTtlJob, requestedAt: now + 61_000 }, { jobPath: jobPath2, now: () => now, elevated: true }).reason, 'expired-job');
+
+    // End-to-end elevated runRelaunchJob accepts a 75s-old job after slow UAC confirmation
+    writeFileSync(jobPath2, JSON.stringify(baseTtlJob));
+    const slowUacRes = await runRelaunchJob(jobPath2, {
+      elevated: true,
+      expectedUser: 'CORP\\Alice',
+      env: aliceEnv,
+      now: () => now,
+      listTargetPids: () => [],
+      listLanguageServerPids: () => [],
+      spawnProcess: () => ({ pid: process.pid, on() {}, unref() {} }),
+      settleMs: 5,
+      postExitSettleMs: 5,
+      verifyDelayMs: 5,
+      pollMs: 10
+    });
+    assert.equal(slowUacRes.ok, true);
+
+    // 3. P2-1: executeRelaunchJob relies on deps.elevated rather than global process.argv
+    const jobPath3 = join(root, 'argv-hygiene.json');
+    const ackPath3 = join(root, 'argv-hygiene-ack.json');
+    writeFileSync(jobPath3, JSON.stringify({
+      format: 1,
+      nonce: '70600033-1234-1234-1234-1234567890ab',
+      requestedAt: Date.now(),
+      target,
+      args: ['--remote-debugging-port=0'],
+      proxyEnabled: false,
+      forceHttp1: false,
+      proxyEnv: null,
+      ownerUser: 'CORP\\Alice',
+      onboardingSync: null,
+      ackPath: ackPath3
+    }));
+    const savedArgv = [...process.argv];
+    process.argv.push('--elevated');
+    let elevateCalledWithArgvPolluted = 0;
+    try {
+      const res3 = await runRelaunchJob(jobPath3, {
+        env: aliceEnv,
+        listTargetPids: () => [88303],
+        listLanguageServerPids: () => [],
+        gracefulClosePid: () => {},
+        forceKillPid: () => { const e = new Error('EPERM'); e.code = 'EPERM'; throw e; },
+        elevateSelf: () => { elevateCalledWithArgvPolluted++; return false; },
+        settleMs: 5,
+        gracefulTimeoutMs: 20,
+        forceTimeoutMs: 20,
+        pollMs: 10
+      });
+      assert.equal(res3.ok, false);
+      assert.equal(elevateCalledWithArgvPolluted, 1, 'deps.elevated=false must not be overridden by global process.argv');
+    } finally {
+      process.argv.length = 0;
+      process.argv.push(...savedArgv);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Issue #706: runRelaunchWorkerCli forwards --elevated and --expected-user when detaching and passes them to runJob', async t => {
+  const scriptPath = resolve('scripts/relaunch-worker.mjs');
+  const jobPath = resolve('relaunch-job.json');
+
+  // 1. Inline execution with --elevated and --expected-user passes both to runJob
+  const runJob = t.mock.fn(async () => ({ ok: true }));
+  const inlineCode = await runRelaunchWorkerCli(scriptPath, {
+    jobPath,
+    argv: [jobPath, '--elevated', '--expected-user=CORP\\Alice'],
+    platform: 'win32',
+    env: {},
+    runJob,
+    exitProcess: t.mock.fn()
+  });
+  assert.equal(inlineCode, 0);
+  assert.deepEqual(runJob.mock.calls.map(c => c.arguments), [[jobPath, { elevated: true, expectedUser: 'CORP\\Alice' }]]);
+
+  // 2. Detached grandchild forwards --elevated and --expected-user in argv
+  const unref = t.mock.fn();
+  const spawnProcess = t.mock.fn(() => ({ pid: 9090, unref }));
+  const exitProcess = t.mock.fn();
+  await runRelaunchWorkerCli(scriptPath, {
+    jobPath,
+    argv: [jobPath, '--elevated', '--expected-user=CORP\\Alice'],
+    platform: 'win32',
+    env: { AGY_RELAUNCH_FROM_CMD: '1' },
+    execPath: process.execPath,
+    spawnProcess,
+    runJob: t.mock.fn(),
+    exitProcess
+  });
+  assert.deepEqual(spawnProcess.mock.calls[0].arguments[1], [scriptPath, jobPath, '--elevated', '--expected-user=CORP\\Alice']);
+  assert.deepEqual(exitProcess.mock.calls.map(c => c.arguments), [[0]]);
 });

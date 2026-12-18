@@ -905,3 +905,187 @@ test('UI renders companion adapter trust toggle, picker rail, and 13-language lo
     }
   }
 });
+
+test('companion adapter bridge separates single-step lastUsage context from cumulative usage and preserves backward compatibility', async () => {
+  const tmp = makeTempDir('agy-adapter-usage-');
+  try {
+    const pluginsDir = join(tmp.dir, 'plugins');
+    const workspaceDir = join(tmp.dir, 'workspace');
+    mkdirSync(pluginsDir, { recursive: true });
+    mkdirSync(workspaceDir, { recursive: true });
+
+    const usageAdapterCode = `
+const emit = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+let raw = '';
+for await (const chunk of process.stdin) raw += chunk;
+const req = JSON.parse(raw || '{}');
+if (req.action !== 'run') process.exit(0);
+
+emit({ type: 'init', sessionId: 'usage_sess_1', model: req.model || 'test-model', contextWindow: 200000 });
+
+if (req.prompt === 'multi-step') {
+  emit({
+    type: 'usage',
+    inputTokens: 12000,
+    outputTokens: 2000,
+    cachedInputTokens: 6000,
+    totalTokens: 14000,
+    lastUsage: { inputTokens: 12000, outputTokens: 2000, cachedInputTokens: 6000 }
+  });
+  emit({
+    type: 'usage',
+    usage: { inputTokens: 45000, outputTokens: 8000, cachedInputTokens: 30000, totalTokens: 53000 },
+    lastUsage: { inputTokens: 18000, outputTokens: 3500, cachedInputTokens: 14400, totalTokens: 1000 }
+  });
+  // Zero/empty usage events must not clobber cumulative usage or lastUsage
+  emit({
+    type: 'usage',
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedInputTokens: 0,
+    totalTokens: 0,
+    lastUsage: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, totalTokens: 0 }
+  });
+  emit({
+    type: 'done',
+    text: 'multi-step complete',
+    usage: { inputTokens: 0, outputTokens: 0 },
+    lastUsage: {}
+  });
+} else if (req.prompt === 'context-alias') {
+  emit({
+    type: 'usage',
+    inputTokens: 80000,
+    outputTokens: 10000,
+    cachedInputTokens: 50000,
+    lastUsage: [],
+    contextUsage: { inputTokens: 25000, outputTokens: 5000, cachedInputTokens: 20000 }
+  });
+  emit({
+    type: 'done',
+    text: 'alias complete',
+    usage: { inputTokens: 90000, outputTokens: 12000, cachedInputTokens: 60000, totalTokens: 50000 },
+    contextUsage: { inputTokens: 30000, outputTokens: 4000, cachedInputTokens: 35000 }
+  });
+} else if (req.prompt === 'legacy') {
+  emit({ type: 'usage', inputTokens: 1000, outputTokens: 400, cachedInputTokens: 250, totalTokens: 1400 });
+  emit({ type: 'done', text: 'legacy complete' });
+} else if (req.prompt === 'total-only') {
+  emit({ type: 'usage', inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, totalTokens: 3200 });
+  emit({ type: 'done', text: 'total-only complete' });
+}
+`;
+
+    createFixtureMod(pluginsDir, 'agy-powertools-mods-usage', {
+      adapterManifest: {
+        schemaVersion: 1,
+        id: 'usage-test',
+        displayName: 'Usage Test Adapter',
+        runtime: 'node',
+        entry: 'adapter.mjs',
+        defaultModel: 'test-model',
+        capabilities: {
+          streaming: true,
+          resume: true,
+          permissions: ['read-only']
+        }
+      },
+      adapterCode: usageAdapterCode
+    });
+
+    const adapter = discoverCompanionSubagentAdapters({
+      pluginsDir,
+      trustedModIds: ['agy-powertools-mods-usage']
+    }).adapters[0];
+    assert.ok(adapter);
+
+    // 1. Multi-step lastUsage vs cumulative usage, excluding outputTokens, and ignoring zero events
+    const multiSnapshots = [];
+    const multiRes = await runCompanionAdapterExec({
+      adapter,
+      prompt: 'multi-step',
+      cwd: workspaceDir,
+      permission: 'read-only',
+      permissionCeiling: 'read-only',
+      onProgress: snap => multiSnapshots.push(snap)
+    });
+    assert.deepEqual(multiRes.usage, {
+      inputTokens: 45000,
+      outputTokens: 8000,
+      cachedInputTokens: 30000,
+      totalTokens: 53000
+    });
+    assert.deepEqual(multiRes.lastUsage, {
+      inputTokens: 18000,
+      outputTokens: 3500,
+      cachedInputTokens: 14400,
+      totalTokens: 21500
+    });
+    assert.equal(multiRes.contextWindow.usedTokens, 18000);
+    assert.equal(multiRes.contextWindow.cachedTokens, 14400);
+    assert.equal(multiRes.contextWindow.usedPercent, 9);
+    assert.equal(multiRes.contextWindow.usageSource, 'reported');
+    assert.equal(multiSnapshots[0].eventType, 'init');
+    assert.equal(multiSnapshots[0].contextWindow.usedTokens, 0);
+    assert.equal(multiSnapshots[0].contextWindow.usageSource, 'estimate');
+
+    // 2. contextUsage alias fallback + done updates + totalTokens floor + cachedTokens clamp
+    const aliasRes = await runCompanionAdapterExec({
+      adapter,
+      prompt: 'context-alias',
+      cwd: workspaceDir,
+      permission: 'read-only',
+      permissionCeiling: 'read-only'
+    });
+    assert.deepEqual(aliasRes.usage, {
+      inputTokens: 90000,
+      outputTokens: 12000,
+      cachedInputTokens: 60000,
+      totalTokens: 102000
+    });
+    assert.deepEqual(aliasRes.lastUsage, {
+      inputTokens: 30000,
+      outputTokens: 4000,
+      cachedInputTokens: 35000,
+      totalTokens: 34000
+    });
+    assert.equal(aliasRes.contextWindow.usedTokens, 30000);
+    assert.equal(aliasRes.contextWindow.cachedTokens, 30000);
+    assert.equal(aliasRes.contextWindow.usedPercent, 15);
+    assert.equal(aliasRes.contextWindow.usageSource, 'reported');
+
+    // 3. Legacy adapter without lastUsage falls back to usage.inputTokens (excludes outputTokens)
+    const legacyRes = await runCompanionAdapterExec({
+      adapter,
+      prompt: 'legacy',
+      cwd: workspaceDir,
+      permission: 'read-only',
+      permissionCeiling: 'read-only'
+    });
+    assert.equal(legacyRes.lastUsage, undefined);
+    assert.deepEqual(legacyRes.usage, {
+      inputTokens: 1000,
+      outputTokens: 400,
+      cachedInputTokens: 250,
+      totalTokens: 1400
+    });
+    assert.equal(legacyRes.contextWindow.usedTokens, 1000);
+    assert.equal(legacyRes.contextWindow.cachedTokens, 250);
+    assert.equal(legacyRes.contextWindow.usedPercent, 0.5);
+    assert.equal(legacyRes.contextWindow.usageSource, 'reported');
+
+    // 4. Adapter reporting only totalTokens (inputTokens: 0) falls back to totalTokens
+    const totalOnlyRes = await runCompanionAdapterExec({
+      adapter,
+      prompt: 'total-only',
+      cwd: workspaceDir,
+      permission: 'read-only',
+      permissionCeiling: 'read-only'
+    });
+    assert.equal(totalOnlyRes.contextWindow.usedTokens, 3200);
+    assert.equal(totalOnlyRes.contextWindow.cachedTokens, 0);
+    assert.equal(totalOnlyRes.contextWindow.usageSource, 'reported');
+  } finally {
+    tmp.clean();
+  }
+});

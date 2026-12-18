@@ -2526,3 +2526,79 @@ test('Issue #534: an unreadable settings file never gets overwritten with defaul
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('AI assist context settings default safely, stay non-portable, clamp finite numbers, and reject invalid values', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ai-ctx-settings-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const expectedDefaults = {
+    betaPredictContextTurns: 6,
+    betaPredictContextMaxChars: 16000,
+    betaPredictIncludeCode: true,
+    betaPredictIncludeTools: false,
+    betaPromptEnhanceHistoryTurns: 6,
+    betaPromptEnhanceHistoryMaxChars: 16000,
+    betaPromptEnhanceIncludeCode: true
+  };
+  for (const [key, value] of Object.entries(expectedDefaults)) {
+    assert.equal(DEFAULT_SETTINGS[key], value, `default for ${key}`);
+    assert.equal(NON_PORTABLE_SETTING_KEYS.has(key), true, `${key} must be non-portable`);
+  }
+
+  const store = createSettingsStore(dir);
+  for (const [key, value] of Object.entries(expectedDefaults)) {
+    assert.equal(store.get()[key], value, `initial store value for ${key}`);
+  }
+
+  for (const key of ['betaPredictContextTurns', 'betaPromptEnhanceHistoryTurns']) {
+    assert.equal(store.set({ [key]: 0 })[key], 1);
+    assert.equal(store.set({ [key]: 99 })[key], 20);
+    assert.equal(store.set({ [key]: 5.6 })[key], 6);
+  }
+  for (const key of ['betaPredictContextMaxChars', 'betaPromptEnhanceHistoryMaxChars']) {
+    assert.equal(store.set({ [key]: 100 })[key], 1000);
+    assert.equal(store.set({ [key]: 999999 })[key], 64000);
+    assert.equal(store.set({ [key]: 8000.4 })[key], 8000);
+  }
+  assert.equal(store.set({ betaPredictIncludeCode: false, betaPredictIncludeTools: true, betaPromptEnhanceIncludeCode: false }).betaPredictIncludeTools, true);
+  const reloaded = createSettingsStore(dir).get();
+  assert.equal(reloaded.betaPredictContextTurns, 6);
+  assert.equal(reloaded.betaPredictContextMaxChars, 8000);
+  assert.equal(reloaded.betaPredictIncludeTools, true);
+  assert.equal(reloaded.betaPromptEnhanceIncludeCode, false);
+
+  const exported = exportSettingsPayload(reloaded, { pluginVersion: '2.21.0' });
+  for (const key of Object.keys(expectedDefaults)) {
+    assert.equal(Object.hasOwn(exported.settings, key), false, `${key} must be excluded from portable export`);
+  }
+
+  const before = readFileSync(join(dir, 'settings.json'), 'utf8');
+  for (const key of ['betaPredictContextTurns', 'betaPredictContextMaxChars', 'betaPromptEnhanceHistoryTurns', 'betaPromptEnhanceHistoryMaxChars']) {
+    for (const badVal of ['6', NaN, Infinity, -Infinity, null, true, {}]) {
+      assert.throws(() => store.set({ [key]: badVal }), /设置/, `expected throw for ${key}=${String(badVal)}`);
+    }
+  }
+  for (const key of ['betaPredictIncludeCode', 'betaPredictIncludeTools', 'betaPromptEnhanceIncludeCode']) {
+    for (const badVal of ['true', 1, 0, null, []]) {
+      assert.throws(() => store.set({ [key]: badVal }), /设置/, `expected throw for ${key}=${String(badVal)}`);
+    }
+  }
+  assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
+});
+
+test('sidebarPinnedProject defaults off, validates boolean, persists, and is portable', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-pinned-project-settings-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const store = createSettingsStore(directory);
+  assert.equal(DEFAULT_SETTINGS.sidebarPinnedProject, false);
+  assert.equal(NON_PORTABLE_SETTING_KEYS.has('sidebarPinnedProject'), false);
+  assert.equal(store.get().sidebarPinnedProject, false);
+
+  store.set({ sidebarPinnedProject: true });
+  assert.equal(createSettingsStore(directory).get().sidebarPinnedProject, true);
+  assert.throws(() => store.set({ sidebarPinnedProject: 'true' }), /设置/);
+
+  const exported = exportSettingsPayload(store.get());
+  assert.equal(exported.settings.sidebarPinnedProject, true);
+  assert.equal(sanitizeImportedSettings(exported).patch.sidebarPinnedProject, true);
+  assert.equal(store.reset().sidebarPinnedProject, false);
+});

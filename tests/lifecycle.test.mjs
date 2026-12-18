@@ -12,7 +12,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {gzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import {collectPackage,writePackage,encodePackage,decodePackage,validatePackage,sha256,releaseName} from '../lib/package.mjs';
-import {installationPaths,maintenancePaths,installPlugin,uninstallPlugin,updateInstalledComponentSettings,atomicJson,assertOwnedPath,recoverInterruptedInstall,removeTreeEntries,repairInstalledWakeupHook} from '../lib/lifecycle.mjs';
+import {installationPaths,maintenancePaths,installPlugin,uninstallPlugin,updateInstalledComponentSettings,atomicJson,assertOwnedPath,recoverInterruptedInstall,removeTreeEntries,repairInstalledWakeupHook,markHostManagedSidecar,isHostManagedSidecar,inspectPendingInstallRecovery,isMaintenanceLockBusy} from '../lib/lifecycle.mjs';
 import {runUpdateJob,runUpdateWorkerCli,updateStatus,updateState,startUpdate} from '../lib/update-manager.mjs';
 import {serveRuntime,stopRuntimes,waitForRuntime,runtimeRecords} from '../lib/runtime-control.mjs';
 import { createSettingsStore } from '../lib/settings.mjs';
@@ -1966,4 +1966,186 @@ test('Issue #682: in-place synchronize prune still rethrows non-retryable unlink
     unlinkMock.mock.restore();
     syncBuiltinESMExports();
   }
+});
+
+test('Issue #693: host-managed sidecar defers interrupted-install rollback without touching config.json, but still clears verified markers in-process', async t => {
+  t.after(() => markHostManagedSidecar(false));
+  for (const scenario of ['verifying', 'replacing', 'verified']) {
+    await t.test(scenario, async t => {
+      const s = sandbox();
+      t.after(s.clean);
+      const paths = maintenancePaths(s.home);
+      const id = '11111111-2222-3333-4444-555555555555';
+      const marker = join(paths.data, 'install-recovery.json');
+      const backup = join(paths.data, 'backups', id, 'plugin');
+      const candidate = { name: 'agy-powertools', version: newer.version };
+      const previous = { enabled: true, keep: 'previous' };
+      const registration = { other: { enabled: true }, 'agy-powertools': { enabled: true, keep: 'candidate' } };
+      atomicJson(paths.config, { plugins: registration });
+      atomicJson(join(paths.installed, 'plugin.json'), candidate);
+      writeFileSync(join(paths.installed, 'candidate.txt'), 'candidate');
+      atomicJson(join(backup, 'plugin.json'), { ...candidate, version: older.version });
+      writeFileSync(join(backup, 'previous.txt'), 'previous');
+      atomicJson(marker, { id, previous, replacement: 'directory', hadInstallation: true, phase: scenario });
+      assert.equal(isHostManagedSidecar(paths), false);
+      const configBefore = readFileSync(paths.config, 'utf8');
+      const fetchMock = t.mock.method(globalThis, 'fetch', async () => { throw Error('host-managed sidecar must not call stopRuntimes before serveRuntime'); });
+
+      markHostManagedSidecar(true);
+      assert.equal(isHostManagedSidecar(paths), true);
+      try {
+        assert.equal(await recoverInterruptedInstall(paths), false);
+      } finally {
+        markHostManagedSidecar(false);
+      }
+      assert.equal(fetchMock.mock.callCount(), 0);
+      assert.equal(readFileSync(paths.config, 'utf8'), configBefore);
+      assert.equal(existsSync(join(paths.data, 'maintenance.lock')), false);
+      assert.equal(JSON.parse(readFileSync(paths.config, 'utf8')).plugins['agy-powertools'].enabled, true);
+      if (scenario === 'verified') {
+        assert.equal(existsSync(marker), false);
+        assert.deepEqual(JSON.parse(readFileSync(paths.config, 'utf8')).plugins, registration);
+        assert.deepEqual(JSON.parse(readFileSync(join(paths.installed, 'plugin.json'), 'utf8')), candidate);
+        assert.equal(existsSync(join(paths.installed, 'candidate.txt')), true);
+      } else {
+        assert.equal(existsSync(marker), true);
+        const pending = inspectPendingInstallRecovery(paths);
+        assert.equal(pending.exists, true);
+        assert.equal(pending.phase, scenario);
+        assert.equal(pending.needsRollback, true);
+        const logicalPending = inspectPendingInstallRecovery(installationPaths(s.home));
+        assert.equal(logicalPending.exists, true);
+        assert.equal(logicalPending.needsRollback, true);
+        assert.equal(JSON.parse(readFileSync(join(paths.installed, 'plugin.json'), 'utf8')).version, newer.version);
+        assert.equal(existsSync(join(paths.installed, 'candidate.txt')), true);
+      }
+    });
+  }
+});
+
+test('Issue #693: runtime records for the current pid still identify a host-managed sidecar without the process flag', async t => {
+  const s = sandbox();
+  t.after(s.clean);
+  t.after(() => markHostManagedSidecar(false));
+  const paths = maintenancePaths(s.home);
+  const runtime = join(paths.data, 'runtime');
+  assert.equal(isHostManagedSidecar(paths), false);
+  atomicJson(join(runtime, `${process.pid}-aced.json`), { id: 'agy-powertools', version: older.version, port: 45679, token: 'a'.repeat(48) });
+  assert.equal(isHostManagedSidecar(paths), true);
+  const id = '11111111-2222-3333-4444-555555555555';
+  const marker = join(paths.data, 'install-recovery.json');
+  const backup = join(paths.data, 'backups', id, 'plugin');
+  atomicJson(paths.config, { plugins: { 'agy-powertools': { enabled: true } } });
+  atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: newer.version });
+  atomicJson(join(backup, 'plugin.json'), { name: 'agy-powertools', version: older.version });
+  atomicJson(marker, { id, previous: { enabled: true }, replacement: 'directory', hadInstallation: true, phase: 'replacing' });
+  const configBefore = readFileSync(paths.config, 'utf8');
+  assert.equal(await recoverInterruptedInstall(paths), false);
+  assert.equal(readFileSync(paths.config, 'utf8'), configBefore);
+  assert.equal(existsSync(marker), true);
+  assert.equal(existsSync(join(paths.data, 'maintenance.lock')), false);
+});
+
+test('Issue #693: maintenance lock helper detects live owners and ignores stale or missing locks', async t => {
+  const s = sandbox();
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  await new Promise((resolveSpawn, rejectSpawn) => {
+    child.once('spawn', resolveSpawn);
+    child.once('error', rejectSpawn);
+  });
+  t.after(async () => {
+    const exited = new Promise(resolveExit => child.once('exit', resolveExit));
+    child.kill();
+    await exited;
+    s.clean();
+  });
+  const paths = maintenancePaths(s.home);
+  assert.equal(isMaintenanceLockBusy(paths), false);
+  const lockPath = join(paths.data, 'maintenance.lock');
+  atomicJson(lockPath, { pid: child.pid, nonce: 'live-owner', startedAt: Date.now() });
+  assert.equal(isMaintenanceLockBusy(paths), true);
+  atomicJson(lockPath, { pid: 999999999, nonce: 'dead-owner', startedAt: Date.now() });
+  assert.equal(isMaintenanceLockBusy(paths), false);
+  atomicJson(lockPath, { pid: child.pid, nonce: 'expired-owner', startedAt: Date.now() - 20 * 60 * 1000 });
+  assert.equal(isMaintenanceLockBusy(paths), false);
+});
+
+test('PR #695 audit: inspectPendingInstallRecovery validates marker structure and missing backups cleanly', async t => {
+  const s = sandbox();
+  t.after(s.clean);
+  const paths = maintenancePaths(s.home);
+  const marker = join(paths.data, 'install-recovery.json');
+  const id = '11111111-2222-3333-4444-555555555555';
+
+  // Missing marker
+  assert.deepEqual(inspectPendingInstallRecovery(paths), {
+    exists: false, valid: true, recoverable: false, phase: null, id: null, markerKey: null, reason: null, needsRollback: false
+  });
+
+  // Malformed JSON syntax
+  mkdirSync(paths.data, { recursive: true });
+  writeFileSync(marker, '{broken json');
+  let pending = inspectPendingInstallRecovery(paths);
+  assert.equal(pending.exists, true);
+  assert.equal(pending.valid, false);
+  assert.equal(pending.recoverable, false);
+  assert.equal(pending.needsRollback, false);
+  assert.equal(pending.reason, 'malformed');
+
+  // Missing required fields / bad id / bad replacement / bad phase
+  for (const invalidRecord of [
+    null,
+    [],
+    { phase: 'verifying' },
+    { id: 'not-a-uuid', replacement: 'directory', hadInstallation: true, phase: 'verifying' },
+    { id, replacement: 'unknown', hadInstallation: true, phase: 'verifying' },
+    { id, replacement: 'directory', hadInstallation: 'yes', phase: 'verifying' },
+    { id, replacement: 'directory', hadInstallation: true, phase: 'corrupt-phase' }
+  ]) {
+    atomicJson(marker, invalidRecord);
+    pending = inspectPendingInstallRecovery(paths);
+    assert.equal(pending.exists, true);
+    assert.equal(pending.valid, false);
+    assert.equal(pending.recoverable, false);
+    assert.equal(pending.needsRollback, false);
+    assert.equal(pending.reason, 'malformed');
+  }
+
+  // Valid verifying marker with missing backup (hadInstallation: true)
+  atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: newer.version });
+  atomicJson(marker, { id, previous: { enabled: true }, replacement: 'directory', hadInstallation: true, phase: 'verifying' });
+  pending = inspectPendingInstallRecovery(paths);
+  assert.equal(pending.exists, true);
+  assert.equal(pending.valid, true);
+  assert.equal(pending.recoverable, false);
+  assert.equal(pending.needsRollback, false);
+  assert.equal(pending.reason, 'missing-backup');
+
+  // Valid replacing marker with missing backup AND missing installed dir
+  rmSync(paths.installed, { recursive: true, force: true });
+  atomicJson(marker, { id, previous: { enabled: true }, replacement: 'directory', hadInstallation: true, phase: 'replacing' });
+  pending = inspectPendingInstallRecovery(paths);
+  assert.equal(pending.exists, true);
+  assert.equal(pending.valid, true);
+  assert.equal(pending.recoverable, false);
+  assert.equal(pending.needsRollback, false);
+  assert.equal(pending.reason, 'missing-backup');
+
+  // Valid replacing marker before backup was moved (installed dir still present) IS recoverable
+  atomicJson(join(paths.installed, 'plugin.json'), { name: 'agy-powertools', version: older.version });
+  pending = inspectPendingInstallRecovery(paths);
+  assert.equal(pending.exists, true);
+  assert.equal(pending.valid, true);
+  assert.equal(pending.recoverable, true);
+  assert.equal(pending.needsRollback, true);
+  assert.equal(pending.reason, null);
+
+  // Fresh install (hadInstallation: false) without backup IS recoverable
+  atomicJson(marker, { id, previous: undefined, replacement: 'directory', hadInstallation: false, phase: 'verifying' });
+  pending = inspectPendingInstallRecovery(paths);
+  assert.equal(pending.exists, true);
+  assert.equal(pending.valid, true);
+  assert.equal(pending.recoverable, true);
+  assert.equal(pending.needsRollback, true);
+  assert.equal(pending.reason, null);
 });

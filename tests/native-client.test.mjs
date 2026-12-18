@@ -69,6 +69,42 @@ test('sidebar title prefixes use the creation date and known project without upd
   assert.deepEqual(Object.fromEntries(adapter.sidebarTitlePrefixes(null)), {});
 });
 
+test('sidebarPinnedProjects resolves project names from store, workspace URI, and projectsStateProvider without mutating state', () => {
+  const state = {
+    projects: { projects: { 'proj-store': { name: 'StoreProject' } } },
+    trajectorySummaries: {
+      summaries: {
+        pinnedStore: { annotations: { pinned: true }, trajectoryMetadata: { projectId: 'proj-store' } },
+        pinnedSvc: { annotations: { pinned: true }, trajectoryMetadata: { projectId: 'proj-svc' } },
+        pinnedUri: { annotations: { pinned: true }, trajectoryMetadata: { workspaceFolderAbsoluteUri: 'file:///D:/projects/UriProject' } },
+        unpinned: { annotations: { pinned: false }, trajectoryMetadata: { projectId: 'proj-store' } },
+        noProj: { annotations: { pinned: true } },
+        autoCommit: { annotations: { pinned: true }, trajectoryType: 23, trajectoryMetadata: { projectId: 'proj-store' } }
+      }
+    }
+  };
+  const store = { getState: () => state, dispatch: () => assert.fail('sidebarPinnedProjects must not write to store') };
+  const pms = {
+    projectsStateProvider: {
+      getState: () => [{ project: { id: 'proj-svc', name: 'ServiceProject' } }]
+    }
+  };
+  const element = { '__reactFiber$fixture': { tag: 10, memoizedProps: { value: { store, core: { projectManagementService: pms } } } } };
+  const context = vm.createContext({ document: { querySelector: () => element } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  assert.equal(typeof adapter.sidebarPinnedProjects, 'function');
+  const map = adapter.sidebarPinnedProjects(['pinnedStore', 'pinnedSvc', 'pinnedUri', 'unpinned', 'noProj', 'autoCommit']);
+  assert.deepEqual(JSON.parse(JSON.stringify(Object.fromEntries(map))), {
+    pinnedStore: { project: 'StoreProject', pinned: true },
+    pinnedSvc: { project: 'ServiceProject', pinned: true },
+    pinnedUri: { project: 'UriProject', pinned: true },
+    unpinned: { project: 'StoreProject', pinned: false }
+  });
+  assert.deepEqual(Object.fromEntries(adapter.sidebarPinnedProjects(null)), {});
+});
+
 test('execution snapshot reads native lifecycle only for the requested conversation',()=>{
   let snapshot={conversationId:'current',status:2,turns:[{startStepIndex:7}],executorMetadata:{terminationReason:0}};
   const value={cascadeContext:{state:{agentStateProvider:{getState:()=>snapshot}}}};

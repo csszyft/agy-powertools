@@ -668,6 +668,20 @@ test('shouldBypassProxy matches loopback, CIDR ranges, domain suffixes/wildcards
   assert.equal(shouldBypassProxy('https://any.example.com/', '*'), true);
 });
 
+test('shouldBypassProxy matches multi-wildcard rules starting with *. or leading dot', () => {
+  assert.equal(shouldBypassProxy('https://api.example.com/v1', '*.example.*'), true);
+  assert.equal(shouldBypassProxy('https://a.b.example.co.uk/v1', '*.example.*'), true);
+  assert.equal(shouldBypassProxy('https://example.com/v1', '*.example.*'), false);
+  assert.equal(shouldBypassProxy('https://notexample.com/v1', '*.example.*'), false);
+
+  assert.equal(shouldBypassProxy('https://db.internal-us.corp/v1', '*.internal-*.corp'), true);
+  assert.equal(shouldBypassProxy('https://internal-us.corp/v1', '*.internal-*.corp'), false);
+
+  assert.equal(shouldBypassProxy('https://example.com/v1', '.example.*'), true);
+  assert.equal(shouldBypassProxy('https://api.example.com/v1', '.example.*'), true);
+  assert.equal(shouldBypassProxy('https://notexample.com/v1', '.example.*'), false);
+});
+
 test('remote HTTP uses absolute-form forwarding over HTTP and HTTPS proxies with auth, redirects and bypass rules', async () => {
   const target = 'http://remote.example:8080';
   const finalUrl = 'http://final.example/result?from=redirect';

@@ -422,7 +422,7 @@ test('startNativeIntegration reports blocked compatibility errors once to onStat
     clearTimeout,
     __agyPowertoolsHost(raw) {
       const msg = JSON.parse(raw);
-      if (msg.method === 'native.bridgeScope') {
+      if (msg.method === 'native.bridgeScope' || msg.method === 'native.compatBlocked') {
         queueMicrotask(() => rendererGlobals.__agyPowertoolsReceive?.(msg.id, { ok: true }));
       }
     }
@@ -534,8 +534,10 @@ test('sidecar main wires createCompatibilityRecoveryCoordinator cleanly without 
   assert.match(mainSrc, /onCompatibilityError\(/);
   assert.match(mainSrc, /onCompatibilityRecovered\(/);
   assert.match(mainSrc, /compatRecovery\.dispose\(\)/);
+  assert.match(mainSrc, /syncCompatNotice/);
+  assert.match(mainSrc, /action\s*!==\s*['"]skip['"]/);
 
-  for (const rel of ['lib/native-host.mjs', 'lib/update-manager.mjs', 'sidecars/inspector/main.mjs']) {
+  for (const rel of ['lib/native-host.mjs', 'lib/native-compat-notice.mjs', 'lib/update-manager.mjs', 'sidecars/inspector/main.mjs']) {
     const content = readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
     for (const dot of ['\u00b7', '\u2022', '\u2027', '\u30fb']) {
       assert.equal(content.includes(dot), false, `${rel} must not contain forbidden middle dot`);

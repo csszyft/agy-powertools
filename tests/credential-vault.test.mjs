@@ -9,6 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  ACTIVE_SERVICE,
   ACTIVE_TARGET,
   ACTIVE_USERNAME,
   UNIFIED_ACTIVE_TARGET,
@@ -1708,4 +1709,755 @@ test('dictation cleanup follows the migrated account directory and preserves unr
   clearStandaloneDictationToken(home);
   assert.deepEqual(readdirSync(migrated), ['other']);
   assert.equal(readFileSync(other, 'utf8'), 'keep');
+});
+
+const ISSUE_701_CHARSET_STDERR = 'secret-tool: secret does not contain a textual password';
+
+function parseLinuxLookupArgs(args) {
+  const start = args[0] === 'store' ? 2 : 1;
+  const attrs = {};
+  for (let i = start; i + 1 < args.length; i += 2) attrs[args[i]] = args[i + 1];
+  return attrs;
+}
+
+function createLinuxCharsetVault({ home, store, env = {}, writeSecure, record = null }) {
+  return createCredentialVault({
+    platform: 'linux',
+    wsl: false,
+    home,
+    env,
+    ...(writeSecure ? { writeSecure } : {}),
+    runSpawn(cmd, args, opts = {}) {
+      record?.push({ cmd, args, opts, input: opts.input == null ? null : Buffer.from(opts.input) });
+      if (cmd === 'secret-tool') {
+        const op = args[0];
+        const attrs = parseLinuxLookupArgs(args);
+        const key = `${attrs.service}\0${attrs.username}`;
+        if (op === 'lookup') {
+          if (store.has(key)) return { status: 1, stdout: Buffer.alloc(0), stderr: ISSUE_701_CHARSET_STDERR };
+          return { status: 1, stdout: Buffer.alloc(0), stderr: '' };
+        }
+        if (op === 'store') {
+          store.set(key, Buffer.from(opts.input));
+          return { status: 0, stdout: Buffer.alloc(0), stderr: '' };
+        }
+        if (op === 'clear') {
+          return { status: store.delete(key) ? 0 : 1, stdout: Buffer.alloc(0), stderr: '' };
+        }
+        return { status: 1, stdout: Buffer.alloc(0), stderr: 'unexpected' };
+      }
+      if (cmd === 'python3' || cmd === '/usr/bin/python3') {
+        assert.equal(args[0], '-I');
+        assert.equal(args[1], '-c');
+        const service = args[3];
+        const account = args[4];
+        const key = `${service}\0${account}`;
+        if (!store.has(key)) return { status: 3, stdout: Buffer.alloc(0), stderr: '' };
+        const existsOnly = args[5] === '--exists';
+        return { status: 0, stdout: existsOnly ? Buffer.alloc(0) : Buffer.from(store.get(key)), stderr: '' };
+      }
+      return { status: 1, stdout: Buffer.alloc(0), stderr: 'unexpected' };
+    }
+  });
+}
+
+test('Issue #701: Linux inspectActive falls back to python3 Secret bytes for legacy and unified charset=utf8 slots', t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-issue701-inspect-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, '.gemini'), { recursive: true });
+  const flagPath = join(home, '.gemini', 'antigravity-unified-session');
+  const slots = [
+    { name: 'legacy', unified: false, account: ACTIVE_USERNAME, email: 'legacy701@example.com', refresh: '1//legacy-701' },
+    { name: 'unified', unified: true, account: UNIFIED_ACTIVE_USERNAME, email: 'unified701@example.com', refresh: '1//unified-701' }
+  ];
+  const stderrs = {
+    english: 'secret-tool: secret does not contain a textual password',
+    localized: 'secret-tool: Geheimnis enthält kein Textpasswort'
+  };
+  for (const slot of slots) {
+    if (slot.unified) writeFileSync(flagPath, '');
+    else rmSync(flagPath, { force: true });
+    const tokenText = slot.unified
+      ? `go-keyring-base64:${Buffer.from(JSON.stringify({
+        unified: true, id_token_email: slot.email, token: { refresh_token: slot.refresh }
+      })).toString('base64')}`
+      : JSON.stringify({ id_token_email: slot.email, token: { refresh_token: slot.refresh } });
+    const tokenBuf = Buffer.from(tokenText, 'utf8');
+    const expectedHash = createHash('sha256').update(tokenBuf).digest('hex').slice(0, 12).toUpperCase();
+    const expectedRefreshHash = createHash('sha256').update(slot.refresh).digest('hex').slice(0, 12);
+
+    const directCalls = [];
+    const directVault = createCredentialVault({
+      platform: 'linux', wsl: false, home, env: {},
+      runSpawn(cmd, args, opts = {}) {
+        directCalls.push({ cmd, args, opts });
+        assert.equal(cmd, 'secret-tool');
+        assert.deepEqual(args, ['lookup', 'service', ACTIVE_SERVICE, 'username', slot.account]);
+        return { status: 0, stdout: Buffer.from(tokenBuf), stderr: Buffer.alloc(0) };
+      }
+    });
+    const directResult = directVault.inspectActive();
+    assert.equal(directCalls.length, 1);
+    assert.deepEqual(directResult, {
+      exists: true, hash: expectedHash, email: slot.email, refreshHash: expectedRefreshHash
+    });
+
+    for (const [locale, stderr] of Object.entries(stderrs)) {
+      const calls = [];
+      const vault = createCredentialVault({
+        platform: 'linux', wsl: false, home, env: {},
+        runSpawn(cmd, args, opts = {}) {
+          calls.push({ cmd, args, opts });
+          if (cmd === 'secret-tool') {
+            assert.deepEqual(args, ['lookup', 'service', ACTIVE_SERVICE, 'username', slot.account]);
+            assert.deepEqual(opts, { env: { LC_MESSAGES: 'C', LANGUAGE: 'C' }, timeout: 8000 });
+            return { status: 1, stdout: Buffer.alloc(0), stderr };
+          }
+          assert.equal(cmd, 'python3');
+          assert.equal(args[0], '-I');
+          assert.equal(args[1], '-c');
+          assert.equal(typeof args[2], 'string');
+          assert.equal(args[3], ACTIVE_SERVICE);
+          assert.equal(args[4], slot.account);
+          assert.equal(args.length, 5);
+          assert.deepEqual(opts, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 8000 });
+          return { status: 0, stdout: Buffer.from(tokenBuf), stderr: Buffer.alloc(0) };
+        }
+      });
+      const result = vault.inspectActive();
+      assert.deepEqual(result, directResult, `${slot.name}/${locale}`);
+      assert.deepEqual(calls.map(call => call.cmd), ['secret-tool', 'python3'], `${slot.name}/${locale}`);
+    }
+  }
+});
+
+test('Issue #701: Linux has() uses exists-only python3 fallback without capturing secret bytes', t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-issue701-has-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  for (const fallbackResult of [
+    { status: 0, stdout: Buffer.alloc(0), stderr: '' },
+    { status: 0, stdout: Buffer.from('secret-bytes-must-not-be-returned'), stderr: '' }
+  ]) {
+    const calls = [];
+    const vault = createCredentialVault({
+      platform: 'linux', wsl: false, home, env: {},
+      runSpawn(cmd, args, opts = {}) {
+        calls.push({ cmd, args, opts });
+        if (cmd === 'secret-tool') {
+          return { status: 1, stdout: Buffer.alloc(0), stderr: ISSUE_701_CHARSET_STDERR };
+        }
+        return fallbackResult;
+      }
+    });
+    assert.equal(vault.has(ACTIVE_TARGET), true);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].cmd, 'secret-tool');
+    assert.deepEqual(calls[0].args, ['lookup', 'service', ACTIVE_SERVICE, 'username', ACTIVE_USERNAME]);
+    assert.deepEqual(calls[0].opts, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      env: { LC_MESSAGES: 'C', LANGUAGE: 'C' },
+      timeout: 8000
+    });
+    assert.equal(calls[1].cmd, 'python3');
+    assert.equal(calls[1].args[0], '-I');
+    assert.equal(calls[1].args[1], '-c');
+    assert.equal(typeof calls[1].args[2], 'string');
+    assert.equal(calls[1].args[3], ACTIVE_SERVICE);
+    assert.equal(calls[1].args[4], ACTIVE_USERNAME);
+    assert.equal(calls[1].args[5], '--exists');
+    assert.equal(calls[1].args.length, 6);
+    assert.deepEqual(calls[1].opts, { stdio: ['ignore', 'ignore', 'pipe'], timeout: 8000 });
+  }
+  for (const [fallbackResult, expectedCalls] of [
+    [{ status: null, error: Object.assign(new Error('spawn python3 ENOENT'), { code: 'ENOENT' }) }, ['secret-tool', 'python3', '/usr/bin/python3']],
+    [{ status: 1, stdout: Buffer.alloc(0), stderr: "ModuleNotFoundError: No module named 'gi'" }, ['secret-tool', 'python3']],
+    [{ status: 3, stdout: Buffer.alloc(0), stderr: '' }, ['secret-tool', 'python3']],
+    [{ status: 4, stdout: Buffer.alloc(0), stderr: '' }, ['secret-tool', 'python3', '/usr/bin/python3']],
+    [{ status: null, signal: 'SIGTERM', stdout: Buffer.alloc(0), stderr: '' }, ['secret-tool', 'python3']]
+  ]) {
+    const calls = [];
+    const vault = createCredentialVault({
+      platform: 'linux', wsl: false, home, env: {},
+      runSpawn(cmd) {
+        calls.push(cmd);
+        if (cmd === 'secret-tool') return { status: 1, stdout: Buffer.alloc(0), stderr: ISSUE_701_CHARSET_STDERR };
+        return fallbackResult;
+      }
+    });
+    assert.equal(vault.has(ACTIVE_TARGET), false);
+    assert.deepEqual(calls, expectedCalls);
+  }
+});
+
+test('Issue #701: Linux saveActiveTo and restoreToActive succeed via python3 fallback including snapshot rollback', t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-issue701-copy-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+
+  {
+    const store = new Map();
+    const activeText = JSON.stringify({ id_token_email: 'save701@example.com', token: { refresh_token: '1//save-701' } });
+    const activeBuf = Buffer.from(activeText, 'utf8');
+    store.set(`${ACTIVE_SERVICE}\0${ACTIVE_USERNAME}`, activeBuf);
+    const record = [];
+    const vault = createLinuxCharsetVault({ home, store, record });
+    const saved = vault.saveActiveTo('acct-save-701');
+    assert.equal(saved.ok, true);
+    assert.equal(saved.bytes, activeBuf.length);
+    assert.equal(saved.email, 'save701@example.com');
+    assert.equal(saved.hash, createHash('sha256').update(activeBuf).digest('hex').slice(0, 12).toUpperCase());
+    assert.equal(saved.refreshHash, createHash('sha256').update('1//save-701').digest('hex').slice(0, 12));
+    assert.deepEqual(store.get(`${VAULT_SERVICE}\0acct-save-701`), activeBuf);
+    const pythonCalls = record.filter(call => call.cmd === 'python3');
+    assert.equal(pythonCalls.length, 1);
+    assert.equal(pythonCalls[0].args[0], '-I');
+    assert.equal(pythonCalls[0].args[1], '-c');
+    assert.equal(pythonCalls[0].args[3], ACTIVE_SERVICE);
+    assert.equal(pythonCalls[0].args[4], ACTIVE_USERNAME);
+    assert.deepEqual(pythonCalls[0].opts.stdio, ['ignore', 'pipe', 'pipe']);
+    assert.ok(record.every(call => !call.args.some(arg => String(arg).includes('save701@example.com'))));
+  }
+
+  {
+    const store = new Map();
+    const newText = JSON.stringify({ id_token_email: 'restore-new701@example.com', token: { refresh_token: '1//restore-new' } });
+    const priorText = JSON.stringify({ id_token_email: 'restore-prior701@example.com', token: { refresh_token: '1//restore-prior' } });
+    const newBuf = Buffer.from(newText, 'utf8');
+    const priorBuf = Buffer.from(priorText, 'utf8');
+    store.set(`${VAULT_SERVICE}\0acct-restore-701`, newBuf);
+    store.set(`${ACTIVE_SERVICE}\0${ACTIVE_USERNAME}`, priorBuf);
+    const record = [];
+    const vault = createLinuxCharsetVault({ home, store, record });
+    const restored = vault.restoreToActive('acct-restore-701');
+    assert.equal(restored.ok, true);
+    assert.equal(restored.email, 'restore-new701@example.com');
+    assert.deepEqual(store.get(`${ACTIVE_SERVICE}\0${ACTIVE_USERNAME}`), newBuf);
+    const pythonTargets = record.filter(call => call.cmd === 'python3')
+      .map(call => `${call.args[3]}\0${call.args[4]}`);
+    assert.deepEqual(pythonTargets, [`${VAULT_SERVICE}\0acct-restore-701`, `${ACTIVE_SERVICE}\0${ACTIVE_USERNAME}`]);
+  }
+
+  {
+    const newText = `go-keyring-base64:${Buffer.from(JSON.stringify({
+      unified: true,
+      id_token_email: 'rollback-new701@example.com',
+      token: { refresh_token: '1//rollback-new' }
+    })).toString('base64')}`;
+    const priorText = JSON.stringify({
+      unified: true,
+      id_token_email: 'rollback-prior701@example.com',
+      token: { refresh_token: '1//rollback-prior' }
+    });
+    const newBuf = Buffer.from(newText, 'utf8');
+    const priorBuf = Buffer.from(priorText, 'utf8');
+    const store = new Map([
+      [`${VAULT_SERVICE}\0acct-rollback-701`, newBuf],
+      [`${ACTIVE_SERVICE}\0${UNIFIED_ACTIVE_USERNAME}`, priorBuf]
+    ]);
+    const record = [];
+    let writeSecureCalls = 0;
+    const vault = createLinuxCharsetVault({
+      home, store, record,
+      writeSecure() {
+        writeSecureCalls++;
+        throw new Error('injected flag write failure');
+      }
+    });
+    const restored = vault.restoreToActive('acct-rollback-701');
+    assert.equal(restored.ok, false);
+    assert.equal(restored.rolledBack, true);
+    assert.equal(writeSecureCalls, 1);
+    assert.deepEqual(store.get(`${ACTIVE_SERVICE}\0${UNIFIED_ACTIVE_USERNAME}`), priorBuf);
+    assert.deepEqual(store.get(`${VAULT_SERVICE}\0acct-rollback-701`), newBuf);
+    const pythonTargets = record.filter(call => call.cmd === 'python3')
+      .map(call => `${call.args[3]}\0${call.args[4]}`);
+    assert.deepEqual(pythonTargets, [
+      `${VAULT_SERVICE}\0acct-rollback-701`,
+      `${ACTIVE_SERVICE}\0${UNIFIED_ACTIVE_USERNAME}`
+    ]);
+    const storeInputs = record.filter(call => call.cmd === 'secret-tool' && call.args[0] === 'store');
+    assert.equal(storeInputs.length, 2);
+    assert.deepEqual(storeInputs[0].input, newBuf);
+    assert.deepEqual(storeInputs[1].input, priorBuf);
+    assert.ok(record.every(call => !call.args.some(arg => String(arg).includes('rollback-new701@example.com'))));
+    assert.ok(record.every(call => !call.args.some(arg => String(arg).includes('rollback-prior701@example.com'))));
+  }
+});
+
+test('Issue #701: Linux readSecret and readTargetEnvelope succeed via python3 fallback', () => {
+  const env = { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' };
+  const scopeKey = 'ai:issue701-secret';
+  const secretTarget = secretTargetFor(scopeKey);
+  const secretAccount = secretTarget.slice(secretTarget.indexOf(':') + 1);
+  const secretValue = 'issue-701-secret-value';
+  const store = new Map([[`${SECRET_SERVICE}\0${secretAccount}`, Buffer.from(secretValue, 'utf8')]]);
+  const record = [];
+  const vault = createLinuxCharsetVault({ store, env, record });
+  assert.deepEqual(vault.readSecret(scopeKey), {
+    ok: true, exists: true, value: secretValue, available: true, reason: ''
+  });
+  const secretPython = record.find(call => call.cmd === 'python3');
+  assert.ok(secretPython);
+  assert.equal(secretPython.args[0], '-I');
+  assert.equal(secretPython.args[1], '-c');
+  assert.equal(secretPython.args[3], SECRET_SERVICE);
+  assert.equal(secretPython.args[4], secretAccount);
+  assert.deepEqual(secretPython.opts.stdio, ['ignore', 'pipe', 'pipe']);
+
+  const envelope = JSON.stringify({
+    id_token_email: 'envelope701@example.com',
+    token: { refresh_token: '1//envelope-701' }
+  });
+  const envelopeBuf = Buffer.from(envelope, 'utf8');
+  const target = vault.targetFor('acct-envelope-701');
+  store.set(`${VAULT_SERVICE}\0acct-envelope-701`, envelopeBuf);
+  record.length = 0;
+  const read = vault.readTargetEnvelope(target, { expectedEmail: 'envelope701@example.com' });
+  assert.equal(read.ok, true);
+  assert.equal(read.exists, true);
+  assert.equal(read.envelope, envelope);
+  assert.equal(read.bytes, envelopeBuf.length);
+  assert.equal(read.email, 'envelope701@example.com');
+  assert.equal(read.hash, createHash('sha256').update(envelopeBuf).digest('hex').slice(0, 12).toUpperCase());
+  const envelopePython = record.find(call => call.cmd === 'python3');
+  assert.equal(envelopePython.args[0], '-I');
+  assert.equal(envelopePython.args[1], '-c');
+  assert.equal(envelopePython.args[3], VAULT_SERVICE);
+  assert.equal(envelopePython.args[4], 'acct-envelope-701');
+  assert.deepEqual(envelopePython.opts.stdio, ['ignore', 'pipe', 'pipe']);
+});
+
+test('Issue #701: Linux fallback is skipped when secret-tool succeeds or the slot is absent', t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-issue701-direct-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' };
+  const tokenText = JSON.stringify({ id_token_email: 'direct701@example.com', token: { refresh_token: '1//direct-701' } });
+  const tokenBuf = Buffer.from(tokenText, 'utf8');
+  const scopeKey = 'ai:issue701-direct';
+  const secretTarget = secretTargetFor(scopeKey);
+  const secretAccount = secretTarget.slice(secretTarget.indexOf(':') + 1);
+  const secretValue = 'direct-issue-701';
+  const store = new Map([
+    [`${ACTIVE_SERVICE}\0${ACTIVE_USERNAME}`, tokenBuf],
+    [`${VAULT_SERVICE}\0acct-ok-701`, tokenBuf],
+    [`${SECRET_SERVICE}\0${secretAccount}`, Buffer.from(secretValue, 'utf8')]
+  ]);
+  let pythonCalls = 0;
+  const vault = createCredentialVault({
+    platform: 'linux', wsl: false, home, env,
+    runSpawn(cmd, args, opts = {}) {
+      if (cmd === 'python3') {
+        pythonCalls++;
+        return { status: 0, stdout: Buffer.from(tokenBuf), stderr: '' };
+      }
+      assert.equal(cmd, 'secret-tool');
+      const op = args[0];
+      const attrs = parseLinuxLookupArgs(args);
+      const key = `${attrs.service}\0${attrs.username}`;
+      if (op === 'lookup') {
+        if (!store.has(key)) return { status: 1, stdout: Buffer.alloc(0), stderr: '' };
+        return { status: 0, stdout: Buffer.from(store.get(key)), stderr: '' };
+      }
+      if (op === 'store') {
+        store.set(key, Buffer.from(opts.input));
+        return { status: 0, stdout: Buffer.alloc(0), stderr: '' };
+      }
+      if (op === 'clear') {
+        return { status: store.delete(key) ? 0 : 1, stdout: Buffer.alloc(0), stderr: '' };
+      }
+      return { status: 1, stdout: Buffer.alloc(0), stderr: 'unexpected' };
+    }
+  });
+  assert.equal(vault.inspectActive().email, 'direct701@example.com');
+  assert.equal(vault.has(ACTIVE_TARGET), true);
+  assert.equal(vault.hasSaved('acct-ok-701'), true);
+  assert.equal(vault.saveActiveTo('acct-saved-701').ok, true);
+  assert.equal(vault.restoreToActive('acct-ok-701').ok, true);
+  assert.equal(vault.readSecret(scopeKey).value, secretValue);
+  const envelopeRead = vault.readTargetEnvelope(vault.targetFor('acct-ok-701'));
+  assert.equal(envelopeRead.ok, true);
+  assert.equal(envelopeRead.envelope, tokenText);
+  assert.equal(pythonCalls, 0);
+
+  let hasCalls = 0;
+  const bareHasVault = createCredentialVault({
+    platform: 'linux', wsl: false, home, env: {},
+    runSpawn(cmd, args) {
+      hasCalls++;
+      assert.equal(cmd, 'secret-tool');
+      assert.deepEqual(args, ['lookup', 'service', ACTIVE_SERVICE, 'username', ACTIVE_USERNAME]);
+      return { status: 0 };
+    }
+  });
+  assert.equal(bareHasVault.has(ACTIVE_TARGET), true);
+  assert.equal(hasCalls, 1);
+
+  for (const absent of [
+    { status: 1, stdout: Buffer.alloc(0), stderr: '' },
+    { status: 1 }
+  ]) {
+    let absentPythonCalls = 0;
+    const absentVault = createCredentialVault({
+      platform: 'linux', wsl: false, home, env,
+      runSpawn(cmd) {
+        if (cmd === 'python3') {
+          absentPythonCalls++;
+          return { status: 0, stdout: Buffer.from(tokenText), stderr: '' };
+        }
+        return absent;
+      }
+    });
+    assert.deepEqual(absentVault.inspectActive(), { exists: false, hash: '' });
+    assert.equal(absentVault.has(ACTIVE_TARGET), false);
+    const copyResult = absentVault.saveActiveTo('acct-absent-701');
+    assert.equal(copyResult.ok, false);
+    assert.equal(copyResult.error, '未能读取当前凭据（系统密钥环不可用或未登录）');
+    assert.deepEqual(absentVault.readSecret(scopeKey), { ok: true, exists: false, value: '', available: true, reason: '' });
+    assert.deepEqual(absentVault.readTargetEnvelope(absentVault.targetFor('acct-absent-701')), {
+      ok: true, exists: false, envelope: '', hash: ''
+    });
+    assert.equal(absentPythonCalls, 0);
+  }
+});
+
+test('Issue #701: Linux fallback is skipped for spawn errors, signals, unavailable vaults, and non-1 exits', t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-issue701-skip-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' };
+  const scopeKey = 'ai:issue701-skip';
+  const scenarios = [
+    ['missing secret-tool', { status: null, error: Object.assign(new Error('spawn secret-tool ENOENT'), { code: 'ENOENT' }) }],
+    ['spawn error', { status: null, error: new Error('spawn secret-tool EACCES'), stderr: ISSUE_701_CHARSET_STDERR }],
+    ['signal', { status: null, signal: 'SIGTERM', stderr: ISSUE_701_CHARSET_STDERR }],
+    ['D-Bus unavailable', { status: 1, stdout: Buffer.alloc(0), stderr: 'Cannot autolaunch D-Bus without X11 $DISPLAY' }],
+    ['Secret Service unavailable', { status: 1, stdout: Buffer.alloc(0), stderr: 'Error calling StartServiceByName for org.freedesktop.secrets: Timeout was reached' }],
+    ['locked keyring', { status: 1, stdout: Buffer.alloc(0), stderr: 'secret-tool: keyring is locked' }],
+    ['non-1 exit', { status: 2, stdout: Buffer.alloc(0), stderr: ISSUE_701_CHARSET_STDERR }]
+  ];
+  for (const [name, result] of scenarios) {
+    let pythonCalls = 0;
+    const vault = createCredentialVault({
+      platform: 'linux', wsl: false, home, env,
+      runSpawn(cmd) {
+        if (cmd === 'python3') {
+          pythonCalls++;
+          return { status: 0, stdout: Buffer.from('{"id_token_email":"wrong@example.com"}'), stderr: '' };
+        }
+        return result;
+      }
+    });
+    assert.deepEqual(vault.inspectActive(), { exists: false, hash: '' }, name);
+    assert.equal(vault.has(ACTIVE_TARGET), false, name);
+    assert.equal(vault.saveActiveTo('acct-skip-701').ok, false, name);
+    assert.equal(vault.readSecret(scopeKey).ok, false, name);
+    assert.equal(vault.readTargetEnvelope(vault.targetFor('acct-skip-701')).exists, false, name);
+    assert.equal(pythonCalls, 0, name);
+  }
+});
+
+test('Issue #701: Linux clearPosixCredential keeps its silent-clear negative lookup without python3 fallback', t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-issue701-clear-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const calls = [];
+  const vault = createCredentialVault({
+    platform: 'linux', wsl: false, home, env: {},
+    runSpawn(cmd, args, opts = {}) {
+      calls.push({ cmd, args, opts });
+      if (cmd !== 'secret-tool') assert.fail(`unexpected fallback command: ${cmd}`);
+      return { status: 1, stdout: Buffer.alloc(0), stderr: '' };
+    }
+  });
+  assert.deepEqual(vault.remove(ACTIVE_TARGET), { ok: true });
+  assert.deepEqual(calls.map(call => [call.args[0], call.args[2], call.args[4]]), [
+    ['clear', ACTIVE_SERVICE, ACTIVE_USERNAME],
+    ['lookup', ACTIVE_SERVICE, ACTIVE_USERNAME],
+    ['clear', ACTIVE_SERVICE, UNIFIED_ACTIVE_USERNAME],
+    ['lookup', ACTIVE_SERVICE, UNIFIED_ACTIVE_USERNAME]
+  ]);
+  assert.deepEqual(calls[1].opts, { stdio: ['ignore', 'ignore', 'pipe'], timeout: 8000 });
+  assert.equal(calls[1].args.length, 5);
+
+  let fallbackCalls = 0;
+  const failingVault = createCredentialVault({
+    platform: 'linux', wsl: false, home, env: {},
+    runSpawn(cmd, args) {
+      if (cmd === 'python3') {
+        fallbackCalls++;
+        return { status: 0, stdout: Buffer.from('never-used'), stderr: '' };
+      }
+      assert.equal(cmd, 'secret-tool');
+      if (args[0] === 'lookup') {
+        return { status: 1, stdout: Buffer.alloc(0), stderr: ISSUE_701_CHARSET_STDERR };
+      }
+      return { status: 1, stdout: Buffer.alloc(0), stderr: '' };
+    }
+  });
+  assert.deepEqual(failingVault.remove(ACTIVE_TARGET), { ok: false });
+  assert.equal(fallbackCalls, 0);
+});
+
+test('Issue #701: Linux falls back gracefully when python3 or PyGObject Secret is unavailable', t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-issue701-python-fail-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' };
+  const scopeKey = 'ai:issue701-python-fail';
+  const originalStderr = ISSUE_701_CHARSET_STDERR;
+  const original = { status: 1, stdout: Buffer.alloc(0), stderr: originalStderr };
+  const fallbackFailures = [
+    ['python3 missing', { status: null, error: Object.assign(new Error('spawn python3 ENOENT'), { code: 'ENOENT' }) }, 8],
+    ['missing gi', { status: 1, stdout: Buffer.alloc(0), stderr: "ModuleNotFoundError: No module named 'gi'" }, 4],
+    ['missing Secret', { status: 1, stdout: Buffer.alloc(0), stderr: "ImportError: cannot import name 'Secret'" }, 4],
+    ['not found exit 3', { status: 3, stdout: Buffer.alloc(0), stderr: '' }, 4],
+    ['empty secret exit 4', { status: 4, stdout: Buffer.alloc(0), stderr: '' }, 8],
+    ['signal', { status: null, signal: 'SIGTERM', stdout: Buffer.alloc(0), stderr: '' }, 4],
+    ['empty stdout', { status: 0, stdout: Buffer.alloc(0), stderr: '' }, 4]
+  ];
+  for (const [name, fallbackResult, expectedPythonCalls] of fallbackFailures) {
+    let pythonCalls = 0;
+    const vault = createCredentialVault({
+      platform: 'linux', wsl: false, home, env,
+      runSpawn(cmd) {
+        if (cmd === 'secret-tool') return original;
+        assert.ok(cmd === 'python3' || cmd === '/usr/bin/python3', `unexpected command: ${cmd}`);
+        pythonCalls++;
+        return fallbackResult;
+      }
+    });
+    assert.deepEqual(vault.inspectActive(), { exists: false, hash: '' }, name);
+    assert.deepEqual(vault.saveActiveTo('acct-python-fail-701'), { ok: false, error: originalStderr }, name);
+    assert.deepEqual(vault.readSecret(scopeKey), {
+      ok: false,
+      exists: false,
+      value: '',
+      available: true,
+      reason: 'read-failed',
+      error: originalStderr
+    }, name);
+    assert.deepEqual(vault.readTargetEnvelope(vault.targetFor('acct-python-fail-701')), {
+      ok: true, exists: false, envelope: '', hash: ''
+    }, name);
+    assert.equal(pythonCalls, expectedPythonCalls, name);
+  }
+});
+
+test('Issue #701: LINUX_SECRET_LOOKUP_SCRIPT reads raw Secret bytes via sec.get() without unlock_sync', t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-issue701-script-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const calls = [];
+  const vault = createCredentialVault({
+    platform: 'linux', wsl: false, home, env: {},
+    runSpawn(cmd, args, opts = {}) {
+      calls.push({ cmd, args, opts });
+      if (cmd === 'secret-tool') {
+        return { status: 1, stdout: Buffer.alloc(0), stderr: ISSUE_701_CHARSET_STDERR };
+      }
+      assert.equal(cmd, 'python3');
+      const existsOnly = args.includes('--exists');
+      return {
+        status: 0,
+        stdout: existsOnly ? Buffer.alloc(0) : Buffer.from('{"id_token_email":"script701@example.com"}'),
+        stderr: ''
+      };
+    }
+  });
+  const accountName = 'acct-script-sentinel-701';
+  assert.equal(vault.inspectSaved(accountName).exists, true);
+  const firstPython = calls.find(call => call.cmd === 'python3');
+  assert.ok(firstPython);
+  const script = firstPython.args[2];
+  assert.equal(firstPython.args[0], '-I');
+  assert.equal(firstPython.args[1], '-c');
+  assert.equal(firstPython.args[3], VAULT_SERVICE);
+  assert.equal(firstPython.args[4], accountName);
+  assert.equal(firstPython.args.length, 5);
+  assert.deepEqual(firstPython.opts.stdio, ['ignore', 'pipe', 'pipe']);
+  assert.equal(firstPython.opts.timeout, 8000);
+
+  const hasCallsBefore = calls.length;
+  assert.equal(vault.has(ACTIVE_TARGET), true);
+  const hasPython = calls.slice(hasCallsBefore).find(call => call.cmd === 'python3');
+  assert.ok(hasPython);
+  assert.deepEqual(hasPython.args.slice(0, 5), ['-I', '-c', script, ACTIVE_SERVICE, ACTIVE_USERNAME]);
+  assert.equal(hasPython.args[5], '--exists');
+  assert.equal(hasPython.args.length, 6);
+  assert.deepEqual(hasPython.opts.stdio, ['ignore', 'ignore', 'pipe']);
+
+  const activeCallsBefore = calls.length;
+  assert.equal(vault.inspectActive().exists, true);
+  const activePython = calls.slice(activeCallsBefore).find(call => call.cmd === 'python3');
+  assert.equal(activePython.args[2], script);
+  assert.equal(activePython.args[3], ACTIVE_SERVICE);
+  assert.equal(activePython.args[4], ACTIVE_USERNAME);
+
+  assert.match(script, /gi\.require_version\("Secret", "1"\)/);
+  assert.match(script, /from gi\.repository import Secret/);
+  assert.match(script, /service = sys\.argv\[1\]/);
+  assert.match(script, /account = sys\.argv\[2\]/);
+  assert.match(script, /exists_only = len\(sys\.argv\) > 3 and sys\.argv\[3\] == "--exists"/);
+  assert.equal(script.startsWith('\n'), false);
+  assert.ok(script.startsWith('import sys'));
+  assert.match(script, /sec = svc\.lookup_sync\(None, \{"service": service, "username": account\}, None\)\n\s*if sec is not None:\n\s*found = True/);
+  assert.doesNotMatch(script, /read_secret\(\s*sec\s*\)/);
+  assert.doesNotMatch(script, /item = sec/);
+  assert.match(script, /Secret\.Service\.get_sync\(Secret\.ServiceFlags\.OPEN_SESSION, None\)/);
+  assert.match(script, /Secret\.Service\.get_sync\(Secret\.ServiceFlags\.OPEN_SESSION \| Secret\.ServiceFlags\.LOAD_COLLECTIONS, None\)/);
+  assert.match(script, /svc\.get_collections\(\)/);
+  assert.match(script, /if coll\.get_locked\(\):\s*\n\s*continue/);
+  assert.doesNotMatch(script, /unlock_sync/);
+  assert.doesNotMatch(script, /locked_pass/);
+  assert.match(script, /attrs\.get\("service"\) == service and attrs\.get\("username"\) == account/);
+  assert.match(script, /sec = read_secret\(candidate\)/);
+  assert.match(script, /item\.get_secret\(\)/);
+  assert.match(script, /if sec is None:\s*\n\s*item\.load_secret_sync\(None\)\s*\n\s*sec = item\.get_secret\(\)/);
+  assert.match(script, /sys\.exit\(3\)/);
+  assert.match(script, /sys\.exit\(4\)/);
+  assert.match(script, /val = sec\.get\(\)/);
+  assert.match(script, /isinstance\(val, str\)/);
+  assert.match(script, /val\.encode\("utf-8"\)/);
+  assert.match(script, /bytes\(val\)/);
+  assert.match(script, /if not raw:/);
+  assert.match(script, /if exists_only:\s*\n\s*sys\.exit\(0\)/);
+  assert.match(script, /sys\.stdout\.buffer\.write\(raw\)/);
+  assert.doesNotMatch(script, /get_text/);
+
+  assert.equal(script.includes(VAULT_SERVICE), false);
+  assert.equal(script.includes(accountName), false);
+  assert.equal(script.includes(ACTIVE_SERVICE), false);
+  assert.equal(script.includes(ACTIVE_USERNAME), false);
+  for (const call of calls.filter(c => c.cmd === 'python3')) {
+    assert.equal(call.args[2], script);
+  }
+});
+
+test('Issue #701: secret-tool lookup forces LC_MESSAGES=C and LANGUAGE=C while preserving injected env', t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-issue701-env-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const calls = [];
+  const injectedEnv = {
+    DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+    LANG: 'de_DE.UTF-8',
+    LC_MESSAGES: 'de_DE.UTF-8',
+    LANGUAGE: 'de_DE:de'
+  };
+  const vault = createCredentialVault({
+    platform: 'linux',
+    wsl: false,
+    home,
+    env: injectedEnv,
+    runSpawn(cmd, args, opts = {}) {
+      calls.push({ cmd, args, opts });
+      return { status: 0, stdout: Buffer.from('{"id_token_email":"locale701@example.com"}'), stderr: '' };
+    }
+  });
+  assert.equal(vault.inspectActive().email, 'locale701@example.com');
+  assert.equal(vault.has(ACTIVE_TARGET), true);
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.equal(call.cmd, 'secret-tool');
+    assert.equal(call.opts.env.DBUS_SESSION_BUS_ADDRESS, injectedEnv.DBUS_SESSION_BUS_ADDRESS);
+    assert.equal(call.opts.env.LANG, 'de_DE.UTF-8');
+    assert.equal(call.opts.env.LC_MESSAGES, 'C');
+    assert.equal(call.opts.env.LANGUAGE, 'C');
+  }
+
+  const defaultCalls = [];
+  const defaultEnvVault = createCredentialVault({
+    platform: 'linux',
+    wsl: false,
+    home,
+    runSpawn(cmd, args, opts = {}) {
+      defaultCalls.push({ cmd, args, opts });
+      return { status: 1, stdout: Buffer.alloc(0), stderr: '' };
+    }
+  });
+  assert.deepEqual(defaultEnvVault.inspectActive(), { exists: false, hash: '' });
+  assert.equal(defaultCalls.length, 1);
+  assert.equal(defaultCalls[0].opts.env.LC_MESSAGES, 'C');
+  assert.equal(defaultCalls[0].opts.env.LANGUAGE, 'C');
+});
+
+test('Issue #701: python3 -I fallback retries /usr/bin/python3 on ENOENT or exit 4 and zeroes fallback stdout', t => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-issue701-pybin-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const tokenText = JSON.stringify({
+    id_token_email: 'syspy701@example.com',
+    token: { refresh_token: '1//syspy-701' }
+  });
+  const expectedHash = createHash('sha256').update(Buffer.from(tokenText, 'utf8')).digest('hex').slice(0, 12).toUpperCase();
+
+  for (const [label, firstFailure] of [
+    ['ENOENT', { status: null, error: Object.assign(new Error('spawn python3 ENOENT'), { code: 'ENOENT' }) }],
+    ['exit 4 missing gi', { status: 4, stdout: Buffer.from('partial-secret-bytes'), stderr: '' }]
+  ]) {
+    const calls = [];
+    const fallbackStdout = Buffer.from(tokenText, 'utf8');
+    const firstStdout = firstFailure.stdout;
+    const vault = createCredentialVault({
+      platform: 'linux',
+      wsl: false,
+      home,
+      env: {},
+      runSpawn(cmd, args, opts = {}) {
+        calls.push({ cmd, args, opts });
+        if (cmd === 'secret-tool') {
+          return { status: 1, stdout: Buffer.alloc(0), stderr: ISSUE_701_CHARSET_STDERR };
+        }
+        if (cmd === 'python3') return firstFailure;
+        if (cmd === '/usr/bin/python3') {
+          return { status: 0, stdout: fallbackStdout, stderr: '' };
+        }
+        assert.fail(`unexpected command: ${cmd}`);
+      }
+    });
+    const inspected = vault.inspectActive();
+    assert.equal(inspected.exists, true, label);
+    assert.equal(inspected.email, 'syspy701@example.com', label);
+    assert.equal(inspected.hash, expectedHash, label);
+    assert.deepEqual(calls.map(c => c.cmd), ['secret-tool', 'python3', '/usr/bin/python3'], label);
+    assert.equal(calls[1].args[0], '-I', label);
+    assert.equal(calls[1].args[1], '-c', label);
+    assert.deepEqual(calls[2].args, calls[1].args, label);
+    assert.equal(fallbackStdout.every(byte => byte === 0), true, `${label}: fallback stdout must be zeroed`);
+    if (Buffer.isBuffer(firstStdout)) {
+      assert.equal(firstStdout.every(byte => byte === 0), true, `${label}: failed fallback stdout must be zeroed`);
+    }
+  }
+
+  const primaryStdout = Buffer.from(tokenText, 'utf8');
+  const primaryCalls = [];
+  const primaryVault = createCredentialVault({
+    platform: 'linux',
+    wsl: false,
+    home,
+    env: {},
+    runSpawn(cmd, args) {
+      primaryCalls.push({ cmd, args });
+      if (cmd === 'secret-tool') {
+        return { status: 1, stdout: Buffer.alloc(0), stderr: ISSUE_701_CHARSET_STDERR };
+      }
+      assert.equal(cmd, 'python3');
+      return { status: 0, stdout: primaryStdout, stderr: '' };
+    }
+  });
+  const primaryInspected = primaryVault.inspectActive();
+  assert.equal(primaryInspected.exists, true);
+  assert.equal(primaryInspected.email, 'syspy701@example.com');
+  assert.deepEqual(primaryCalls.map(c => c.cmd), ['secret-tool', 'python3']);
+  assert.equal(primaryStdout.every(byte => byte === 0), true);
+
+  const doubleFailCalls = [];
+  const doubleFailVault = createCredentialVault({
+    platform: 'linux',
+    wsl: false,
+    home,
+    env: {},
+    runSpawn(cmd) {
+      doubleFailCalls.push(cmd);
+      if (cmd === 'secret-tool') {
+        return { status: 1, stdout: Buffer.alloc(0), stderr: ISSUE_701_CHARSET_STDERR };
+      }
+      return { status: 4, stdout: Buffer.alloc(0), stderr: '' };
+    }
+  });
+  assert.deepEqual(doubleFailVault.inspectActive(), { exists: false, hash: '' });
+  assert.deepEqual(doubleFailCalls, ['secret-tool', 'python3', '/usr/bin/python3']);
 });

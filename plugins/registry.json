@@ -167,6 +167,24 @@
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-chat-images",
+      "name": "agy-powertools-mods-chat-images",
+      "author": "cccccczyi",
+      "repoUrl": "https://github.com/cccccczyi/agy-powertools-mods-chat-images",
+      "releasesUrl": "https://github.com/cccccczyi/agy-powertools-mods-chat-images/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "汇总当前会话图片、安装包、代码与文档，支持顶栏文件墙、源码/大图预览与消息定位。",
+        "en": "Browse images, installers, code, and docs in the current conversation with previews and message jump."
+      },
+      "riskNote": {
+        "zh-CN": "独立开源伴生插件。仅只读扫描本地 ~/.gemini/antigravity/brain/<cid>/ 与本地调试端口，零外网请求，不修改 app.asar 或 Powertools 本体。",
+        "en": "Independently maintained companion mod. Reads ~/.gemini/antigravity/brain/<cid>/ and local DevTools port only; zero outbound network requests and never modifies app.asar."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
     }
   ]
 }

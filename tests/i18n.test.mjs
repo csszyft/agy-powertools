@@ -676,6 +676,45 @@ test('custom-i18n.json overrides built-in Chinese entries (including keeping Eng
   }
 });
 
+test('Issue #708: custom-i18n.json supports up to 5000 entries, aligns WebDAV validation, and warns on truncation or oversize', async () => {
+  const { I18N_MAX_ENTRIES, validateWebdavI18n } = await import('../lib/webdav-snapshot.mjs');
+  assert.equal(I18N_MAX_ENTRIES, 5000);
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-custom-i18n-limit-'));
+  try {
+    const warnings = [];
+    const onWarn = msg => warnings.push(msg);
+
+    // 1. Exactly 5000 valid entries load cleanly without warning (and pass WebDAV validation)
+    const exact5000 = {};
+    for (let i = 0; i < 5000; i++) exact5000[`k${i}`] = `v${i}`;
+    writeFileSync(join(dir, 'custom-i18n.json'), JSON.stringify(exact5000));
+    const loaded5000 = loadCustomI18n(dir, 'zh-CN', { onWarn });
+    assert.equal(loaded5000.length, 5000);
+    assert.equal(warnings.length, 0);
+    assert.equal(Object.keys(validateWebdavI18n({ 'zh-CN': exact5000 }, { scan: false })['zh-CN']).length, 5000);
+
+    // 2. Exceeding 5000 valid entries truncates at 5000, warns with exact extra count, and rejects in WebDAV validation
+    const over5000 = { ...exact5000 };
+    for (let i = 5000; i < 5005; i++) over5000[`k${i}`] = `v${i}`;
+    writeFileSync(join(dir, 'custom-i18n.json'), JSON.stringify(over5000));
+    const loadedOver = loadCustomI18n(dir, 'zh-CN', { onWarn });
+    assert.equal(loadedOver.length, 5000);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /5000 entries \(5 extra entries ignored\)/);
+    assert.throws(() => validateWebdavI18n({ 'zh-CN': over5000 }, { scan: false }));
+
+    // 3. Oversized file (> 512 KB) skips load and warns without throwing
+    writeFileSync(join(dir, 'custom-i18n.json'), JSON.stringify({ big: 'a'.repeat(512 * 1024 + 100) }));
+    const loadedBig = loadCustomI18n(dir, 'zh-CN', { onWarn });
+    assert.deepEqual(loadedBig, []);
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[1], /exceeds 524288 bytes/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Settings translations and editable placeholders follow language changes and disposal', () => {
   const fields = ['INPUT', 'TEXTAREA'].map(tagName => {
     const attrs = new Map([['placeholder', 'Search shortcuts...']]);
@@ -5036,6 +5075,73 @@ test('Issue #672: sshBin settings copy renders in all 13 languages without middl
       if (pack) assert.notEqual(translated, en, `${language}: untranslated ${en}`);
       assert.doesNotMatch(translated, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: forbidden dot in ${en}`);
       if (pack) assert.equal(translated, pack.uiEntries[en], `${language}: ${en}`);
+    }
+  }
+});
+
+test('all 19 AI assist context labels localize cleanly across all 13 languages without middle dots', () => {
+  const labels = [
+    ['附带对话轮数', 'Conversation turns'],
+    ['每次请求最多附带的最近问答轮数。', 'Maximum number of recent user-assistant turns included per request.'],
+    ['上下文长度上限', 'Context length limit'],
+    ['优先保留最新一轮完整回复，剩余额度再向前补充更早的对话。', 'Prioritizes keeping the latest turn intact, then uses remaining budget for earlier turns.'],
+    ['保留对话中的代码块', 'Keep code blocks in history'],
+    ['开启后保留短代码块并折叠超长代码块；关闭后统一替换为 [code block]。', 'Keeps short code blocks and folds oversized ones; when off, replaces them with [code block].'],
+    ['附带最近操作摘要', 'Include recent activity summary'],
+    ['从本地会话日志提取最新一轮修改的文件与命令结果（自动脱敏且跳过 .env）。', 'Adds a redacted summary of edited files and command results from the latest turn in local logs (skips .env).'],
+    ['包含最近对话上下文', 'Include recent conversation history'],
+    ['默认关闭。开启后在改写草稿时附带当前会话最近对话（自动脱敏并优先保留最新回复）。', 'Disabled by default. Includes recent turns from the current conversation when rewriting your draft (redacted, prioritizing the latest reply).'],
+    ['2 轮', '2 turns'], ['4 轮', '4 turns'], ['6 轮', '6 turns'], ['10 轮', '10 turns'], ['20 轮', '20 turns'],
+    ['2,400 字符', '2,400 chars'], ['16,000 字符', '16,000 chars'], ['32,000 字符', '32,000 chars'], ['64,000 字符', '64,000 chars']
+  ];
+  assert.equal(labels.length, 19);
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw, MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, en] of labels) {
+      const translated = context.__agyI18n.uiText(zh, en, language);
+      assert.ok(translated?.trim(), `${language}: missing ${en}`);
+      assert.doesNotMatch(translated, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: forbidden dot in ${en}`);
+      if (language === 'zh-TW') assert.equal(translated, toZhTw(zh));
+      else if (pack) {
+        assert.equal(translated, pack.uiEntries[en], `${language}: ${en}`);
+        assert.notEqual(translated, en, `${language}: untranslated ${en}`);
+      }
+    }
+  }
+});
+
+test('sidebarPinnedProject settings copy renders in all 13 languages without middle dots', () => {
+  const labels = [
+    ['置顶会话副标题显示项目名', '置頂對話副標題顯示專案名稱', 'Show project name on pinned chats'],
+    [
+      '在侧栏置顶会话的主机名副标题前显示所属项目名，方便多项目并行时区分。',
+      '在側欄置頂對話的主機名稱副標題前顯示所屬專案名稱，方便多專案並行時區分。',
+      'Prepend the project name before the host subtitle on pinned sidebar conversations.'
+    ]
+  ];
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({
+    document,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, tw, en] of labels) {
+      const expected = ({ 'zh-CN': zh, 'zh-TW': tw, en })[language] ?? pack?.uiEntries[en];
+      assert.ok(expected?.trim(), `${language}: missing translation for ${en}`);
+      if (pack) assert.notEqual(expected, en, `${language}: untranslated ${en}`);
+      assert.doesNotMatch(zh, /[\u00b7\u2022\u2027\u30fb]/u, `zh-CN: forbidden dot in ${en}`);
+      assert.doesNotMatch(tw, /[\u00b7\u2022\u2027\u30fb]/u, `zh-TW: forbidden dot in ${en}`);
+      assert.doesNotMatch(expected, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: forbidden dot in ${en}`);
+      assert.equal(context.__agyI18n.uiText(zh, en, language), expected, `${language}: ${en}`);
     }
   }
 });

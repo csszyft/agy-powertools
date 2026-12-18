@@ -487,3 +487,117 @@ test('createPromptEnhancer enhances prompts via custom provider, honors aborts, 
     custom_rewrite_instructions: 'Keep it concise.'
   });
 });
+
+test('buildEnhancementMessages preserves long Chinese history, keeps the tail on UTF-8 byte overflow, honors options, and falls back on nullish limits', () => {
+  const longChinese = '请帮我排查登录重定向死循环并补充完整的单元测试覆盖。'.repeat(180);
+  assert.ok(longChinese.length >= 4000);
+  assert.ok(Buffer.byteLength(longChinese) >= 12000);
+  const zhRes = buildEnhancementMessages({
+    draft: '继续优化',
+    includeHistory: true,
+    recentTurns: [{ user: '上次问题', assistant: longChinese }]
+  });
+  assert.ok(JSON.parse(zhRes.prompt).recent_conversation.includes(longChinese));
+
+  // HTML-escaped '<' characters expand to 6 UTF-8 bytes each (\u003c), pushing serialized input past MAX_ENHANCE_INPUT_BYTES
+  const overflowing = `OLD_HEAD_MARKER ${'<'.repeat(62000)} NEW_TAIL_MARKER`;
+  const overflowRes = buildEnhancementMessages({
+    draft: 'refine',
+    includeHistory: true,
+    historyMaxChars: 64000,
+    recentTurns: [{ user: 'hi', assistant: overflowing }]
+  });
+  assert.ok(Buffer.byteLength(overflowRes.system) + Buffer.byteLength(overflowRes.prompt) <= MAX_ENHANCE_INPUT_BYTES);
+  const recent = JSON.parse(overflowRes.prompt).recent_conversation;
+  assert.ok(recent.startsWith('...'));
+  assert.ok(recent.includes('NEW_TAIL_MARKER'));
+  assert.equal(recent.includes('OLD_HEAD_MARKER'), false);
+
+  // Explicit historyMaxTurns, historyMaxChars, includeCode: false
+  const turns = Array.from({ length: 6 }, (_, i) => ({
+    user: `Turn ${i + 1}`,
+    assistant: i === 5 ? `Reply ${i + 1}\n\`\`\`js\nconst secretFn_${i} = 1;\n\`\`\`\n${'x'.repeat(1500)} FINAL_END` : `Reply ${i + 1}`
+  }));
+  const restricted = JSON.parse(buildEnhancementMessages({
+    draft: 'next',
+    includeHistory: true,
+    historyMaxTurns: 2,
+    historyMaxChars: 1200,
+    includeCode: false,
+    recentTurns: turns
+  }).prompt).recent_conversation;
+  assert.equal(restricted.includes('Turn 4'), false);
+  assert.equal(restricted.includes('secretFn_5'), false);
+  assert.ok(restricted.includes('[code block]'));
+  assert.ok(restricted.includes('FINAL_END'));
+  assert.ok(restricted.length <= 1200);
+
+  // null/undefined numeric limits fall back to defaults rather than clamping to 1 / 1000
+  const mediumTurns = Array.from({ length: 6 }, (_, i) => ({
+    user: `U${i + 1}`,
+    assistant: `A${i + 1} ${'m'.repeat(300)}`
+  }));
+  for (const [historyMaxTurns, historyMaxChars] of [[null, null], [undefined, undefined]]) {
+    const conv = JSON.parse(buildEnhancementMessages({
+      draft: 'next',
+      includeHistory: true,
+      historyMaxTurns,
+      historyMaxChars,
+      recentTurns: mediumTurns
+    }).prompt).recent_conversation;
+    assert.ok(conv.includes('U1') && conv.includes('U6'));
+    assert.ok(conv.length > 1500);
+  }
+});
+
+test('redactSensitiveText redacts CLI passwords and createPromptEnhancer redacts custom provider apiKey across draft, history, and rules', async t => {
+  const cliLine = [
+    'PGPASSWORD=pgSecret99 psql -h db.local',
+    'curl -sS -u alice:wonderSecret https://api.example.com',
+    'curl --user=bob:bobPass https://api.example.com',
+    'mysql -u root -pMySqlPass42 appdb',
+    'sshpass -p SshSecret77 ssh deploy@host'
+  ].join('\n');
+  const redacted = redactSensitiveText(cliLine);
+  for (const leaked of ['pgSecret99', 'alice:wonderSecret', 'bob:bobPass', 'MySqlPass42', 'SshSecret77']) {
+    assert.equal(redacted.includes(leaked), false, `must redact ${leaked}`);
+  }
+  assert.ok(redacted.includes('PGPASSWORD=[REDACTED]'));
+  assert.ok(redacted.includes('curl -sS -u [REDACTED]'));
+  assert.ok(redacted.includes('curl --user=[REDACTED]'));
+  assert.ok(redacted.includes('mysql -u root -p[REDACTED] appdb'));
+  assert.ok(redacted.includes('sshpass -p [REDACTED] ssh deploy@host'));
+  // Interactive mysql -p without inline password must not redact database name
+  assert.equal(redactSensitiveText('mysql -u root -p appdb'), 'mysql -u root -p appdb');
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-enhance-secret-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const customApiKey = 'custom-relay-credential-884422';
+  writeFileSync(join(dir, 'AGENTS.md'), `Never commit ${customApiKey} to git.\n`);
+
+  const outbound = [];
+  const enhancer = createPromptEnhancer();
+  const res = await enhancer.enhance({
+    draft: `Debug relay using ${customApiKey}`,
+    workspacePath: dir,
+    includeContext: true,
+    includeHistory: true,
+    recentTurns: [{ user: `Key was ${customApiKey}`, assistant: `Seen ${customApiKey}` }],
+    aiConfig: { provider: 'openai', baseUrl: 'https://api.example.com/v1', model: 'gpt-4o-mini', apiKey: customApiKey },
+    execFileFn: (_cmd, _args, _opts, cb) => cb(null, '## main\0'),
+    fetcher: async (_url, init) => {
+      outbound.push(String(init.body));
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Debug the relay configuration.' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+  });
+  assert.equal(res.ok, true);
+  assert.equal(outbound.length, 1);
+  assert.equal(outbound[0].includes(customApiKey), false, 'custom provider apiKey must be redacted from outbound enhancement payload');
+  const sentFields = JSON.parse(JSON.parse(outbound[0]).messages[1].content);
+  assert.ok(sentFields.user_draft.includes('[REDACTED]'));
+  assert.ok(sentFields.recent_conversation.includes('[REDACTED]'));
+  assert.ok(sentFields.project_rules.includes('[REDACTED]'));
+});
