@@ -18,7 +18,7 @@ test('pricing store: Carbon defaults to Antigravity 3x quota price, manual overr
   assert.strictEqual(initial, initialAgain, 'get() must return stable reference when unchanged');
   assert.deepEqual(store.getOverrides(), {});
 
-  const carbon0 = initial.rates.find(r => r.model === 'gemini-4-carbon');
+  const carbon0 = initial.rates.find(r => r.model === 'gemini-carbon');
   assert.ok(carbon0);
   assert.equal(carbon0.custom, undefined);
   assert.equal(carbon0.quotaDefault, true);
@@ -30,11 +30,11 @@ test('pricing store: Carbon defaults to Antigravity 3x quota price, manual overr
     { input: 12, cache: 0.6, output: 60 }
   );
   // Neon / Hydrogen 保持官方价
-  const neon0 = initial.rates.find(r => r.model === 'gemini-4-neon');
+  const neon0 = initial.rates.find(r => r.model === 'gemini-neon');
   assert.equal(neon0.quotaDefault, undefined);
   assert.equal(neon0.input, 3);
 
-  // 设为与内置相同的 3x 是空操作，不写磁盘覆盖
+  // 设为与内置相同的 3x 是空操作，不写磁盘覆盖（兼容 legacy gemini-4-carbon 别名）
   store.setOverride('gemini-4-carbon', { multiplier: 3 });
   assert.deepEqual(store.getOverrides(), {});
 
@@ -43,7 +43,7 @@ test('pricing store: Carbon defaults to Antigravity 3x quota price, manual overr
   assert.notStrictEqual(after3x.rates, initial.rates, 'setOverride must invalidate rates reference');
   assert.strictEqual(store.getQuota().rates, after3x.rates, 'subsequent get() stays reference-stable');
 
-  const carbon3x = after3x.rates.find(r => r.model === 'gemini-4-carbon');
+  const carbon3x = after3x.rates.find(r => r.model === 'gemini-carbon');
   assert.equal(carbon3x.custom, true);
   assert.equal(carbon3x.quotaDefault, undefined);
   assert.equal(carbon3x.multiplier, 2);
@@ -59,14 +59,14 @@ test('pricing store: Carbon defaults to Antigravity 3x quota price, manual overr
   assert.ok(Math.abs(estimateCost(req, after3x.rates, { pricingMode: 'standard' }) - 48.4) < 1e-9);
   assert.equal(estimateCost(req, store.get().rates, { pricingMode: 'standard' }), 24.2);
 
-  // 持久化于独立 pricing-overrides.json
+  // 持久化于独立 pricing-overrides.json（归一化为 canonical gemini-carbon）
   const diskOv = JSON.parse(readFileSync(join(dir, 'pricing-overrides.json'), 'utf8'));
-  assert.equal(diskOv.overrides['gemini-4-carbon'].multiplier, 2);
-  assert.ok(diskOv.overrides['gemini-4-carbon'].updatedAt);
+  assert.equal(diskOv.overrides['gemini-carbon'].multiplier, 2);
+  assert.ok(diskOv.overrides['gemini-carbon'].updatedAt);
 
   // 2. 显式单价覆盖模式：Neon
   const afterNeon = store.setOverride('gemini-4-neon', { input: 5.5, output: 25, cache: 0.25, cacheWrite: 1.25 });
-  const neonOv = afterNeon.rates.find(r => r.model === 'gemini-4-neon');
+  const neonOv = afterNeon.rates.find(r => r.model === 'gemini-neon');
   assert.equal(neonOv.custom, true);
   assert.equal(neonOv.multiplier, undefined);
   assert.equal(neonOv.input, 5.5);
@@ -98,19 +98,19 @@ test('pricing store: Carbon defaults to Antigravity 3x quota price, manual overr
 
   // 5. 新实例重新加载磁盘持久化
   const reloaded = createPricingStore(dir);
-  assert.equal(reloaded.getOverrides()['gemini-4-carbon'].multiplier, 2);
-  assert.equal(reloaded.getQuota().rates.find(r => r.model === 'gemini-4-neon').input, 5.5);
+  assert.equal(reloaded.getOverrides()['gemini-carbon'].multiplier, 2);
+  assert.equal(reloaded.getQuota().rates.find(r => r.model === 'gemini-neon').input, 5.5);
   assert.equal(reloaded.getQuota().rates.find(r => r.model === 'custom-model-x').output, 5);
 
   // 6. 单模型 clearOverride 与全部 clearOverride('*')
   store.clearOverride('gemini-4-neon');
-  assert.equal(store.getQuota().rates.find(r => r.model === 'gemini-4-neon').custom, undefined);
-  assert.equal(store.getQuota().rates.find(r => r.model === 'gemini-4-neon').input, 3);
-  assert.equal(store.getQuota().rates.find(r => r.model === 'gemini-4-carbon').multiplier, 2);
+  assert.equal(store.getQuota().rates.find(r => r.model === 'gemini-neon').custom, undefined);
+  assert.equal(store.getQuota().rates.find(r => r.model === 'gemini-neon').input, 3);
+  assert.equal(store.getQuota().rates.find(r => r.model === 'gemini-carbon').multiplier, 2);
 
   store.clearOverride('*');
   assert.deepEqual(store.getOverrides(), {});
-  const carbonBack = store.getQuota().rates.find(r => r.model === 'gemini-4-carbon');
+  const carbonBack = store.getQuota().rates.find(r => r.model === 'gemini-carbon');
   assert.equal(carbonBack.custom, undefined);
   assert.equal(carbonBack.quotaDefault, true);
   assert.equal(resolveRate(carbonBack, { pricingMode: 'standard', date: '2026-12-10' }).active.input, 12);
@@ -453,26 +453,26 @@ test('native-host RPC: pricing.setOverride and pricing.clearOverride work with t
     rpc(1, { method: 'pricing.setOverride', model: 'gemini-4-carbon', multiplier: 2 }),
     rpc(3, { method: 'pricing.setOverride', params: { model: 'gemini-4-neon', input: 6, output: 30, cache: 0.3 } })
   ]);
-  const c1 = r1.rates.find(r => r.model === 'gemini-4-carbon');
+  const c1 = r1.rates.find(r => r.model === 'gemini-carbon');
   assert.equal(c1.custom, true);
   assert.equal(c1.multiplier, 2);
   assert.equal(resolveRate(c1, { pricingMode: 'standard', date: '2026-12-10' }).active.input, 8);
 
   // dashboard 立即返回最新自定义价格
   const dash1 = await rpc(2, { method: 'dashboard', force: false });
-  const dc1 = dash1.pricing.rates.find(r => r.model === 'gemini-4-carbon');
+  const dc1 = dash1.pricing.rates.find(r => r.model === 'gemini-carbon');
   assert.equal(dc1.custom, true);
   assert.equal(dc1.multiplier, 2);
 
-  const n2 = r2.rates.find(r => r.model === 'gemini-4-neon');
+  const n2 = r2.rates.find(r => r.model === 'gemini-neon');
   assert.equal(n2.custom, true);
   assert.equal(n2.input, 6);
-  assert.equal(dash1.pricing.rates.find(r => r.model === 'gemini-4-neon').input, 6);
+  assert.equal(dash1.pricing.rates.find(r => r.model === 'gemini-neon').input, 6);
 
   // 单模型清除
   const r3 = await rpc(4, { method: 'pricing.clearOverride', params: { model: 'gemini-4-neon' } });
-  assert.equal(r3.rates.find(r => r.model === 'gemini-4-neon').custom, undefined);
-  assert.equal(r3.rates.find(r => r.model === 'gemini-4-carbon').multiplier, 2);
+  assert.equal(r3.rates.find(r => r.model === 'gemini-neon').custom, undefined);
+  assert.equal(r3.rates.find(r => r.model === 'gemini-carbon').multiplier, 2);
 
   for (const [index, invalid] of [
     { method: 'pricing.clearOverride' },
@@ -484,11 +484,11 @@ test('native-host RPC: pricing.setOverride and pricing.clearOverride work with t
     const rejected = await rpc(20 + index, invalid);
     assert.match(rejected?.errorCode ?? '', /^PRICE_OVERRIDE_(INVALID|RATE)$/);
   }
-  assert.equal(createPricingStore(dataDir).getOverrides()['gemini-4-carbon'].multiplier, 2);
+  assert.equal(createPricingStore(dataDir).getOverrides()['gemini-carbon'].multiplier, 2);
 
   // 全部清除：回到内置 3x
   const r4 = await rpc(5, { method: 'pricing.clearOverride', model: '*' });
-  const c4 = r4.rates.find(r => r.model === 'gemini-4-carbon');
+  const c4 = r4.rates.find(r => r.model === 'gemini-carbon');
   assert.equal(c4.custom, undefined);
   assert.equal(c4.quotaDefault, true);
   assert.equal(c4.multiplier, 3);

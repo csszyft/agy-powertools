@@ -103,11 +103,25 @@ function nativeClient(text) {
     return superseded('Native client already removes upstream prompt injection and defaults to zero request hooks');
   }
   return edited(text, [
-    ['client-bridge-flag', /  let contextLimit=0,stageUpdatesEnabled=false,efficientIOEnabled=false,runtimeEnabled=true,sidebarProjectLimit=0(?:,sidebarProjectLimitInitialized=false)?;/,
+    ['client-bridge-flag', /  let contextLimit=0,stageUpdatesEnabled=false,efficientIOEnabled=false,runtimeEnabled=true,sidebarProjectLimit=0[^;\r\n]*;/,
       hit => `  ${marker}\n${hit.replace('runtimeEnabled=true,', 'externalSwarmBridgeEnabled=false,runtimeEnabled=true,')}`],
-    ['client-strip-configure-request', /  function configureRequest\(base(,cascadeId='')?\) \{[\s\S]*?    return config;\r?\n  \}/,
-      (_m, cidParam = '') => cidParam
-        ? `  // 零上行提示词注入硬化：彻底移除提示词段改写，仅在用户显式开启单会话上下文目标时保留纯数值阈值
+    ['client-strip-configure-request', /  function configureRequest\(base(,cascadeId='')?(,opts=\{\})?\) \{[\s\S]*?    return config;\r?\n  \}/,
+      (_m, cidParam = '', optsParam = '') => optsParam
+        ? `  // 零上行提示词注入硬化：彻底移除提示词段改写，仅在用户显式开启单会话上下文目标或原生子代理覆盖时生效
+  function configureRequest(base,cascadeId='',opts={}) {
+    const effectiveLimit=typeof resolveEffectiveContextLimit==='function'?resolveEffectiveContextLimit(cascadeId):0;
+    const subagentOverride=typeof hasNativeSubagentOverride==='function'&&hasNativeSubagentOverride();
+    if(!(effectiveLimit>0)&&!subagentOverride)return base;
+    const config=tc(I.CascadeConfigSchema,base);
+    if(effectiveLimit>0)config.checkpointConfig=Wb(I.CheckpointConfigSchema,{...config.checkpointConfig,maxTokenLimit:effectiveLimit,tokenThreshold:effectiveLimit});
+    if(subagentOverride){
+      const canRebuild=Boolean(opts?.rebuildModelOptions===true&&(opts?.forceRebuild===true||powertoolsModelOptionsSet.has(base?.plannerConfig?.toolConfig?.invokeSubagent?.modelOptions)));
+      applyNativeSubagentOverrides(config,{rebuildModelOptions:canRebuild});
+    }
+    return config;
+  }`
+        : cidParam
+          ? `  // 零上行提示词注入硬化：彻底移除提示词段改写，仅在用户显式开启单会话上下文目标时保留纯数值阈值
   function configureRequest(base,cascadeId='') {
     const effectiveLimit=typeof resolveEffectiveContextLimit==='function'?resolveEffectiveContextLimit(cascadeId):0;
     if(!(effectiveLimit>0))return base;
@@ -115,36 +129,37 @@ function nativeClient(text) {
     config.checkpointConfig=Wb(I.CheckpointConfigSchema,{...config.checkpointConfig,maxTokenLimit:effectiveLimit,tokenThreshold:effectiveLimit});
     return config;
   }`
-        : '  // 零上行指纹硬化：彻底熔断所有对上行请求配置的注入，保持原生配置原样透传\n  function configureRequest(base) {\n    return base;\n  }'],
+          : '  // 零上行指纹硬化：彻底熔断所有对上行请求配置的注入，保持原生配置原样透传\n  function configureRequest(base) {\n    return base;\n  }'],
     ['client-resolve-unwrapped', /    const hasConfigOverride=[^\n]+;\r?\n    if\(typeof (?:globalThis\[hookNames\.resolve\]|getHook\(hookNames\.resolve\)|readNativeHook\(hookNames\.resolve\))==='function'\)\{[\s\S]*?      \}:originalResolve\)?;\r?\n    \}/,
       `    const hasSessionLimitOverride=typeof sessionContextLimits!=='undefined'&&sessionContextLimits.size>0;
+    const hasSubagentOverride=typeof hasNativeSubagentOverride==='function'&&hasNativeSubagentOverride();
     const _curResolve=typeof readNativeHook==='function'?readNativeHook(hookNames.resolve):(typeof getHook==='function'?getHook(hookNames.resolve):globalThis[hookNames.resolve]);
     if(typeof _curResolve==='function'){
       originalResolve ||= _curResolve;
-      const _nextResolve=runtimeEnabled&&hasSessionLimitOverride?function(...args){
+      const _nextResolve=runtimeEnabled&&(hasSessionLimitOverride||hasSubagentOverride)?function(...args){
         const config=originalResolve.apply(this,args);
         if(args.some(isAutoCommitRequest))return config;
         const cid=typeof extractExplicitCascadeId==='function'?extractExplicitCascadeId(args):'';
-        return cid&&sessionContextLimits.has(cid)?configureRequest(config,cid):config;
+        return (cid&&sessionContextLimits.has(cid))||hasSubagentOverride?configureRequest(config,cid):config;
       }:originalResolve;
       if(typeof writeNativeHook==='function')writeNativeHook(hookNames.resolve,_nextResolve);
       else if(typeof setHook==='function')setHook(hookNames.resolve,_nextResolve);
       else globalThis[hookNames.resolve]=_nextResolve;
     }`],
     ['client-send-remove-override-flag', /const activeConfigOverride=[^\n]+;/,
-      'const activeSessionLimit=Boolean(runtimeEnabled&&typeof cid!==\'undefined\'&&cid&&typeof sessionContextLimits!==\'undefined\'&&sessionContextLimits.has(cid));'],
-    ['client-send-edit-clean', /([ \t]*)\.\.\.\(payload\.fileComments\?\.length\?\{\}:\{fileComments:edit\.comments\.fileComments\}\),\r?\n[ \t]*cascadeConfig:activeConfigOverride\?configureRequest\(Wb\(I\.CascadeConfigSchema,payload\.cascadeConfig\|\|\{\}\)(?:,cid)?\):payload\.cascadeConfig/,
-      (_m, indent) => `${indent}...(payload.fileComments?.length?{}:{fileComments:edit.comments.fileComments}),\n${indent}cascadeConfig:activeSessionLimit?configureRequest(Wb(I.CascadeConfigSchema,payload.cascadeConfig||{}),cid):payload.cascadeConfig`],
-    ['client-send-passthrough', /const configured=activeConfigOverride\?\{\.\.\.payload,cascadeConfig:configureRequest\(Wb\(I\.CascadeConfigSchema,payload\.cascadeConfig\|\|\{\}\)(?:,cid)?\)\}:payload;/,
-      'const configured=activeSessionLimit?{...payload,cascadeConfig:configureRequest(Wb(I.CascadeConfigSchema,payload.cascadeConfig||{}),cid)}:payload;'],
+      'const activeSessionLimit=Boolean(runtimeEnabled&&((typeof cid!==\'undefined\'&&cid&&typeof sessionContextLimits!==\'undefined\'&&sessionContextLimits.has(cid))||(typeof hasNativeSubagentOverride===\'function\'&&hasNativeSubagentOverride())));'],
+    ['client-send-edit-clean', /([ \t]*)\.\.\.\(payload\.fileComments\?\.length\?\{\}:\{fileComments:edit\.comments\.fileComments\}\),\r?\n[ \t]*cascadeConfig:activeConfigOverride\?configureRequest\(Wb\(I\.CascadeConfigSchema,payload\.cascadeConfig\|\|\{\}\)(?:,cid)?(,reqOpts)?\):payload\.cascadeConfig/,
+      (_m, indent, reqOpts = '') => `${indent}...(payload.fileComments?.length?{}:{fileComments:edit.comments.fileComments}),\n${indent}cascadeConfig:activeSessionLimit?configureRequest(Wb(I.CascadeConfigSchema,payload.cascadeConfig||{}),cid${reqOpts}):payload.cascadeConfig`],
+    ['client-send-passthrough', /const configured=activeConfigOverride\?\{\.\.\.payload,cascadeConfig:configureRequest\(Wb\(I\.CascadeConfigSchema,payload\.cascadeConfig\|\|\{\}\)(?:,cid)?(,reqOpts)?\)\}:payload;/,
+      (_m, reqOpts = '') => `const configured=activeSessionLimit?{...payload,cascadeConfig:configureRequest(Wb(I.CascadeConfigSchema,payload.cascadeConfig||{}),cid${reqOpts})}:payload;`],
     ['client-setters-hardened', /  function setContextLimit\(limit\) \{\r?\n    if \(!(?:\[0,256000,500000,1000000\]|VALID_CONTEXT_LIMITS)\.includes\(limit\)\) throw new Error\('不支持的上下文上限'\);\r?\n    contextLimit=limit;installRequestOverrides\(\);\r?\n  \}([\s\S]*?)  function setEfficientIO\(enabled\)\{efficientIOEnabled=enabled===true;installRequestOverrides\(\);\}/,
       (_m, between) => `  function setContextLimit(limit) {
     if (!(typeof VALID_CONTEXT_LIMITS !== 'undefined' ? VALID_CONTEXT_LIMITS : [0,256000,500000,1000000]).includes(limit)) throw new Error('不支持的上下文上限');
     contextLimit=0;installRequestOverrides();
   }${between}  function setEfficientIO(enabled){efficientIOEnabled=false;installRequestOverrides();}
   function setExternalSwarmBridge(enabled){externalSwarmBridgeEnabled=enabled===true;installRequestOverrides();}`],
-    ['client-export-bridge-setter', 'setStageUpdates, setEfficientIO, setSidebarProjectLimit,',
-      'setStageUpdates, setEfficientIO, setExternalSwarmBridge, setSidebarProjectLimit,']
+    ['client-export-bridge-setter', 'setStageUpdates, setEfficientIO,',
+      'setStageUpdates, setEfficientIO, setExternalSwarmBridge,']
   ]);
 }
 
@@ -218,16 +233,11 @@ ${rowPrefix}h('div',{className:'pt-bubble-head pt-beam-subrow pt-sub-toggle-row'
               search:[text('并行检索与读取','Parallel search & read'),text('默认关闭。本地隐身加固模式下已熔断上行提示词注入，保持关闭以维持零请求改写。','Disabled by default. Upstream prompt injection is disabled in hardened stealth mode; keep off for zero request modification.'),'Parallel search & read','parallel','batch','io','并行','检索','读取'],
               render:()=>[toggle('efficientIO',text('并行检索与读取','Parallel search & read'),text('默认关闭。本地隐身加固模式下已熔断上行提示词注入，保持关闭以维持零请求改写。','Disabled by default. Upstream prompt injection is disabled in hardened stealth mode; keep off for zero request modification.'))]
             },`],
-    ['panels-context-limit-copy', `            {
-              id:'contextLimit',
-              search:[text('上下文目标','Context target'),text('选择“默认”时不改动客户端原生配置；其余档位从下次请求起生效。','Default leaves native client settings untouched; other targets apply on the next request.'),'Context target','context','limit','256k','500k','1m','experimental','上下文','目标','上限'],
-              render:()=>[h(UP,{key:'contextLimit',label:text('上下文目标','Context target'),description:text('选择“默认”时不改动客户端原生配置；其余档位从下次请求起生效。','Default leaves native client settings untouched; other targets apply on the next request.'),'data-testid':'agy-setting-row-contextLimit',rightElement:h(Select,{value:options.contextLimit,onChange:limit=>{void env.change({contextLimit:Number(limit)});},label:text('上下文目标','Context target'),testId:'agy-context-limit',items:[[0,text('默认','Default')],[256000,'256K'],[500000,'500K'],[1000000,'1M']]})})]
-            },`,
-      `            {
-              id:'contextLimit',
-              search:[text('上下文目标','Context target'),text('选择“默认”时不改动客户端原生配置且保持零请求拦截；选择其他档位会改写上行上下文配置，建议保持默认。','Default leaves native client settings untouched with zero request interception; other targets modify upstream context config and are not recommended.'),'Context target','context','limit','256k','500k','1m','experimental','上下文','目标','上限'],
-              render:()=>[h(UP,{key:'contextLimit',label:text('上下文目标','Context target'),description:text('选择“默认”时不改动客户端原生配置且保持零请求拦截；选择其他档位会改写上行上下文配置，建议保持默认。','Default leaves native client settings untouched with zero request interception; other targets modify upstream context config and are not recommended.'),'data-testid':'agy-setting-row-contextLimit',rightElement:h(Select,{value:options.contextLimit,onChange:limit=>{void env.change({contextLimit:Number(limit)});},label:text('上下文目标','Context target'),testId:'agy-context-limit',items:[[0,text('默认','Default')],[256000,'256K'],[500000,'500K'],[1000000,'1M']]})})]
-            },`],
+    ['panels-context-limit-copy', /            \{\r?\n              id:'contextLimit',\r?\n              search:\[[^\r\n]+\],\r?\n              render:\(\)=>\[[^\r\n]+\]\r?\n            \},/,
+      hit => hit.replaceAll(
+        "text('选择“默认”时不改动客户端原生配置；其余档位从下次请求起生效。','Default leaves native client settings untouched; other targets apply on the next request.')",
+        "text('选择“默认”时不改动客户端原生配置且保持零请求拦截；选择其他档位会改写上行上下文配置，建议保持默认。','Default leaves native client settings untouched with zero request interception; other targets modify upstream context config and are not recommended.')"
+      )],
     ['panels-search-swarm-bridge', "text('工作区权限','Workspace permission'),",
       "text('工作区权限','Workspace permission'),text('原生 /swarm 蜂群桥接与自动唤醒（实验性）','Native /swarm bridge & auto-wake (Experimental)'),'swarm','蜂群','自动唤醒','externalSwarmBridge',"]
   ]);

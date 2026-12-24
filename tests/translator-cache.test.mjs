@@ -8,6 +8,26 @@ import { createThinkingTranslator } from '../lib/translator.mjs';
 const aiConfig = { provider: 'openai', baseUrl: 'https://example.invalid/v1', model: 'test', apiKey: 'dummy' };
 const source = 'Checking the current task.';
 
+function makeSseResponse(chunks) {
+  const encoder = new TextEncoder();
+  let index = 0;
+  const body = new ReadableStream({
+    pull(controller) {
+      if (index >= chunks.length) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(encoder.encode(chunks[index++]));
+    }
+  });
+  return {
+    ok: true,
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+    body
+  };
+}
+
 test('single-provider translation never crosses providers after a failure or a cached auto result', async context => {
   const dataDir = mkdtempSync(join(tmpdir(), 'agy-tr-isolation-'));
   context.after(() => rmSync(dataDir, { recursive: true, force: true }));
@@ -253,4 +273,81 @@ test('AI translateBatch still aborts cleanly on external AbortSignal', async t =
   assert.equal(signals.length, 2);
   assert.equal(signals.every(sig => sig.aborted), true);
   assert.deepEqual(unhandled, []);
+});
+
+test('Issue #725: AI translation never caches or persists truncated SSE streams', async t => {
+  const scenarios = [
+    {
+      name: 'openai premature EOF',
+      protocol: 'openai',
+      expectedCode: 'stream-truncated',
+      truncated: ['data: {"choices":[{"delta":{"content":"部分译文"}}]}\n\n'],
+      complete: ['data: {"choices":[{"delta":{"content":"完整译文"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n']
+    },
+    {
+      name: 'openai-responses response.incomplete',
+      protocol: 'openai-responses',
+      expectedCode: 'stream-incomplete',
+      truncated: ['event: response.incomplete\ndata: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}\n\n'],
+      complete: [
+        'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"完整译文"}\n\n',
+        'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","output_text":"完整译文"}}\n\n'
+      ]
+    },
+    {
+      name: 'anthropic premature EOF',
+      protocol: 'anthropic',
+      expectedCode: 'stream-truncated',
+      truncated: ['event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"部分译文"}}\n\n'],
+      complete: [
+        'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"完整译文"}}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+      ]
+    },
+    {
+      name: 'gemini premature EOF',
+      protocol: 'gemini',
+      expectedCode: 'stream-truncated',
+      truncated: ['data: {"candidates":[{"content":{"parts":[{"text":"部分译文"}]}}]}\n\n'],
+      complete: ['data: {"candidates":[{"content":{"parts":[{"text":"完整译文"}]},"finishReason":"STOP"}]}\n\n']
+    }
+  ];
+
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async sub => {
+      const dataDir = mkdtempSync(join(tmpdir(), 'agy-tr-stream-'));
+      sub.after(() => rmSync(dataDir, { recursive: true, force: true }));
+      let complete = false;
+      const config = {
+        provider: scenario.protocol,
+        protocol: scenario.protocol,
+        baseUrl: 'https://example.invalid/v1',
+        model: 'test-model',
+        apiKey: 'sk-test-key',
+        fetcher: async () => makeSseResponse(complete ? scenario.complete : scenario.truncated)
+      };
+      const translator = createThinkingTranslator({ dataDir });
+      const options = { text: source, engine: 'ai', aiConfig: config, stream: true };
+
+      await assert.rejects(
+        translator.translate(options),
+        err => err?.code === scenario.expectedCode
+      );
+      assert.equal(translator.cacheSize(), 0);
+      assert.equal(existsSync(translator.cachePath), false);
+
+      complete = true;
+      const result = await translator.translate(options);
+      assert.equal(result.ok, true);
+      assert.equal(result.text, '完整译文');
+      assert.equal(result.cached, false);
+      assert.equal(translator.cacheSize(), 1);
+      const persisted = JSON.parse(readFileSync(translator.cachePath, 'utf8'));
+      assert.deepEqual(persisted.entries.map(([, entry]) => entry.value), ['完整译文']);
+
+      const cached = await translator.translate(options);
+      assert.equal(cached.cached, true);
+      assert.equal(cached.text, '完整译文');
+    });
+  }
 });

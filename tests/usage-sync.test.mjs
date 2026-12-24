@@ -1233,7 +1233,7 @@ test('multi-account SSH sync attributes verified remoteAccount requests while ke
     const preToken = singleAccount.requests.find(r => r.id === 'ssh-pre-token');
     assert.equal(preToken.isSshPeer, true);
     const groups = [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.8, resetTimeMs: now + 60_000 }] }];
-    const rates = [{ model: 'gemini-4-hydrogen', input: 1, output: 2, cache: 0 }];
+    const rates = [{ model: 'gemini-hydrogen', input: 1, output: 2, cache: 0 }];
     // Both a single-account timeline and an isolated multi-account timeline must exclude this row.
     for (const tracker of [createQuotaTracker(join(root, 'single')), quota]) {
       const result = tracker.observe(groups, [preToken], rates, now, 'acct-b@example.com');
@@ -1681,3 +1681,211 @@ function statSafeExists(target) {
     return false;
   }
 }
+
+test('WebDAV usage activation and independent peer mode never scan folder sync or SSH', async t => {
+  const { isWebdavUsageSyncActive } = await import('../lib/usage-sync.mjs');
+  const active = { enabled: true, updateChannel: 'beta', webdavEnabled: true, webdavSyncUsage: true };
+  assert.equal(isWebdavUsageSyncActive(active), true);
+  assert.equal(isWebdavUsageSyncActive({ ...active, syncEnabled: false }), true);
+  for (const patch of [
+    { enabled: false }, { updateChannel: 'stable' }, { webdavEnabled: false }, { webdavSyncUsage: false },
+    { enabled: undefined }, { updateChannel: undefined }, { webdavEnabled: undefined }, { webdavSyncUsage: undefined }
+  ]) assert.equal(isWebdavUsageSyncActive({ ...active, ...patch }), false, JSON.stringify(patch));
+  assert.equal(isWebdavUsageSyncActive(null), false);
+
+  const root = mkdtempSync(join(tmpdir(), 'agy-sync-webdav-only-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, 'plugin-data');
+  const syncDir = join(root, 'shared');
+  const localPeersDir = join(dataDir, 'sync-peers');
+  const appDataDir = join(root, 'app-data');
+  mkdirSync(syncDir, { recursive: true });
+  mkdirSync(localPeersDir, { recursive: true });
+  mkdirSync(appDataDir, { recursive: true });
+  const now = Date.now();
+  const request = id => ({ id, timestampMs: now - 1000, model: 'Gemini 4 Flash', inputTokens: 10, cacheReadTokens: 0, outputTokens: 2, status: 'success' });
+  writePeerSnapshot(localPeersDir, 'webdav-remote-webdav.json', buildPeerSnapshot({
+    deviceId: 'remote-webdav', deviceName: 'Remote WebDAV', kind: 'webdav', requests: [request('req-webdav')], now
+  }));
+  writePeerSnapshot(localPeersDir, 'device-local-folder.json', buildPeerSnapshot({
+    deviceId: 'local-folder', deviceName: 'Folder Peer', requests: [request('req-folder-local')], now
+  }));
+  writePeerSnapshot(localPeersDir, 'ssh-nas-deadbeef.json', buildPeerSnapshot({
+    deviceId: 'ssh-nas-deadbeef', deviceName: 'SSH Peer', kind: 'ssh', requests: [request('req-ssh-local')], now
+  }));
+  writePeerSnapshot(syncDir, 'device-shared-folder.json', buildPeerSnapshot({
+    deviceId: 'shared-folder', deviceName: 'Shared Folder Peer', requests: [request('req-shared-folder')], now
+  }));
+
+  let sshCalls = 0;
+  let hostnameCalls = 0;
+  const settings = { ...active, syncEnabled: false, syncDir, syncSshHosts: 'nas' };
+  const coordinator = createUsageSyncCoordinator({
+    dataDir, appDataDirGetter: () => appDataDir, settingsGetter: () => settings, env: {}, home: root,
+    hostnameFn: () => { hostnameCalls += 1; return 'WEBDAV-ONLY-HOST'; },
+    discoverSshHosts: () => { sshCalls += 1; return ['nas']; },
+    remoteBridge: {
+      resolveConnection: () => { sshCalls += 1; return { host: 'nas' }; },
+      dashboard: async () => { sshCalls += 1; return { requests: [] }; }
+    }
+  });
+  const status = await coordinator.status();
+  assert.equal(status.enabled, false);
+  assert.deepEqual(status.peers.map(peer => peer.deviceId), ['remote-webdav']);
+  assert.deepEqual(status.discoveredSshHosts, []);
+  assert.deepEqual((await coordinator.refreshPeers()).peers.map(peer => peer.deviceId), ['remote-webdav']);
+  const dashboard = coordinator.mergedDashboard();
+  assert.deepEqual(dashboard.requests.map(row => row.id), ['req-webdav']);
+  assert.deepEqual(dashboard.devices.map(row => row.deviceId).sort(), [dashboard.localDevice.deviceId, 'remote-webdav'].sort());
+  assert.equal(dashboard.syncStatus.enabled, false);
+  assert.deepEqual(dashboard.syncStatus.peers.map(peer => peer.deviceId), ['remote-webdav']);
+  assert.equal((await coordinator.syncNow()).skipped, true);
+  await coordinator.flushPendingSync();
+  assert.equal(sshCalls, 0);
+  assert(hostnameCalls > 0, 'active WebDAV mode resolves the local device identity');
+  assert.deepEqual(readdirSync(syncDir), ['device-shared-folder.json']);
+  assert.equal(statSafeExists(join(localPeersDir, 'device-local-folder.json')), true);
+  assert.equal(statSafeExists(join(localPeersDir, 'ssh-nas-deadbeef.json')), true);
+
+  const disabledDataDir = join(root, 'disabled-data');
+  let disabledHostnameCalls = 0;
+  let disabledSshCalls = 0;
+  const disabled = createUsageSyncCoordinator({
+    dataDir: disabledDataDir, appDataDirGetter: () => appDataDir,
+    settingsGetter: () => ({ enabled: true, updateChannel: 'beta', webdavEnabled: false, webdavSyncUsage: true, syncEnabled: false }),
+    env: {}, home: root,
+    hostnameFn: () => { disabledHostnameCalls += 1; return 'DISABLED-HOST'; },
+    discoverSshHosts: () => { disabledSshCalls += 1; return ['nas']; }
+  });
+  const disabledDashboard = disabled.mergedDashboard();
+  assert.equal(disabledDashboard.syncStatus, null);
+  assert.deepEqual(disabledDashboard.devices, []);
+  assert.deepEqual(await disabled.refreshPeers(), { peers: [], requests: [] });
+  assert.equal((await disabled.status()).enabled, false);
+  assert.equal((await disabled.syncNow()).skipped, true);
+  assert.equal(disabledSshCalls, 0);
+  assert.equal(statSafeExists(join(disabledDataDir, 'device.json')), false);
+});
+
+test('importWebdavPeers validates payload and filters localDeviceIds before accepting quotaCycles', async t => {
+  const { hashAccountKey } = await import('../lib/quota-cycle-history.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'agy-sync-webdav-cycles-order-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root, 'plugin-data');
+  const appDataDir = join(root, 'app-data');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(appDataDir, { recursive: true });
+
+  const now = Date.now();
+  const settings = { enabled: true, updateChannel: 'beta', webdavEnabled: true, webdavSyncUsage: true, syncEnabled: false };
+  const quotaTracker = createQuotaTracker(dataDir);
+  const coordinator = createUsageSyncCoordinator({
+    dataDir,
+    appDataDirGetter: () => appDataDir,
+    settingsGetter: () => settings,
+    quotaTracker,
+    env: {},
+    home: root
+  });
+  const localDeviceId = coordinator.identity().deviceId;
+  const accountKey = hashAccountKey('cycle-order@example.com');
+  const makeCycle = (poolKey, bucketId, usd) => ({
+    accountKey,
+    poolKey,
+    bucketId,
+    window: 'weekly',
+    resetTimeMs: now - 3600_000,
+    cycleStartMs: now - 7 * 86400_000,
+    capturedAtMs: now - 1000,
+    usedFraction: 0.5,
+    flags: [],
+    observedRequests: 10,
+    observedUsd: usd,
+    observedTokens: 100_000,
+    quality: { usd: 'ok', tokens: 'ok' },
+    estimate100Usd: usd * 2,
+    estimate100Tokens: 200_000
+  });
+
+  const malformedAndSelf = [
+    // Wrong format
+    {
+      format: 'wrong-format',
+      schemaVersion: 1,
+      kind: 'webdav',
+      deviceId: 'remote-bad-format',
+      deviceName: 'Bad Format',
+      requests: [],
+      quotaCycles: [makeCycle('pool-bad-format', 'bad-format-weekly', 11)]
+    },
+    // Wrong schemaVersion
+    {
+      format: 'agy-powertools-usage-sync',
+      schemaVersion: 99,
+      kind: 'webdav',
+      deviceId: 'remote-bad-schema',
+      deviceName: 'Bad Schema',
+      requests: [],
+      quotaCycles: [makeCycle('pool-bad-schema', 'bad-schema-weekly', 12)]
+    },
+    // Invalid deviceId
+    {
+      format: 'agy-powertools-usage-sync',
+      schemaVersion: 1,
+      kind: 'webdav',
+      deviceId: '../traversal-bad',
+      deviceName: 'Bad Device',
+      requests: [],
+      quotaCycles: [makeCycle('pool-bad-device', 'bad-device-weekly', 13)]
+    },
+    // Non-array requests
+    {
+      format: 'agy-powertools-usage-sync',
+      schemaVersion: 1,
+      kind: 'webdav',
+      deviceId: 'remote-bad-requests',
+      deviceName: 'Bad Requests',
+      requests: 'not-an-array',
+      quotaCycles: [makeCycle('pool-bad-req', 'bad-req-weekly', 14)]
+    },
+    // Self-loopback archive matching local deviceId
+    {
+      format: 'agy-powertools-usage-sync',
+      schemaVersion: 1,
+      kind: 'webdav',
+      deviceId: localDeviceId,
+      deviceName: 'Self Loopback',
+      requests: [],
+      quotaCycles: [makeCycle('pool-self-loopback', 'self-loopback-weekly', 15)]
+    }
+  ];
+
+  // First import ONLY malformed + self-device snapshots: zero cycles should be accepted
+  const rejectedResult = await coordinator.importWebdavPeers(malformedAndSelf, {
+    activeDeviceIds: new Set(['remote-bad-format', 'remote-bad-schema', 'remote-bad-requests', localDeviceId]),
+    now
+  });
+  assert.equal(rejectedResult.imported.length, 0);
+  assert.deepEqual(quotaTracker.exportCycleHistory(), []);
+
+  // Now include a valid remote peer snapshot alongside malformed + self-device snapshots
+  const validRemote = {
+    format: 'agy-powertools-usage-sync',
+    schemaVersion: 1,
+    kind: 'webdav',
+    deviceId: 'remote-valid-peer-01',
+    deviceName: 'Valid Remote',
+    updatedAtMs: now - 500,
+    requests: [],
+    quotaCycles: [makeCycle('gemini-pro', 'valid-remote-weekly', 20)]
+  };
+  const mixedResult = await coordinator.importWebdavPeers([...malformedAndSelf, validRemote], {
+    activeDeviceIds: new Set(['remote-valid-peer-01']),
+    now
+  });
+  assert.deepEqual(mixedResult.imported.map(entry => entry.deviceId), ['remote-valid-peer-01']);
+  const cycles = quotaTracker.exportCycleHistory();
+  assert.equal(cycles.length, 1);
+  assert.equal(cycles[0].bucketId, 'valid-remote-weekly');
+  assert.equal(cycles[0].poolKey, 'gemini-pro');
+});

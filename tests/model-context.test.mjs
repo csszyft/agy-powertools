@@ -5,6 +5,7 @@ import {
   extractModelMetaFromEntry,
   parseContextWindowInput,
   resolveEffectiveContextWindow,
+  sanitizeModelMeta,
   sanitizeModelMetaMap
 } from '../lib/model-context.mjs';
 
@@ -116,4 +117,21 @@ test('reject an override above a real model limit, including input-only and conf
   assert.equal(override.inputTokenLimit, 128_000);
   assert.equal(override.hardLimit, 1_000_000);
   assert.equal(resolveEffectiveContextWindow({ ...options, runtimeWindowIsBudget: true, runtimeObservedWindow: 128_000, requestedContextWindow: '512k' }).ok, true);
+});
+
+test('extract and sanitize model imageInput metadata without guessing unknown models', () => {
+  assert.equal(extractModelMetaFromEntry({ architecture: { input_modalities: ['text', 'image'] } })?.imageInput, true);
+  assert.equal(extractModelMetaFromEntry({ architecture: { input_modalities: ['text'] } })?.imageInput, false);
+  assert.equal(extractModelMetaFromEntry({ modalities: { input: ['text', 'vision'] } })?.imageInput, true);
+  assert.equal(extractModelMetaFromEntry({ input_modalities: ['text'] })?.imageInput, false);
+  assert.equal(extractModelMetaFromEntry({ supports_vision: true })?.imageInput, true);
+  assert.equal(extractModelMetaFromEntry({ supports_vision: false })?.imageInput, false);
+  assert.equal(extractModelMetaFromEntry({ capabilities: { vision: true } })?.imageInput, true);
+  assert.equal(extractModelMetaFromEntry({ capabilities: { vision: false } })?.imageInput, false);
+  assert.equal(extractModelMetaFromEntry({ capabilities: ['completion', 'vision'] })?.imageInput, true);
+  assert.equal(extractModelMetaFromEntry({ capabilities: ['completion', 'tools'] }), null);
+  assert.equal(extractModelMetaFromEntry({ context_length: 128_000 })?.imageInput, undefined);
+  assert.equal(sanitizeModelMeta({ imageInput: false })?.imageInput, false);
+  assert.equal(sanitizeModelMeta({ imageInput: true, contextWindow: 200_000 })?.imageInput, true);
+  assert.equal(sanitizeModelMeta({ imageInput: 'yes' }), null);
 });

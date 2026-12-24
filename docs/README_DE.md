@@ -8,12 +8,12 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT-Lizenz" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.43%2B-0f172a" height="20" alt="Antigravity 2.33-2.43+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Plattform" />
   </p>
   <!-- plugin-badges:end -->
-  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <a href="README_JA.md">日本語</a> | <a href="README_KO.md">한국어</a> | <strong>Deutsch</strong> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <a href="README_PT_BR.md">Português (BR)</a> | <a href="README_TR.md">Türkçe</a> | <a href="README_TH.md">ไทย</a></p>
+  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <a href="README_JA.md">日本語</a> | <a href="README_KO.md">한국어</a> | <strong>Deutsch</strong> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <a href="README_PT_BR.md">Português (BR)</a> | <a href="README_TR.md">Türkçe</a> | <a href="README_TH.md">ไทย</a> | <a href="README_AR.md">العربية</a></p>
   <p>
     <a href="#screenshots">Screenshots</a> |
     <a href="#funktionen">Funktionen</a> |
@@ -327,6 +327,137 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.25
+
+**Fehlerbehebungen**
+- **prompt-enhance** Die Prompt-Verbesserung entfernt keine `@Datei`-Verweise und Slash-Befehle mehr. Fragen bleiben Fragen und werden nicht zu Änderungsaufträgen
+- **overview** Das Übersichtsfenster verschwindet nicht mehr, wenn das Fenster zwischen Bildschirmen mit unterschiedlicher Skalierung verschoben wird (PR #832)
+- **proxy** Proxys nur mit Passwort verlieren ihr Passwort nach einem Neustart aus der App nicht mehr und verbinden sich wieder (PR #827)
+- **subagents** Es wird nicht mehr die ursprüngliche Unterhaltung geweckt, wenn eine andere das Warten auf einen externen Subagenten übernommen hat (#828)
+- **drafts** Falsche Warnung über einen unbestätigten Versand nach Nachrichten mit Listen, Überschriften oder Zitaten behoben (PR #831)
+
+### v2.21.0-beta.24
+
+**Neue Funktionen**
+- **intent** Absichtsvorhersage im Eingabefeld für Nebenfragen (`/btw`). Sie folgt dem vorhandenen Schalter für die Absichtsvorhersage, `Tab` übernimmt den Vorschlag (#793, PR #811)
+- **docs** Arabische Anleitung hinzugefügt (#566, PR #809)
+
+**Fehlerbehebungen**
+- **translate** Denkblöcke werden nach dem Ende des Denkvorgangs nicht mehr vollständig neu übersetzt. Fertige Absätze bleiben erhalten, nur fehlende werden übersetzt (#822)
+- **remote-control** Fehlende Anzeige von Kontext, Geschwindigkeit und Nutzung in langen Remote-Control-Unterhaltungen behoben. Bei extrem langen Unterhaltungen kann sie weiterhin fehlen (PR #810)
+- **quota** Wochenkontingent-Einträge verschiedener Konten beeinflussen sich nicht mehr gegenseitig, wenn die Mehrkontenfunktion aus und die Konto-E-Mail nicht verfügbar ist (#814)
+
+### v2.21.0-beta.23
+
+**Fehlerbehebungen**
+- **compat** Anpassung an die geänderte Einstellungszeilen-Struktur in Antigravity 2.43.0, sodass die Kompatibilitätsprüfung den Plugin-Start nach dem Update nicht mehr blockiert (#817, #819, PR #812)
+- **i18n** Unterstützung der offiziellen mehrsprachigen Oberfläche in Antigravity 2.42+ / 2.43.0 für Seitenleisten-Gruppenstile, Kontextmenüs, Nur finale Antwort kopieren, Live-Statuserkennung und türkische Dauer-Labels (PR #821)
+- **subagents** Korrektur der Pfadprüfung für relative Bildanhänge unter macOS bei symbolisch verknüpften Arbeitsverzeichnissen
+
+<details>
+<summary>v2.21.0-beta.22 / v2.20.0</summary>
+
+### v2.21.0-beta.22
+
+**Neue Funktionen**
+- **subagents** Bildanhänge über alle externen Subagenten-Backends hinweg unterstützt (Native Codex, Claude Code, bildfähige benutzerdefinierte KI-Anbieter und Begleitadapter mit Bildunterstützung), inklusive automatischer Erkennung der Bildfähigkeit und klaren Hinweisen bei rein textbasierten Modellen
+- **subagents** Bildauswahl, Einfügen von Screenshots und Drag-and-Drop in der Subagenten-Seitenleiste und Vollbildansicht ergänzt (bis zu 4 Bilder, je maximal 5 MB), samt Vorschau-Miniaturen im Verlauf und Vergrößerung per Klick
+
+### v2.21.0-beta.21
+
+**Fehlerbehebungen**
+- **overview** Aktives Wochenzeitfenster beim Aktualisieren des Kontingents stabil gehalten, sodass die Übersicht nicht mehr zwischen Tages- und Wochenverbrauch flackert
+- **quota** Zuvor durch kurze 100-%-Ausschläge mitten im Zyklus fixierte Wochenkontingent-Einträge automatisch repariert, sodass der gesamte Wochenverbrauch ohne Verlust der Verlaufskurve wiederhergestellt wird
+
+### v2.21.0-beta.20
+
+**Neue Funktionen**
+- **cloud-sync** S3-kompatibles Objektspeicher-Backend (Cloudflare R2, AWS S3, MinIO, Backblaze B2) für Cloud-Sync ergänzt, umschaltbar zwischen WebDAV und S3 in den Einstellungen mit Zugangsdaten im System-Schlüsselbund (#383, PR #787, PR #788)
+- **providers** Eigene HTTP-Anfrageheader pro benutzerdefiniertem KI-Anbieter (`Name: value` pro Zeile oder JSON-Objekt) für Modellabruf, Verbindungstests, Übersetzung, Eingabevorhersage, Prompt-Verbesserung und externe Subagenten mit Cross-Origin-Bereinigung und Fehlermaskierung (PR #798)
+- **plugins** Project Style (projektbezogene Farbverläufe, Symbole und Ungelesen-Badges, PR #791) und Command Hang Guard (begrenzt Benachrichtigungs-Timeouts für Hintergrundbefehle, PR #808) im Community-Erweiterungsverzeichnis ergänzt
+
+**Fehlerbehebungen**
+- **settings** Gemeinsame Zielsprache neben der Übersetzungs-Engine an den Anfang der Übersetzungsgruppe verschoben, doppelte Menüs entfernt und leere Titel-Schublade ohne KI-Engine ausgeblendet (#807)
+- **quota** Fehlberechnung des Wochenzyklus-Beginns bei leichten Reset-Zeitabweichungen, kurzen 100-%-Ausschlägen oder Leerlaufphasen nach einem Reset behoben
+- **sidebar** Veraltete Laufzustände abgeschlossener Chats und liegengebliebener Subagenten unterdrückt, sodass Seitenleisten-Effekte und Badges nicht hängen bleiben (PR #792)
+- **sidebar** Projektbezogenes Gesprächslimit beim verzögerten Einbinden der Seitenleiste nach dem Start automatisch erneut angewendet (#800, PR #804)
+- **drafts** Slash-Befehlsmenüs und reine Slash-Befehle von der temporären Sendeprüfung ausgenommen, um falsche Warnungen zu vermeiden (#797, PR #803)
+- **providers** Maximale Länge für benutzerdefinierte API-Schlüssel von 512 auf 8192 Zeichen erhöht und Warnung beim Überspringen ungültiger Einträge ergänzt (#801, PR #802)
+- **intent** Ausgabetoken-Budget für Gemini-Reasoning-Modelle bei der Eingabevorhersage erhöht, damit Vorschläge nicht leer bleiben (#795, PR #796)
+- **companion** Kontingente von Begleitadaptern bei Einstellungsänderungen, Fensterfokus und nach Abschluss von Workern automatisch aktualisiert (PR #790)
+- **macos** Umbenannte oder neu paketierte Antigravity-Apps anhand der App-Kennung statt nur über den Dateinamen erkannt (PR #786)
+
+### v2.21.0-beta.19
+
+**Fehlerbehebungen**
+- **codex** Fehlerhafte `(+0 -0)`-Anzeige bei Dateiänderungen durch Codex-Sub-Agenten behoben: echte hinzugefügte/entfernte Zeilen und Diffs werden aus lokalen Sitzungsprotokollen gelesen, ohne Werte wird stattdessen die Änderungsart angezeigt
+
+### v2.21.0-beta.18
+
+**Neue Funktionen**
+- **remote-control** Live-Kontextanzeige, Generierungsgeschwindigkeit, TTFT, Runden-Details in der Übersicht, Aufgabenfortschritt und Sub-Agenten-Statistiken für Remote-Control-Sitzungen (`rc~`) ohne SSH-Einrichtung (#777)
+- **subagents** Aktive und auf Antwort wartende externe Sub-Agenten einzeilig über dem Eingabefeld anzeigen, per Klick direkt öffnen und mit dem Eingabefeld-Leuchtrand koppeln (#772, #778)
+- **context** Neue 400K-Stufe für das Standard-Kontextziel und den Umschalter pro Unterhaltung hinzugefügt (#780)
+
+**Fehlerbehebungen**
+- **remote-control** Seitenleisten-Leuchtrand, Eingabefeld-Leuchtrand, Hover-Vorschau, Vorabladen, Verzweigen und Entwurfs-Zuordnung bei Remote-Control-IDs (`rc~`) mit Tilde behoben (PR #776)
+- **sidebar** Zeichenaufwand und Status-Caching für Seitenleisten-Leuchtrand und Überwachungsgruppe optimiert, um CPU- und GPU-Last deutlich zu senken (#785)
+- **install** Installation und In-App-Update unter Windows behoben, wenn das Benutzerprofil eine Verzeichnisverbindung zu einem realen Nicht-ASCII-Ordner ist (#779)
+- **wsl** Debug-Port-Erkennung unter WSL2 bei Windows-Benutzernamen mit Nicht-ASCII-Zeichen behoben (PR #781)
+- **i18n** Statische Übersetzungen für „Message from parent agent“ in allen 13 Sprachen korrigiert (#784)
+
+### v2.21.0-beta.17
+
+**Neue Funktionen**
+- **subagents** Optionale Einstellungen (standardmäßig aus) hinzugefügt, um alle aktivierten Dropdown-Modelle des Kontos für native Subagenten und Workflows freizugeben und die Stufen `flash_lite`, `flash` und `pro` über das integrierte Kontingent anzupassen
+
+**Fehlerbehebungen**
+- **models** Ältere „Gemini 4 X“- und aktuelle „Gemini X“-Modellnamen in Übersicht, Anfragen, Preisen und Filtern zu einem gemeinsamen Eintrag zusammengeführt (#771, PR #775)
+
+### v2.21.0-beta.16
+
+**Neue Funktionen**
+- **layout** Zentriert Unterhaltung und Eingabefeld in breiten Fenstern automatisch im verbleibenden Platz, wenn rechts die Übersicht geöffnet ist (standardmäßig aktiviert, in den Einstellungen abschaltbar) (PR #760)
+- **sidebar** Optionalen Bestätigungsdialog vor dem Archivieren von Unterhaltungen oder Projekten hinzugefügt (standardmäßig aus, Fokus standardmäßig auf Abbrechen) (PR #768)
+- **motion** Einstellung für das Animations-Framerate-Limit jetzt auch unter Windows und Linux verfügbar (Standard 0 folgt der Bildschirmwiederholrate) (PR #766)
+- **plugins** Delete Guard (zweistufiger Löschschutz für den Turbo-Modus, derzeit Windows x64) im Verzeichnis der Community-Begleiterweiterungen ergänzt (PR #773)
+
+**Fehlerbehebungen**
+- **pricing** Auswertung der Google AI Studio Preisseite gehärtet, indem Nicht-Chat-Modelle gefiltert und Inline-Speicherpreise entfernt werden (PR #765)
+- **webdav** Speichern von WebDAV-Passwörtern unter WSL behoben, sodass die Windows-Anmeldeinformationsverwaltung korrekt genutzt wird (#767, PR #769)
+
+### v2.21.0-beta.15
+
+**Fehlerbehebungen**
+- **pricing** Unterstützung für Antigravity 2.42.0 Gemini-Modellnamen ohne „4“ sowie integrierte Gemini-Helium-Referenzpreise und den 3x-Carbon-Kontingentfaktor, wodurch fehlende Kosten und blockierte Kontingentberechnungen behoben werden (#763, PR #762)
+- **routing** Erkennung von Gemini-Anzeigenamen ohne „4“ zusammen mit ihren passenden Antwortmodellen ohne falsche Fremdfamilien-Warnungen (#761, PR #762)
+- **accounts** Übernahme derselben Zuordnung für Free-Tier-Prüfungen und Kontokompatibilität (PR #762)
+- **hooks** Automatische Deaktivierung des Aufwach-Hooks bei abgeschalteten externen Subagenten, um unnötige Node-Starts bei regulären MCP-Aufrufen zu vermeiden (#757)
+- **i18n** Unterstützung der offiziellen mehrsprachigen Antigravity-2.42.0-Labels für Bearbeitungsdauer und das Ausblenden lokaler Rechnernamen in der Seitenleiste
+
+### v2.21.0-beta.14
+
+**Neue Funktionen**
+- **sidebar** Statusabzeichen für im Hintergrund laufende oder auf Antwort wartende externe Subagenten in Seitenleistenzeilen, der Laufend-Gruppe und Vorschaukarten (#627, PR #746)
+- **sidebar** Option (standardmäßig aus) zum Ausblenden des Suffixes „This computer“ in der linken Seitenleiste für mehr Titelbreite (PR #755)
+- **quota** Eigenständiges schreibgeschütztes Seitenleisten-Kontingentpanel ohne Kontowechsel, entsperrte leere Modellauswahl und Ein-Klick-Erkennung lokaler KI-Anbieter (PR #738)
+- **webdav** Geräteübergreifende Synchronisierung von Nutzungsarchiven und Kontingentzyklen über WebDAV, geplante automatische Synchronisierung beim Start oder täglich, Snapshot-Aufbewahrungslimits und zweistufige Löschbestätigung (PR #719)
+- **subagents** Optionale Erweiterung von Begleit-Adaptern um Live-Steuerung, Rückfragen, externe Sitzungsbereinigung und Kontingentanzeige in der Übersicht sowie gebündelte Denk- und Werkzeug-Arbeitsgruppen im Drawer (PR #718, PR #742, PR #749)
+- **ai** Absichtsvorhersage mit Mehrfachkandidaten-Filterung und Deduplizierung wiederholter Abfragen (PR #745)
+- **i18n** Übersetzung neuer Antigravity 2.42.0 Oberflächentexte und Befehlsprüfungs-Schaltflächen in allen 13 Sprachen (#739, #748, PR #750)
+- **plugins** Auto Skill zum Community-Erweiterungsverzeichnis hinzugefügt und das eingestellte Pi durch Agent Direct ersetzt (PR #727, PR #744)
+
+**Fehlerbehebungen**
+- **linux** Anpassung an die Umbenennung von Linux-Binärdatei und Desktop-Eintrag in `antigravity-app` in Antigravity 2.42.0 (#747, PR #754)
+- **pricing** Unterstützung des neuen offiziellen Tabellenformats der Google AI Studio Preisseite (#715, PR #717)
+- **ssh** Verhindert versehentliches Anhängen an Desktop-Debugging im SSH-Remotemodus sowie falsche Update-Sperrmeldungen beim Speichern von Einstellungen (PR #753)
+- **subagents** Behebung von Hängern und veralteten Ergebnissen bei Startfehlern, Weck-Wettläufen, ersetzten Cache-Einträgen, überlangen Ausgabezeilen und verwaisten Worktree-Sperren (#721, #722, #723, #726, PR #729, PR #731, PR #732, PR #733, PR #756)
+- **ai** Höheres Ausgabelimit für Prompt-Verbesserung und Ablehnung abgeschnittener Streaming-Antworten zum Schutz des Übersetzungscaches (#725, PR #720, PR #735)
+- **proxy** Fehlerbehandlung nach sicherem Handshake, erneute Abbruchprüfung und Prüfung der SOCKS5-Authentifizierungslänge ergänzt (#724, PR #734)
+- **preview** Fehler in der Office-Vorschau bei nicht maskiertem `>` in Dokumentattributen behoben (PR #730)
+- **wsl** Fehlerhafte Zuordnung von WSL-Laufwerkseinbindungen ohne Optionstrennzeichen behoben (PR #737)
+- **update** Ungültige Versionsangaben werden beim Versionsvergleich nicht mehr als gültige Reihenfolge gewertet (PR #736)
+
 ### v2.21.0-beta.13
 
 **Neue Funktionen**
@@ -388,9 +519,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **ssh** Verlängert das Timeout für SSH-Remote-Statistiken und fasst doppelte gleichzeitige Abrufe zusammen, um Fehlermeldungen bei langsamen Leitungen zu reduzieren (#636)
 - **macos** Verhindert, dass lokale macOS-Desktopfenster wegen vererbter SSH-Umgebungsvariablen fälschlich als SSH-Remote-Sitzung erkannt werden (PR #663)
 - **i18n** Präzisiert chinesische und englische Beschriftungen für Worktree- und Gesprächsaktionen und behebt fehlende Übersetzungs-Fallbacks sowie Pluralformen (PR #641, PR #642)
-
-<details>
-<summary>v2.21.0-beta.10 / v2.20.0</summary>
 
 ### v2.21.0-beta.10
 

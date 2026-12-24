@@ -2800,3 +2800,41 @@ test('PR #695 audit: concurrent updateStatus calls do not clobber per-call recov
   assert.equal(callBSameHomeScheduled, false, 'concurrent same-home call must not claim it scheduled recovery');
   assert.equal(callCOtherHomeScheduled, false, 'clean-home call must not claim recovery was scheduled');
 });
+
+test('non-semver currentVersion does not treat compareVersions() === null as >= 0', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-nonsemver-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const store = createUpdateCheckStore(root, {
+    check: async () => ({ status: 'available', version: '2.21.0', canInstall: true, releaseUrl: 'https://github.com/owner/repo/releases/tag/v2.21.0' })
+  });
+  store.recordResult(
+    { status: 'available', version: '2.21.0', canInstall: true, releaseUrl: 'https://github.com/owner/repo/releases/tag/v2.21.0' },
+    { currentVersion: '2.20.0' }
+  );
+  store.dismiss('2.21.0', '2.20.0');
+
+  const snap = store.snapshot('dev');
+  assert.equal(snap.status, 'available', 'null >= 0 must not flip available update to current');
+  assert.equal(snap.dismissedVersion, '2.21.0', 'null >= 0 must not wipe dismissedVersion');
+
+  const rec = store.recordResult(
+    { status: 'available', version: '2.21.0', canInstall: true },
+    { currentVersion: 'dev' }
+  );
+  assert.equal(rec.status, 'available');
+  assert.equal(rec.dismissedVersion, '2.21.0');
+
+  const auto = await store.autoCheck({ currentVersion: 'dev', autoEnabled: false });
+  assert.equal(auto.status, 'available');
+  assert.equal(auto.dismissedVersion, '2.21.0');
+
+  const home = join(root, 'home');
+  const paths = maintenancePaths(home);
+  mkdirSync(paths.data, { recursive: true });
+  const statusPath = join(paths.data, 'update-state.json');
+  atomicJson(statusPath, { status: 'completed', version: '2.21.0', at: Date.now() });
+  const status = await updateStatus(home, 'dev');
+  assert.equal(status.status, 'completed', 'null >= 0 must not clear completed update state');
+  assert.equal(existsSync(statusPath), true, 'update-state.json must not be deleted for non-semver currentVersion');
+});

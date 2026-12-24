@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseSessionData } from '../lib/session-parser.mjs';
 import { pricedSession } from '../lib/native-host.mjs';
+import * as dbMod from '../lib/database.mjs';
 
 
 const varint = value => {
@@ -25,7 +26,7 @@ const epoch = 1767225600;
 const time = seconds => field(1, uint(1, epoch + seconds));
 const end = seconds => field(8, uint(1, epoch + seconds));
 const neon = 'Gemini 4 Neon (High)';
-const hydrogen = 'Gemini 4 Hydrogen (High)';
+const hydrogen = dbMod.knownModelName?.(1530) || 'Gemini 4 Hydrogen (High)';
 const rates = [
   { model: 'gemini-4-hydrogen', input: 1, cache: 0.1, output: 2, until: '2099-01-01', next: { input: 2, cache: 0.2, output: 4 } },
   { model: 'gemini-4-neon', input: 3, cache: 0.3, output: 6 }

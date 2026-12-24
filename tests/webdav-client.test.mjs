@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
-import { createWebdavClient, parseWebdavListing, SNAPSHOT_MAX_BYTES, webdavEndpoint } from '../lib/webdav-client.mjs';
+import { createWebdavClient, parseWebdavListing, parseWebdavUsageListing, SNAPSHOT_MAX_BYTES, webdavEndpoint } from '../lib/webdav-client.mjs';
 
 const file = `agy-v1-${'a'.repeat(64)}-workstation.json.gz`;
 const row = href => `<d:response><d:href>${href}</d:href><d:propstat><d:prop><d:getcontentlength>12</d:getcontentlength><d:getlastmodified>Wed, 02 Dec 2026 05:00:00 GMT</d:getlastmodified></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`;
@@ -102,4 +102,134 @@ test('streaming XML and snapshot limits work with and without Content-Length', a
   await rejectsCode(client.list(), 'webdavLimit');
   await rejectsCode(client.download(file), 'webdavLimit');
   await rejectsCode(createWebdavClient(endpoint, { password: 'password' }).download(file), 'webdavLimit');
+});
+
+
+test('delete and deleteUsage accept 200, 204, 404 and reject invalid filenames before any request', async () => {
+  const usageFile = 'agy-usage-v1-office-pc.json.gz';
+  const seen = [];
+  const statuses = [200, 200, 204, 204, 404, 404];
+  const client = createWebdavClient(webdavEndpoint('https://nas.example/dav', 'sync'), {
+    fetchImpl: async (url, init) => {
+      seen.push([url.pathname, init.method]);
+      return new Response(null, { status: statuses.shift() });
+    }
+  });
+  for (const expected of [200, 204, 404]) {
+    assert.equal(await client.delete(file), expected);
+    assert.equal(await client.deleteUsage(usageFile), expected);
+  }
+  assert.deepEqual(seen, [
+    [`/dav/sync/${file}`, 'DELETE'],
+    [`/dav/sync/usage/${usageFile}`, 'DELETE'],
+    [`/dav/sync/${file}`, 'DELETE'],
+    [`/dav/sync/usage/${usageFile}`, 'DELETE'],
+    [`/dav/sync/${file}`, 'DELETE'],
+    [`/dav/sync/usage/${usageFile}`, 'DELETE']
+  ]);
+  const badSnapshotNames = [
+    `../${file}`,
+    `agy-v1-${'a'.repeat(63)}-workstation.json.gz`,
+    `agy-v1-${'a'.repeat(64)}-Workstation.json.gz`,
+    `agy-v1-${'a'.repeat(64)}-work_station.json.gz`,
+    `agy-v1-${'a'.repeat(64)}-workstation.json`,
+    null
+  ];
+  for (const bad of badSnapshotNames) {
+    assert.throws(() => client.delete(bad), { code: 'webdavSnapshot' }, String(bad));
+  }
+  for (const bad of ['../' + usageFile, 'agy-usage-v1-ab.json.gz', 'agy-usage-v1-.json.gz', 'agy-usage-v2-office-pc.json.gz', 'agy-usage-v1-office-pc.json', null]) {
+    assert.throws(() => client.deleteUsage(bad), { code: 'webdavSnapshot' }, String(bad));
+    assert.throws(() => client.uploadUsage(bad, Buffer.alloc(0)), { code: 'webdavSnapshot' }, String(bad));
+  }
+  assert.equal(seen.length, 6);
+});
+
+test('usage collection uses its own folder, overwritable PUT, authenticated download and listing', async t => {
+  const usageFile = 'agy-usage-v1-office-pc.json.gz';
+  const archive = Buffer.from('usage-archive');
+  const requests = [];
+  let usageListingStatus = 207;
+  const origin = await serve(t, (req, res) => {
+    requests.push({ method: req.method, path: req.url, headers: req.headers });
+    req.resume();
+    if (req.method === 'MKCOL') {
+      res.writeHead(req.url === '/root/' ? 405 : 201).end();
+      return;
+    }
+    if (req.method === 'PROPFIND' && req.url === '/root/sync/usage/') {
+      if (usageListingStatus === 404) res.writeHead(404).end();
+      else res.writeHead(207).end(xml(row(`/root/sync/usage/${usageFile}`)));
+      return;
+    }
+    if (req.method === 'PUT') {
+      res.writeHead(204).end();
+      return;
+    }
+    if (req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/gzip' }).end(archive);
+      return;
+    }
+    if (req.method === 'DELETE') {
+      res.writeHead(204).end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const client = createWebdavClient(webdavEndpoint(`${origin}/root`, 'sync'), { username: 'test', password: 'pass' });
+  await client.ensureUsageFolder();
+  assert.deepEqual(requests.map(item => [item.method, item.path]), [
+    ['MKCOL', '/root/sync/'],
+    ['MKCOL', '/root/sync/usage/']
+  ]);
+  assert.deepEqual(await client.listUsage(), [{ file: usageFile, deviceId: 'office-pc', bytes: 12, timestamp: Date.parse('2026-12-02T05:00:00Z') }]);
+  usageListingStatus = 404;
+  assert.deepEqual(await client.listUsage(), []);
+  usageListingStatus = 207;
+  assert.equal(await client.uploadUsage(usageFile, archive), 204);
+  assert.equal(await client.uploadUsage(usageFile, Buffer.from('replacement')), 204);
+  const puts = requests.filter(item => item.method === 'PUT');
+  assert.equal(puts.length, 2);
+  assert(puts.every(item => item.path === `/root/sync/usage/${usageFile}`));
+  assert(puts.every(item => item.headers['if-none-match'] === undefined && item.headers['content-type'] === 'application/gzip'));
+  assert.equal((await client.downloadUsage(usageFile)).toString(), archive.toString());
+  assert.equal(await client.deleteUsage(usageFile), 204);
+  assert(requests.filter(item => item.method !== 'MKCOL').every(item => item.headers.authorization === 'Basic dGVzdDpwYXNz'));
+  assert(requests.some(item => item.method === 'GET' && item.path === `/root/sync/usage/${usageFile}`));
+  assert(requests.some(item => item.method === 'DELETE' && item.path === `/root/sync/usage/${usageFile}`));
+});
+
+test('usage listings reject traversing or foreign hrefs, ignore non-usage names and enforce XML and entry limits', () => {
+  const directory = new URL('https://nas.example/dav/sync/usage/');
+  const usageFile = 'agy-usage-v1-office-pc.json.gz';
+  const parsed = parseWebdavUsageListing(xml(row(`https://nas.example/dav/sync/usage/${usageFile}`)), directory);
+  assert.deepEqual(parsed, [{ file: usageFile, deviceId: 'office-pc', bytes: 12, timestamp: Date.parse('2026-12-02T05:00:00Z') }]);
+  const unusable = [
+    `https://evil.example/dav/sync/usage/${usageFile}`,
+    `/other/usage/${usageFile}`,
+    `/dav/sync/usage/sub/${usageFile}`,
+    `/dav/sync/usage/../usage/${usageFile}`,
+    `/dav/sync/usage/%2E%2E/${usageFile}`,
+    `/dav/sync/usage/%2f${usageFile}`,
+    `/dav/sync/usage/${usageFile}?token=1`,
+    `/dav/sync/usage/${usageFile}/`,
+    `/dav/sync/usage//${usageFile}`,
+    `https://@nas.example/dav/sync/usage/${usageFile}`,
+    `//evil.example/dav/sync/usage/${usageFile}`
+  ];
+  assert.deepEqual(parseWebdavUsageListing(xml(unusable.map(row).join('')), directory), []);
+  const invalidNames = [
+    'agy-usage-v1-ab.json.gz',
+    'agy-usage-v1-.json.gz',
+    'agy-usage-v2-office-pc.json.gz',
+    'agy-usage-v1-office-pc.json',
+    'agy-usage-v1-office pc.json.gz',
+    `agy-v1-${'a'.repeat(64)}-workstation.json.gz`
+  ];
+  assert.deepEqual(parseWebdavUsageListing(xml(invalidNames.map(name => row(`/dav/sync/usage/${name}`)).join('')), directory), []);
+  assert.equal(parseWebdavUsageListing(xml(row(`/dav/sync/usage/${usageFile}`).replace('200 OK', '404 Not Found')), directory).length, 0);
+  const many = Array.from({ length: 501 }, (_, index) => row(`/dav/sync/usage/agy-usage-v1-device-${String(index).padStart(4, '0')}.json.gz`)).join('');
+  assert.throws(() => parseWebdavUsageListing(xml(many), directory), { code: 'webdavLimit' });
+  assert.throws(() => parseWebdavUsageListing(' '.repeat(2 * 1024 * 1024 + 1), directory), { code: 'webdavLimit' });
+  assert.throws(() => parseWebdavUsageListing('<d:multistatus><d:response></d:multistatus>', directory), { code: 'webdavXml' });
 });

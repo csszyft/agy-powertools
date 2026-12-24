@@ -5119,7 +5119,7 @@ test('Codex grants full access only with opt-in, rechecks the resume ceiling, an
 test('direct API workers calibrate saved Gemini 4 Hydrogen none before sending requests', async t => {
   const { dir } = makeTempDir();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const target = 'hydrogen::gemini-4-hydrogen';
+  const target = 'hydrogen::gemini-hydrogen';
   writeFileSync(join(dir, 'settings.json'), JSON.stringify({
     externalSubagents: true, externalWorkerTarget: target, externalWorkerEffort: 'none'
   }));
@@ -5128,7 +5128,7 @@ test('direct API workers calibrate saved Gemini 4 Hydrogen none before sending r
     dataDir: dir,
     providerStore: {
       list: () => [],
-      resolveModel: () => ({ ok: true, protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-4-hydrogen', apiKey: 'test-key' })
+      resolveModel: () => ({ ok: true, protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-hydrogen', apiKey: 'test-key' })
     },
     fetcher: async (_url, init) => {
       bodies.push(JSON.parse(init.body));

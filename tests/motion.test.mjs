@@ -132,7 +132,7 @@ test('Animation scheduler waits for a CSS pause to settle and recaptures a resum
   assert.equal(spinner.currentTime, 330);
 });
 
-test('local and SSH windows apply the same frame rate on macOS', () => {
+test('local and SSH windows apply the same frame rate across platforms', () => {
   for (const ssh of [false, true]) {
     const { motion, animation, advance, timers } = setup({ ssh });
     const dot = animation('agentStateDot');
@@ -142,7 +142,14 @@ test('local and SSH windows apply the same frame rate on macOS', () => {
     advance(0);
     assert.equal([...timers.values()][0].time, 63);
   }
-  assert.equal(setup({ platform: 'linux' }).motion, null);
+  for (const platform of ['linux', 'win32']) {
+    const env = setup({ platform });
+    assert.ok(env.motion, `expected motion controller on ${platform}`);
+    assert.equal(env.motion.active, false);
+    env.motion.sync(true, 30);
+    assert.equal(env.motion.active, true);
+    env.motion.dispose();
+  }
 });
 
 

@@ -838,6 +838,83 @@ test('runClaudeExec enforces stdin-only prompt delivery, env hygiene, stdout lin
   );
 });
 
+test('runClaudeExec rejects async spawn errors without exit/close and cleans up timers and abort listener', async () => {
+  const makeErrorOnlyChild = () => {
+    const child = new EventEmitter();
+    child.pid = undefined;
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.killed = false;
+    child.kill = () => {
+      child.killed = true;
+      return true;
+    };
+    return child;
+  };
+
+  // 1. ENOENT spawn error with pid undefined rejects promptly via the error event alone
+  const ac = new AbortController();
+  const enoentChild = makeErrorOnlyChild();
+  const startedAt = Date.now();
+  await assert.rejects(
+    () => runClaudeExec({
+      binPath: '/usr/local/bin/claude',
+      cliVersion: '2.1.336',
+      prompt: 'spawn error',
+      permission: 'read-only',
+      permissionCeiling: 'read-only',
+      timeoutMs: 60_000,
+      idleTimeoutMs: 60_000,
+      signal: ac.signal,
+      spawnFn: () => {
+        setImmediate(() => {
+          const err = new Error('spawn /usr/local/bin/claude ENOENT');
+          err.code = 'ENOENT';
+          enoentChild.emit('error', err);
+        });
+        return enoentChild;
+      }
+    }),
+    err => {
+      assert.equal(err.code, 'ENOENT');
+      assert.match(err.message, /Claude process error/);
+      assert.match(err.message, /ENOENT/);
+      return true;
+    }
+  );
+  assert.ok(Date.now() - startedAt < 5000, 'spawn error should reject long before 60s timeouts');
+  assert.equal(enoentChild.killed, false);
+  // Extra close after rejection and aborting after rejection must be harmless
+  assert.doesNotThrow(() => enoentChild.emit('close', null, null));
+  assert.doesNotThrow(() => ac.abort());
+
+  // 2. Error without .code falls back to claude-spawn-failed; later close is ignored
+  const noCodeChild = makeErrorOnlyChild();
+  await assert.rejects(
+    () => runClaudeExec({
+      binPath: '/usr/local/bin/claude',
+      cliVersion: '2.1.336',
+      prompt: 'spawn error no code',
+      permission: 'read-only',
+      permissionCeiling: 'read-only',
+      timeoutMs: 60_000,
+      idleTimeoutMs: 60_000,
+      spawnFn: () => {
+        setImmediate(() => noCodeChild.emit('error', new Error('spawn failed without code')));
+        return noCodeChild;
+      }
+    }),
+    err => {
+      assert.equal(err.code, 'claude-spawn-failed');
+      assert.match(err.message, /Claude process error/);
+      assert.match(err.message, /spawn failed without code/);
+      return true;
+    }
+  );
+  assert.doesNotThrow(() => noCodeChild.emit('close', 0));
+});
+
 test('detectClaudeBinary caches probes and listClaudeModels reads Claude settings & capabilities', async () => {
   clearClaudeCaches();
   let execCalls = 0;

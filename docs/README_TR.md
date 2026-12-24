@@ -8,12 +8,12 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.43%2B-0f172a" height="20" alt="Antigravity 2.33-2.43+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
   <!-- plugin-badges:end -->
-  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <a href="README_JA.md">日本語</a> | <a href="README_KO.md">한국어</a> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <a href="README_PT_BR.md">Português (BR)</a> | <strong>Türkçe</strong> | <a href="README_TH.md">ไทย</a></p>
+  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <a href="README_JA.md">日本語</a> | <a href="README_KO.md">한국어</a> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <a href="README_PT_BR.md">Português (BR)</a> | <strong>Türkçe</strong> | <a href="README_TH.md">ไทย</a> | <a href="README_AR.md">العربية</a></p>
   <p>
     <a href="#ekran-görüntüleri">Ekran Görüntüleri</a> |
     <a href="#özellikler">Özellikler</a> |
@@ -327,6 +327,137 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.21.0-beta.25
+
+**Hata Düzeltmeleri**
+- **prompt-enhance** İstem geliştirme artık `@dosya` başvurularını ve eğik çizgi komutlarını kaybetmiyor. Sorular soru olarak kalır, kod değiştirme isteğine dönüşmez
+- **overview** Pencere farklı ölçekli ekranlar arasında taşındığında Genel Bakış panelinin kaybolması düzeltildi (PR #832)
+- **proxy** Yalnızca parola içeren proxylerin uygulama içi yeniden başlatmadan sonra parolayı kaybedip bağlanamaması düzeltildi (PR #827)
+- **subagents** Harici alt ajanı beklemeyi başka bir konuşma devraldığında yine de ilk konuşmanın uyandırılması düzeltildi (#828)
+- **drafts** Liste, başlık veya alıntı içeren mesajlardan sonra çıkan yanlış gönderim doğrulanamadı uyarısı düzeltildi (PR #831)
+
+### v2.21.0-beta.24
+
+**Yeni Özellikler**
+- **intent** Yan soru (`/btw`) giriş alanında niyet tahmini desteği. Mevcut niyet tahmini anahtarını izler, `Tab` öneriyi kabul eder (#793, PR #811)
+- **docs** Arapça kılavuz eklendi (#566, PR #809)
+
+**Hata Düzeltmeleri**
+- **translate** Düşünme bittikten sonra tüm bloğun yeniden çevrilmesi düzeltildi. Çevrilmiş paragraflar korunur, yalnızca eksik olanlar çevrilir (#822)
+- **remote-control** Uzun Remote Control konuşmalarında bağlam, hız ve kullanımın görünmemesi düzeltildi. Aşırı uzun konuşmalarda yine de görünmeyebilir (PR #810)
+- **quota** Çoklu hesap kapalıyken ve hesap e-postası okunamadığında farklı hesapların haftalık kota kayıtlarının birbirini etkilemesi düzeltildi (#814)
+
+### v2.21.0-beta.23
+
+**Hata Düzeltmeleri**
+- **compat** Antigravity 2.43.0 ayar satırı yapısındaki değişikliğe uyum sağlanarak güncelleme sonrası uyumluluk korumasının eklenti yüklemesini engellemesi düzeltildi (#817, #819, PR #812)
+- **i18n** Antigravity 2.42+ / 2.43.0 resmi çok dilli arayüzünde kenar çubuğu grup stili eşitleme, sağ tık menüsü, yalnızca son yanıtı kopyalama, canlı oturum durumu algılama ve Türkçe süre etiketi eşleştirme düzeltildi (PR #821)
+- **subagents** macOS üzerinde çalışma alanı sembolik bağlantı dizininde olduğunda harici alt ajan göreli görsel yolu doğrulamasının hatalı uyarı vermesi düzeltildi
+
+<details>
+<summary>v2.21.0-beta.22 / v2.20.0</summary>
+
+### v2.21.0-beta.22
+
+**Yeni Özellikler**
+- **subagents** Harici alt ajan arka uçlarında (Native Codex, Claude Code, görsel destekli özel yapay zeka sağlayıcıları ve görsel destekleyen eşlikçi bağdaştırıcılar) görsel ekleme desteği eklendi; modelin görsel giriş yeteneği otomatik algılanır ve yalnızca metin destekleyen modellerde açık uyarı gösterilir
+- **subagents** Alt ajan yan paneli ve tam ekran giriş kutusuna görsel seçme, ekran görüntüsü yapıştırma ve sürükle bırak yükleme (mesaj başına en fazla 4 görsel, her biri 5 MB sınırıyla), gönderilen mesaj küçük resimleri ve tıklayarak büyütme önizlemesi eklendi
+
+### v2.21.0-beta.21
+
+**Hata Düzeltmeleri**
+- **overview** Kota yenilenirken etkin haftalık dönem aralığı korunarak Genel Bakış sayfasının bugünkü kullanım ile haftalık kullanım arasında gidip gelmesi düzeltildi
+- **quota** Önceki geçici 100% sıçramaları nedeniyle dönem ortasında sabitlenen haftalık kota kayıtları otomatik onarılarak tüketim geçmişi kaybolmadan tam hafta toplamları geri getirildi
+
+### v2.21.0-beta.20
+
+**Yeni Özellikler**
+- **cloud-sync** Bulut eşitlemeye S3 uyumlu nesne depolama arka ucu (Cloudflare R2, AWS S3, MinIO, Backblaze B2) eklendi; Ayarlar içinde WebDAV/S3 arasında geçiş yapılabilir ve kimlik bilgileri sistem anahtarlığında saklanır (#383, PR #787, PR #788)
+- **providers** Özel yapay zeka sağlayıcıları için özel HTTP istek başlıkları (satır başına `Name: value` veya JSON nesnesi) eklendi; model listeleme, bağlantı testi, çeviri, niyet tahmini, istem geliştirme ve dış alt ajanlarda çalışır, kaynaklar arası yönlendirmelerde temizlenir ve hatalarda maskelenir (PR #798)
+- **plugins** Topluluk eklenti dizinine Project Style (proje bazlı renk geçişi, simge ve okunmamış rozeti, PR #791) ve Command Hang Guard (arka plan komut bildirim zaman aşımını sınırlar, PR #808) eklendi
+
+**Hata Düzeltmeleri**
+- **settings** Ortak hedef dil ayarı Çeviri grubunun üstüne çeviri motorunun yanına taşındı, üç alt paneldeki yinelenen seçiciler kaldırıldı ve yapay zeka dışı motorlarda boş başlık paneli gizlendi (#807)
+- **quota** Sıfırlama saati hafif kaydığında, geçici 100% sıçramalarında veya sıfırlama sonrası boşluklarda haftalık kota başlangıç zamanının yanlış hesaplanması düzeltildi
+- **sidebar** Tamamlanan sohbetlerden ve kalan alt ajanlardan gelen eski çalışma durumları bastırılarak kenar çubuğu efektlerinin ve rozetlerinin takılı kalması önlendi (PR #792)
+- **sidebar** Kenar çubuğu başlangıçta geç yüklendiğinde proje başına görünür sohbet sınırı otomatik olarak yeniden uygulandı (#800, PR #804)
+- **drafts** Eğik çizgi komut menüleri ve yalın eğik çizgi komutları geçici gönderim takibinden çıkarılarak yanlış gönderilmedi uyarıları önlendi (#797, PR #803)
+- **providers** Özel sağlayıcı API anahtarı uzunluk sınırı 512 karakterden 8192 karaktere çıkarıldı ve geçersiz kayıtlar atlandığında uyarı günlüğü eklendi (#801, PR #802)
+- **intent** Giriş niyeti tahmininde Gemini akıl yürütme modellerinin çıktı token bütçesi artırılarak boş öneri dönmesi düzeltildi (#795, PR #796)
+- **companion** Eşlikçi bağdaştırıcı kotaları ayar değişikliğinde, pencere odaklandığında ve iş parçacığı tamamlandığında otomatik yenilenir (PR #790)
+- **macos** Yeniden adlandırılmış veya yeniden paketlenmiş Antigravity.app paketleri yalnızca dosya adıyla değil uygulama kimliğiyle de tanınacak şekilde düzeltildi (PR #786)
+
+### v2.21.0-beta.19
+
+**Hata Düzeltmeleri**
+- **codex** Codex harici alt ajanının dosya düzenlemelerinde `(+0 -0)` göstermesi düzeltildi: gerçek eklenen/silinen satır sayıları ve farklar yerel oturum kayıtlarından alınır, sayı yoksa işlem türü gösterilir
+
+### v2.21.0-beta.18
+
+**Yeni Özellikler**
+- **remote-control** Tek pencereli Remote Control (`rc~`) oturumları için SSH kurulumu olmadan canlı bağlam halkası, üretim hızı, TTFT, Genel Bakış tur detayları, görev ilerlemesi ve alt ajan istatistikleri eklendi (#777)
+- **subagents** Arka planda çalışan veya yanıt bekleyen harici alt ajanlar giriş kutusu üstündeki tek satırlık çubukta gösterilir, tek tıkla canlı çıktıyı açar ve giriş ışığıyla eşzamanlı çalışır (#772, #778)
+- **context** Bağlam Hedefi varsayılan ayarına ve sohbet içi geçiş çubuğuna 400K seçeneği eklendi (#780)
+
+**Hata Düzeltmeleri**
+- **remote-control** Tilde içeren Remote Control (`rc~`) sohbet kimliklerinde kenar çubuğu ışığı, giriş ışığı, üzerine gelme önizlemesi, ön yükleme, dallanma ve taslak ayrımının bozulması düzeltildi (PR #776)
+- **sidebar** Kenar çubuğu çalışma ışığı ve izleme grubunun çizim yükü ile durum önbelleği iyileştirilerek CPU ve GPU kullanımı belirgin biçimde düşürüldü (#785)
+- **install** Windows kullanıcı klasörü ASCII dışı gerçek bir dizine bağlanan dizin bağlantısı olduğunda kurulum ve uygulama içi güncellemenin başarısız olması düzeltildi (#779)
+- **wsl** WSL2 ortamında Windows kullanıcı adı ASCII dışı karakter içerdiğinde hata ayıklama bağlantı noktası yolunun çözülememesi düzeltildi (PR #781)
+- **i18n** 13 dilin tamamında "Message from parent agent" sabit çevirisi düzeltildi (#784)
+
+### v2.21.0-beta.17
+
+**Yeni Özellikler**
+- **subagents** Hesap seçicisindeki tüm etkin modelleri yerel alt ajanlara ve iş akışlarına açmak ve `flash_lite`, `flash` ile `pro` kademelerini yerleşik Antigravity kotanızla özelleştirmek için isteğe bağlı ayarlar eklendi (varsayılan kapalı)
+
+**Hata Düzeltmeleri**
+- **models** Eski "Gemini 4 X" ve güncel "Gemini X" model adları Özet, İstekler, Fiyatlar ve filtrelerde tek bir model altında birleştirildi (#771, PR #775)
+
+### v2.21.0-beta.16
+
+**Yeni Özellikler**
+- **layout** Geniş pencerelerde sağdaki Özet paneli açıldığında sohbeti ve giriş kutusunu kalan genişlikte otomatik ortalar (varsayılan açık, Ayarlar içinden kapatılabilir) (PR #760)
+- **sidebar** Sohbetleri veya projeleri arşivlemeden önce onay penceresi gösterme seçeneği eklendi (varsayılan kapalı, yanlışlıkla arşivlemeyi önlemek için odak İptal düğmesinde başlar) (PR #768)
+- **motion** Animasyon kare hızı sınırı ayarı Windows ve Linux için de etkinleştirildi (varsayılan 0 ekran yenileme hızını izler) (PR #766)
+- **plugins** Topluluk yardımcı eklenti dizinine Delete Guard (Turbo modu için iki katmanlı silme koruması, şu an Windows x64) eklendi (PR #773)
+
+**Hata Düzeltmeleri**
+- **pricing** Google AI Studio fiyat sayfası ayrıştırması sohbet dışı modelleri filtreleyecek ve satır içi depolama fiyatlarını ayıklayacak şekilde iyileştirildi (PR #765)
+- **webdav** WSL altında WebDAV parolasının Windows Kimlik Bilgisi Yöneticisine kaydedilememesi sorunu giderildi (#767, PR #769)
+
+### v2.21.0-beta.15
+
+**Hata Düzeltmeleri**
+- **pricing** Antigravity 2.42.0 sürümündeki "4" içermeyen Gemini model adları ve yerleşik Gemini Helium resmi taban fiyatı ile Carbon 3x kota çarpanı desteklenerek boş maliyet ve duran kota bütçesi hesabı düzeltildi (#763, PR #762)
+- **routing** "4" içermeyen Gemini görünen adları eşleşen yanıt modelleriyle birlikte tanınarak hatalı çapraz aile uyarıları giderildi (#761, PR #762)
+- **accounts** Aynı eşleştirme ücretsiz hesap korumalarına ve hesap model uyumluluk kontrollerine uygulandı (PR #762)
+- **hooks** Harici alt ajanlar kapalıyken uyandırma kancası otomatik devre dışı bırakılarak normal MCP çağrılarındaki gereksiz Node başlatmaları önlendi (#757)
+- **i18n** Antigravity 2.42.0 resmi çok dilli çalışma süresi etiketleri ve kenar çubuğu yerel bilgisayar alt başlığı gizleme desteği eklendi
+
+### v2.21.0-beta.14
+
+**Yeni Özellikler**
+- **sidebar** Arka planda çalışan veya yanıt bekleyen harici alt ajanlar için kenar çubuğu satırlarında, Çalışıyor grubunda ve üzerine gelince açılan kartlarda durum rozeti (#627, PR #746)
+- **sidebar** Sol kenar çubuğundaki yerel proje ve sohbetlerdeki "This computer" ekini gizlemek için isteğe bağlı ayar (varsayılan kapalı) (PR #755)
+- **quota** Çoklu hesap geçişi gerekmeden kullanılabilen salt okunur kenar çubuğu kota paneli, boş model seçicilerin açılması ve tek tıkla yerel yapay zeka sağlayıcı algılama (PR #738)
+- **webdav** WebDAV üzerinden kullanım arşivi ve kota döngüsü eşitleme, başlangıçta veya günlük otomatik eşitleme, anlık görüntü saklama sınırı ve satır içi iki adımlı silme onayı (PR #719)
+- **subagents** Eşlikçi alt ajan bağdaştırıcıları için isteğe bağlı canlı yönlendirme, çift yönlü soru, harici oturum temizliği ve Genel Bakış kota rozetleri; akan düşünme parçalarının birleştirilmesi ve çekmecede daraltılabilir çalışma grubu görünümü (PR #718, PR #742, PR #749)
+- **ai** Çoklu aday kalite filtrelemesi ve yenileme tekilleştirme ile daha isabetli niyet tahmini (PR #745)
+- **i18n** Antigravity 2.42.0 yeni arayüz metinleri ve komut inceleme penceresi düğmeleri için 13 dilde yerelleştirme (#739, #748, PR #750)
+- **plugins** Topluluk eklenti dizinine Auto Skill eklendi ve kullanımdan kalkan Pi yerine Agent Direct yerleştirildi (PR #727, PR #744)
+
+**Hata Düzeltmeleri**
+- **linux** Antigravity 2.42.0 ile Linux yürütülebilir dosyasının ve masaüstü girişinin `antigravity-app` olarak yeniden adlandırılması desteklendi (#747, PR #754)
+- **pricing** Güncellenen Google AI Studio resmi fiyatlandırma tablosu biçimi desteklendi (#715, PR #717)
+- **ssh** Uzak SSH modunda masaüstü hata ayıklamaya yanlış bağlanma ve ayar kaydederken yanlış güncelleme sürüyor uyarısı önlendi (PR #753)
+- **subagents** Başlatma hataları, toplu uyandırma yarışları, yeni çalıştırmayla eskiyen önbellekler, aşırı uzun çıktı satırları ve kalan worktree kilitlerindeki donma veya eski sonuç sorunları giderildi (#721, #722, #723, #726, PR #729, PR #731, PR #732, PR #733, PR #756)
+- **ai** İstem geliştirici çıktı sınırı artırıldı ve eksik akış yanıtlarının çeviri önbelleğini bozması engellendi (#725, PR #720, PR #735)
+- **proxy** Güvenli el sıkışma sonrası hata yakalama, iptal yeniden kontrolü ve SOCKS5 kimlik doğrulama uzunluk doğrulaması eklendi (#724, PR #734)
+- **preview** Tırnak içindeki özniteliklerde kaçışsız `>` bulunduğunda Office önizleme hatası düzeltildi (PR #730)
+- **wsl** Sürücü kökünden sonra ayırıcı gelmediğinde WSL bağlama ayrıştırma hatası düzeltildi (PR #737)
+- **update** Geçersiz sürüm dizelerinin geçerli sıralama sayılması düzeltildi (PR #736)
+
 ### v2.21.0-beta.13
 
 **Yeni özellikler**
@@ -388,9 +519,6 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **ssh** SSH uzak istatistik yenileme zaman aşımı uzatıldı ve eşzamanlı yinelenen istekler birleştirilerek hatalı uzak uyarılar azaltıldı (#636)
 - **macos** Terminalden SSH ortam değişkenlerini devralan yerel macOS masaüstü pencerelerinin yanlışlıkla uzak SSH oturumu sayılması önlendi (PR #663)
 - **i18n** Worktree ve sohbet işlemlerini netleştirmek için Çince ve İngilizce etiketler düzenlendi; eksik çeviri yedekleri ve çoğul biçimleri düzeltildi (PR #641, PR #642)
-
-<details>
-<summary>v2.21.0-beta.10 / v2.20.0</summary>
 
 ### v2.21.0-beta.10
 

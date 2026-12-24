@@ -355,7 +355,7 @@ test('Issue #516: nativeSource injects __agyInitialComposerDrafts from disk stor
 const DRAFT_STORAGE_KEY = 'agy-powertools-pending-drafts';
 const messageItems = text => [{ chunk: { case: 'text', value: text } }];
 
-function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, modEnter = false, ssh = false } = {}) {
+function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, modEnter = false, ssh = false, realDraftReader = false, lexicalItems = null, sideQuestion = '' } = {}) {
   const uiCode = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
   const clientCode = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
   const dir = mkdtempSync(join(tmpdir(), 'agy-draft-renderer-'));
@@ -367,6 +367,7 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
   const winListeners = new Map();
   const timeouts = new Map();
   const messages = new Map();
+  const menuNodes = [];
   let nextTimerId = 1;
   let routePath = startRoute;
   let interval;
@@ -375,19 +376,29 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
   let nextSend;
   let sendCount = 0;
   let nowMs = Date.now();
+  let lexicalJson = null;
   class DraftDate extends Date {
     static now() { return nowMs; }
   }
+  const matchesSideQuestion = sel => Boolean(sideQuestion) && (
+    sel.includes(sideQuestion) ||
+    (sideQuestion.startsWith('[data-testid="side-question') && sel.includes('[data-testid*="side-question"]'))
+  );
 
   function makeComposer(text = '') {
     const listeners = new Set();
+    const attrs = new Map();
     const editor = {
       nodeType: 1,
       isConnected: true,
       textContent: text,
+      attrs,
+      getAttribute(name) { return attrs.get(name) ?? null; },
+      setAttribute(name, value) { attrs.set(name, String(value)); },
+      removeAttribute(name) { attrs.delete(name); },
       get innerText() { return this.textContent; },
       contains(node) { return node === this; },
-      closest(sel) { return sel.includes('.surface-composer-card') ? card : null; }
+      closest(sel) { return sel.includes('.surface-composer-card') ? card : (matchesSideQuestion(sel) ? { nodeType: 1 } : null); }
     };
     if (hasLexical) {
       editor.__lexicalEditor = {
@@ -395,12 +406,13 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
         registerUpdateListener(fn) {
           listeners.add(fn);
           return () => listeners.delete(fn);
-        }
+        },
+        getEditorState() { return { toJSON: () => lexicalJson }; }
       };
     }
     const card = {
       nodeType: 1,
-      closest: () => null,
+      closest: sel => (matchesSideQuestion(sel) ? { nodeType: 1 } : null),
       prepend(node) { this.notice = node; node.parentNode = this; },
       querySelector() { return editor; }
     };
@@ -409,6 +421,7 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
       closest(sel) {
         if (sel.includes('send-button')) return button;
         if (sel.includes('.surface-composer-card')) return card;
+        if (matchesSideQuestion(sel)) return { nodeType: 1 };
         return null;
       }
     };
@@ -452,6 +465,7 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
       ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
       HC: () => null,
       location: { origin: 'https://127.0.0.1:59001', get pathname() { return routePath; } },
+      ...(lexicalItems ? { LN: lexicalItems } : {}),
       ...(ssh ? { sshRemote: { getState: async () => ({ currentHost: 'draft-test' }) } } : {}),
       localStorage: {
         getItem: key => storage.get(key) ?? null,
@@ -475,6 +489,7 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
         querySelectorAll(sel) {
           if (sel === '.surface-composer-card') return [composer.card];
           if (sel === '[data-testid="user-input-step"]') return [...messages.keys()];
+          if (sel.includes('[role="listbox"]')) return [...menuNodes];
           return [];
         },
         addEventListener: (...args) => addListener(docListeners, ...args)
@@ -512,14 +527,15 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
     ctx.globalThis = ctx;
     ctx.window.top = ctx.window;
     vm.runInContext(clientCode, ctx);
-    Object.assign(ctx.__agyNativeAdapter, {
+    const overrides = {
       composerCascadeId: () => routePath.match(/^\/c\/([^/]+)/)?.[1] || '',
-      readComposerDraft: target => ({ text: target.textContent }),
       replaceComposerText: (text, target) => { target.textContent = text; return true; },
       userMessage: node => messages.get(node),
       capabilities: () => ({}),
       installPage: () => false
-    });
+    };
+    if (!realDraftReader) overrides.readComposerDraft = target => ({ text: target.textContent });
+    Object.assign(ctx.__agyNativeAdapter, overrides);
     vm.runInContext(uiCode, ctx);
   }
 
@@ -565,12 +581,13 @@ function createDraftHarness(t, { startRoute = '/c/conv-a', hasLexical = true, mo
   }
 
   return {
-    boot, update, fire, send, runTimer, renderMessage, storage, disk, docListeners, rpcCalls,
+    boot, update, fire, send, runTimer, renderMessage, storage, disk, docListeners, rpcCalls, menuNodes,
     get adapter() { return ctx.__agyNativeAdapter; },
     get composer() { return composer; },
     get sendCount() { return sendCount; },
     get now() { return nowMs; },
     advance(ms) { nowMs += ms; },
+    setLexicalJson(json) { lexicalJson = json; },
     get provider() { return provider; },
     setRoute(path) { routePath = path; composer.editor.textContent = ''; },
     remount() {
@@ -1061,4 +1078,341 @@ test('Issue #606: composerMessageText export, mention/multiline normalization, s
   assert.equal(ui2.diskText('conv:conv-a'), undefined);
   assert.equal(ui2.composer.card.notice, undefined);
   assert.equal(ui2.composer.editor.textContent, '');
+});
+
+test('Issue #797: slash-command completion menus and bare slash commands do not stage unconfirmed drafts while parameterized commands stay protected', async t => {
+  // Scenario A1: aria-activedescendant completion menu open + Enter + clear -> no unconfirmed draft / notice
+  const uiA1 = createDraftHarness(t);
+  uiA1.boot({ withService: false });
+  uiA1.update('/com');
+  uiA1.composer.editor.setAttribute('aria-activedescendant', 'slash-option-0');
+  uiA1.fire('keydown', { key: 'Enter' });
+  uiA1.composer.editor.removeAttribute('aria-activedescendant');
+  uiA1.update('');
+  await uiA1.refresh();
+  uiA1.advance(120001);
+  await uiA1.refresh();
+  assert.equal(uiA1.disk.list()['conv:conv-a'], undefined);
+  assert.equal(uiA1.localText('conv:conv-a'), undefined);
+  assert.equal(uiA1.composer.card.notice, undefined);
+
+  // Scenario A2: visible [role="listbox"] with [role="option"] open + Enter + clear -> no unconfirmed draft / notice
+  const uiA2 = createDraftHarness(t);
+  uiA2.boot({ withService: false });
+  uiA2.update('/com');
+  uiA2.menuNodes.push({
+    isConnected: true,
+    hidden: false,
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    closest: () => null,
+    getClientRects: () => [{ width: 200, height: 120 }],
+    querySelector: sel => (sel.includes('[role="option"]') ? { nodeType: 1 } : null)
+  });
+  uiA2.fire('keydown', { key: 'Enter' });
+  uiA2.menuNodes.length = 0;
+  uiA2.update('');
+  await uiA2.refresh();
+  uiA2.advance(120001);
+  await uiA2.refresh();
+  assert.equal(uiA2.disk.list()['conv:conv-a'], undefined);
+  assert.equal(uiA2.localText('conv:conv-a'), undefined);
+  assert.equal(uiA2.composer.card.notice, undefined);
+
+  // Scenario B: bare slash command /compact without menu + Enter + clear -> no unconfirmed draft / notice
+  const uiB = createDraftHarness(t);
+  uiB.boot({ withService: false });
+  uiB.update('/compact');
+  uiB.fire('keydown', { key: 'Enter' });
+  uiB.update('');
+  await uiB.refresh();
+  uiB.advance(120001);
+  await uiB.refresh();
+  assert.equal(uiB.disk.list()['conv:conv-a'], undefined);
+  assert.equal(uiB.localText('conv:conv-a'), undefined);
+  assert.equal(uiB.composer.card.notice, undefined);
+
+  // Scenario C (regression guard): parameterized slash command /plan ... still keeps unconfirmed draft protection
+  const uiC = createDraftHarness(t);
+  uiC.boot({ withService: false });
+  uiC.update('/plan migrate auth middleware');
+  uiC.fire('keydown', { key: 'Enter' });
+  uiC.update('');
+  await uiC.refresh();
+  uiC.advance(120001);
+  await uiC.refresh();
+  assert.equal(uiC.disk.list()['conv:conv-a']?.text, '/plan migrate auth middleware');
+  assert.equal(uiC.disk.list()['conv:conv-a']?.unconfirmed, true);
+  assert.match(uiC.composer.card.notice?.textContent || '', /无法确认/);
+});
+
+test('composer-drafts extracts Lexical lists/blocks and clears sent Markdown list messages without unconfirmed notices', async t => {
+  const extractUi = createDraftHarness(t, { realDraftReader: true });
+  extractUi.boot();
+  extractUi.setLexicalJson({
+    root: {
+      type: 'root',
+      children: [
+        { type: 'heading', tag: 'h2', children: [{ type: 'text', text: 'Plan' }] },
+        {
+          type: 'list',
+          listType: 'bullet',
+          tag: 'ul',
+          children: [
+            {
+              type: 'listitem',
+              children: [
+                { type: 'text', text: 'alpha' },
+                { type: 'tab' },
+                { type: 'text', text: 'beta' },
+                { type: 'contextScopeItemMention', version: 1 }
+              ]
+            },
+            {
+              type: 'listitem',
+              children: [
+                {
+                  type: 'list',
+                  listType: 'bullet',
+                  tag: 'ul',
+                  children: [{ type: 'listitem', children: [{ type: 'text', text: 'gamma' }] }]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          type: 'list',
+          listType: 'number',
+          tag: 'ol',
+          start: 3,
+          children: [
+            { type: 'listitem', children: [{ type: 'text', text: 'first' }] },
+            {
+              type: 'listitem',
+              children: [
+                {
+                  type: 'list',
+                  listType: 'number',
+                  tag: 'ol',
+                  start: 1,
+                  children: [{ type: 'listitem', children: [{ type: 'text', text: 'nested one' }] }]
+                }
+              ]
+            },
+            { type: 'listitem', children: [{ type: 'text', text: 'second' }] }
+          ]
+        },
+        {
+          type: 'list',
+          listType: 'check',
+          tag: 'ul',
+          children: [
+            { type: 'listitem', checked: true, children: [{ type: 'text', text: 'done' }] },
+            { type: 'listitem', checked: false, children: [{ type: 'text', text: 'todo' }] }
+          ]
+        },
+        {
+          type: 'quote',
+          children: [
+            { type: 'text', text: 'quoted' },
+            { type: 'linebreak' },
+            { type: 'text', text: 'second line' }
+          ]
+        }
+      ]
+    }
+  });
+  const expected = '## Plan\n- alpha\tbeta\n  - gamma\n3. first\n  1. nested one\n4. second\n- [x] done\n- [ ] todo\n> quoted\n> second line';
+  assert.equal(extractUi.adapter.readComposerDraft(extractUi.composer.editor, { includeSnapshot: false }).text, expected);
+  assert.equal(extractUi.adapter.readComposerDraft(extractUi.composer.editor).text, expected);
+  extractUi.update('ignored');
+  extractUi.runTimer(400);
+  extractUi.runTimer(1500);
+  assert.equal(extractUi.diskText('conv:conv-a'), expected);
+  extractUi.dispose();
+
+  const ui = createDraftHarness(t, { realDraftReader: true });
+  ui.boot();
+  ui.setLexicalJson({
+    root: {
+      type: 'root',
+      children: [
+        {
+          type: 'list',
+          listType: 'bullet',
+          tag: 'ul',
+          children: [
+            {
+              type: 'listitem',
+              children: [
+                { type: 'text', text: 'top' },
+                {
+                  type: 'list',
+                  listType: 'bullet',
+                  tag: 'ul',
+                  children: [{ type: 'listitem', children: [{ type: 'text', text: 'nested' }] }]
+                }
+              ]
+            },
+            { type: 'listitem', children: [{ type: 'text', text: 'star' }] }
+          ]
+        }
+      ]
+    }
+  });
+  ui.update('ignored');
+  ui.fire('keydown', { key: 'Enter' });
+  ui.setLexicalJson({ root: { type: 'root', children: [] } });
+  ui.update('');
+  const sent = ui.send('conv-a', [{ chunk: { case: 'text', value: '- top\n   - nested\n* star' } }]);
+  sent.resolve({});
+  await sent.promise;
+  assert.equal(ui.localText('conv:conv-a'), undefined);
+  assert.equal(ui.diskText('conv:conv-a'), undefined);
+  ui.advance(120001);
+  await ui.refresh();
+  assert.equal(ui.disk.list()['conv:conv-a'], undefined);
+  assert.equal(ui.composer.card.notice, undefined);
+});
+
+test('composer-drafts matches compact mentions, Markdown bullet markers, and innerText list fallbacks without marker-only false positives', async t => {
+  const mentionUi = createDraftHarness(t, {
+    lexicalItems: items => JSON.stringify({
+      root: {
+        type: 'root',
+        children: [{
+          type: 'paragraph',
+          children: items.map(item => item.chunk.case === 'text'
+            ? { type: 'text', text: item.chunk.value }
+            : { type: 'mention', mentionName: '[cost.md]' })
+        }]
+      }
+    })
+  });
+  mentionUi.boot();
+  mentionUi.update('修改，然后');
+  mentionUi.fire('keydown', { key: 'Enter' });
+  mentionUi.update('');
+  const mentionSend = mentionUi.send('conv-a', [
+    { chunk: { case: 'text', value: '修改' } },
+    { chunk: { case: 'item', value: { scopeItem: { case: 'file', value: { absoluteUri: 'file:///cost.md' } } } } },
+    { chunk: { case: 'text', value: '，然后' } }
+  ]);
+  mentionSend.resolve({});
+  await mentionSend.promise;
+  assert.equal(mentionUi.localText('conv:conv-a'), undefined);
+  assert.equal(mentionUi.diskText('conv:conv-a'), undefined);
+  mentionUi.advance(120001);
+  await mentionUi.refresh();
+  assert.equal(mentionUi.composer.card.notice, undefined);
+
+  const markerUi = createDraftHarness(t);
+  markerUi.boot();
+  markerUi.update('- first\n- second');
+  markerUi.fire('keydown', { key: 'Enter' });
+  markerUi.update('');
+  const markerSend = markerUi.send('conv-a', '* first\n* second');
+  markerSend.resolve({});
+  await markerSend.promise;
+  assert.equal(markerUi.localText('conv:conv-a'), undefined);
+  assert.equal(markerUi.diskText('conv:conv-a'), undefined);
+  markerUi.advance(120001);
+  await markerUi.refresh();
+  assert.equal(markerUi.composer.card.notice, undefined);
+
+  const dashUi = createDraftHarness(t);
+  dashUi.boot();
+  dashUi.update('-');
+  dashUi.fire('keydown', { key: 'Enter' });
+  dashUi.update('');
+  const dashSend = dashUi.send('conv-a', '*');
+  dashSend.resolve({});
+  await dashSend.promise;
+  assert.equal(dashUi.diskText('conv:conv-a'), '-');
+  dashUi.advance(120001);
+  await dashUi.refresh();
+  assert.equal(dashUi.disk.list()['conv:conv-a']?.text, '-');
+  assert.equal(dashUi.disk.list()['conv:conv-a']?.unconfirmed, true);
+  assert.match(dashUi.composer.card.notice?.textContent || '', /无法确认/);
+
+  const domUi = createDraftHarness(t, { hasLexical: false });
+  domUi.boot();
+  domUi.update('item one\n    nested item');
+  domUi.fire('keydown', { key: 'Enter' });
+  domUi.update('');
+  const domSend = domUi.send('conv-a', '- item one\n   - nested item');
+  domSend.resolve({});
+  await domSend.promise;
+  assert.equal(domUi.localText('conv:conv-a'), undefined);
+  assert.equal(domUi.diskText('conv:conv-a'), undefined);
+  domUi.advance(120001);
+  await domUi.refresh();
+  assert.equal(domUi.composer.card.notice, undefined);
+});
+
+test('composer-drafts isolates cross-conversation sends and ignores side-question surfaces', async t => {
+  const crossUi = createDraftHarness(t);
+  crossUi.boot();
+  crossUi.update('cross conversation follow-up');
+  crossUi.fire('keydown', { key: 'Enter' });
+  crossUi.update('');
+  const crossSend = crossUi.send('conv-side', 'cross conversation follow-up');
+  crossSend.resolve({});
+  await crossSend.promise;
+  assert.equal(crossUi.localText('conv:conv-a'), undefined);
+  assert.equal(crossUi.diskText('conv:conv-a'), undefined);
+  crossUi.advance(120001);
+  await crossUi.refresh();
+  assert.equal(crossUi.disk.list()['conv:conv-a'], undefined);
+  assert.equal(crossUi.composer.card.notice, undefined);
+
+  const failedUi = createDraftHarness(t);
+  failedUi.boot();
+  failedUi.update('failed cross conversation');
+  failedUi.fire('keydown', { key: 'Enter' });
+  failedUi.update('');
+  const failedSend = failedUi.send('conv-side', 'failed cross conversation');
+  failedSend.reject(new Error('network down'));
+  await assert.rejects(failedSend.promise, /network down/);
+  assert.equal(failedUi.localText('conv:conv-a'), 'failed cross conversation');
+  assert.equal(failedUi.diskText('conv:conv-a'), 'failed cross conversation');
+
+  const switchingUi = createDraftHarness(t);
+  switchingUi.boot();
+  switchingUi.update('same text');
+  switchingUi.fire('keydown', { key: 'Enter' });
+  switchingUi.update('');
+  switchingUi.setRoute('/c/conv-b');
+  await switchingUi.refresh();
+  switchingUi.runTimer(350);
+  switchingUi.update('same text');
+  switchingUi.fire('keydown', { key: 'Enter' });
+  switchingUi.update('');
+  const bSend = switchingUi.send('conv-b', 'same text');
+  bSend.resolve({});
+  await bSend.promise;
+  assert.equal(switchingUi.localText('conv:conv-b'), undefined);
+  assert.equal(switchingUi.diskText('conv:conv-b'), undefined);
+  assert.equal(switchingUi.localText('conv:conv-a'), 'same text');
+  assert.equal(switchingUi.diskText('conv:conv-a'), 'same text');
+  switchingUi.advance(120001);
+  await switchingUi.refresh();
+  assert.equal(switchingUi.disk.list()['conv:conv-a']?.text, 'same text');
+  assert.equal(switchingUi.disk.list()['conv:conv-a']?.unconfirmed, true);
+
+  for (const sideQuestion of ['[data-side-question="true"]', '[data-testid="side-question-popover"]']) {
+    const sideUi = createDraftHarness(t, { sideQuestion });
+    sideUi.boot();
+    sideUi.update('side question draft', { dom: true });
+    sideUi.runTimer(400);
+    sideUi.runTimer(1500);
+    assert.equal(sideUi.localText('conv:conv-a'), undefined);
+    assert.equal(sideUi.diskText('conv:conv-a'), undefined);
+    sideUi.fire('keydown', { key: 'Enter' });
+    sideUi.update('');
+    sideUi.advance(120001);
+    await sideUi.refresh();
+    assert.equal(sideUi.composer.card.notice, undefined);
+  }
 });

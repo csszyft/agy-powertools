@@ -36,8 +36,8 @@ ${anchor}
       return language === 'zh-TW' ? tw('套餐') : '套餐';
     }`;
 
-const scopeAnchor = "  const isBlockedByScope=(trimmed,el,lang)=>(menuOnlyLabels.has(trimmed)&&!el?.closest?.(menuContext))||(controlOnlyLabels.has(trimmed)&&!el?.closest?.(controlContext))||((lang==='zh-CN'||lang==='zh-TW')&&zhControlOnlyLabels.has(trimmed)&&!el?.closest?.(zhControlContext));";
-const scopeReplacement = "  const isBlockedByScope=(trimmed,el,lang)=>(menuOnlyLabels.has(trimmed)&&!el?.closest?.(menuContext))||(controlOnlyLabels.has(trimmed)&&!el?.closest?.(controlContext))||((lang==='zh-CN'||lang==='zh-TW')&&zhControlOnlyLabels.has(trimmed)&&!el?.closest?.(zhControlContext)&&!(trimmed==='Plan'&&isPlanUiContext(el)));";
+const scopeAnchor = /  const isBlockedByScope=\(trimmed,el,lang\)=>\(menuOnlyLabels\.has\(trimmed\)&&!el\?\.closest\?\.\(menuContext\)\)\|\|\(controlOnlyLabels\.has\(trimmed\)&&!el\?\.closest\?\.\((?:controlContext|controlScopeFor\(trimmed\))\)\)\|\|\(\(lang==='zh-CN'\|\|lang==='zh-TW'\)&&zhControlOnlyLabels\.has\(trimmed\)&&!el\?\.closest\?\.\(zhControlContext\)\);/;
+const scopeReplacement = hit => hit.replace('!el?.closest?.(zhControlContext));', "!el?.closest?.(zhControlContext)&&!(trimmed==='Plan'&&isPlanUiContext(el)));");
 
 function patchI18n(text) {
   if (!text.includes(marker) && !text.includes("['Plan','套餐']") && text.includes("['Plan','计划']")) {

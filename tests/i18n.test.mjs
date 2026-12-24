@@ -4,7 +4,6 @@ import{renderAuxPaneHtml}from'../lib/sidecar-ui.mjs';
 import{formatRelativeTime,formatResetCountdown}from'../lib/account-helpers.mjs';
 import{createSettingsStore}from'../lib/settings.mjs';
 import{loadCustomI18n}from'../lib/native-host.mjs';
-
 test('account adoption, draft recovery and provider search settings are localized in all 13 languages', () => {
   const labels = [
     ['未找到系统登录凭据，请重新登录。', '未找到系統登入憑證，請重新登入。', 'No system credentials found. Sign in again.'],
@@ -30,6 +29,25 @@ test('account adoption, draft recovery and provider search settings are localize
       assert.doesNotMatch(expected, /[\u00b7\u2022\u2027\u30fb]/u, language);
       assert.equal(context.__agyI18n.uiText(zh, en, language), expected, language);
     }
+  }
+});
+
+test('Issue #784: Message from parent agent and From parent agent have accurate static translations across all 13 languages', () => {
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw, MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const t = context.__agyI18n.t;
+  assert.equal(t('Message from parent agent', 'zh-CN'), '来自父智能体的消息');
+  assert.equal(t('Message from parent agent', 'zh-TW'), '來自父智能體的訊息');
+  assert.equal(t('From parent agent', 'zh-CN'), '来自父智能体');
+  assert.equal(t('From parent agent', 'zh-TW'), '來自父智能體');
+  for (const language of SUPPORTED_LANGUAGES) {
+    if (language === 'zh-CN' || language === 'zh-TW' || language === 'en') continue;
+    const pack = getLocalePack(language);
+    assert.ok(pack?.entries?.['Message from parent agent'], `missing Message from parent agent in ${language}`);
+    assert.ok(pack?.entries?.['From parent agent'], `missing From parent agent in ${language}`);
+    assert.doesNotMatch(pack.entries['Message from parent agent'], /[\u00b7\u2022\u2027\u30fb]/u, language);
+    assert.doesNotMatch(pack.entries['From parent agent'], /[\u00b7\u2022\u2027\u30fb]/u, language);
   }
 });
 
@@ -1207,7 +1225,7 @@ test('sidebar menu-only labels translate only inside menu contexts across all 12
 });
 
 test('locale data and all localized guides exclude forbidden separators', () => {
-  const readmes=['README.md','README_EN.md',...['ZH_TW','FR','JA','KO','DE','ES','RU','VI','PT_BR','TR','TH'].map(x=>`docs/README_${x}.md`)];
+  const readmes=['README.md','README_EN.md',...['ZH_TW','FR','JA','KO','DE','ES','RU','VI','PT_BR','TR','TH','AR'].map(x=>`docs/README_${x}.md`)];
   const files=[...readmes,...['index',...packLanguages].map(x=>`lib/locales/${x}.mjs`)];
   for (const file of files) assert.doesNotMatch(readFileSync(file,'utf8'),/[\u00b7\u2022\u2027\u30fb]/u,file);
   for (const file of readmes) {
@@ -1229,6 +1247,12 @@ test('locale data and all localized guides exclude forbidden separators', () => 
     } else {
       const expectedThHref = file.startsWith('docs/') ? 'README_TH.md' : 'docs/README_TH.md';
       assert.ok(content.includes(`<a href="${expectedThHref}">ไทย</a>`), `${file}: missing ไทย switcher link`);
+    }
+    if (file === 'docs/README_AR.md') {
+      assert.ok(content.includes('<strong>العربية</strong>'), `${file}: missing active العربية switcher label`);
+    } else {
+      const expectedArHref = file.startsWith('docs/') ? 'README_AR.md' : 'docs/README_AR.md';
+      assert.ok(content.includes(`<a href="${expectedArHref}">العربية</a>`), `${file}: missing العربية switcher link`);
     }
   }
 });
@@ -4190,6 +4214,42 @@ test('Issue #443 & #447: all Antigravity v2.38 start-screen greetings/personas a
       assert.notEqual(voiceLabel, 'Hide composer voice mode button', `${lang}: missing Hide composer voice mode button`);
       assert.notEqual(voiceDesc, 'Off by default. Hide the dark Voice mode pill button in the composer (active voice sessions remain visible).', `${lang}: missing Hide composer voice mode button desc`);
     }
+    const hideMachineLabel = uiText('隐藏侧栏本机标签', 'Hide sidebar "This computer" label', lang);
+    const hideMachineDesc = uiText(
+      '默认关闭。隐藏左侧边栏项目标题和会话副标题中的“This computer”或“本机”后缀，释放项目名显示空间（远端设备与离线标识保留显示）。',
+      'Off by default. Hide the "This computer" suffix on local project headers and conversation subtitles in the left sidebar to reclaim project title width (remote devices and offline badges stay visible).',
+      lang
+    );
+    assert.doesNotMatch(hideMachineLabel, forbiddenDot);
+    assert.doesNotMatch(hideMachineDesc, forbiddenDot);
+    if (lang !== 'en' && !lang.startsWith('zh')) {
+      assert.notEqual(hideMachineLabel, 'Hide sidebar "This computer" label', `${lang}: missing Hide sidebar "This computer" label`);
+      assert.notEqual(hideMachineDesc, 'Off by default. Hide the "This computer" suffix on local project headers and conversation subtitles in the left sidebar to reclaim project title width (remote devices and offline badges stay visible).', `${lang}: missing Hide sidebar "This computer" label desc`);
+    }
+    const confirmArchivePairs = [
+      ['归档前二次确认', 'Confirm before archiving'],
+      [
+        '默认关闭。归档会话或项目前弹出确认窗口（支持按钮、右键菜单与快捷键），防止侧栏悬停或菜单误触。',
+        'Off by default. Show a confirmation dialog before archiving a conversation or project from buttons, menus, or shortcuts to prevent accidental clicks.'
+      ],
+      ['归档会话', 'Archive conversation'],
+      [
+        '确定要归档此会话吗？归档后可在归档列表中恢复。',
+        'Archive this conversation? You can restore it later from archived conversations.'
+      ],
+      [
+        '确定要归档此项目吗？归档后可在已归档项目中恢复。',
+        'Archive this project? You can restore it later from archived projects.'
+      ],
+      ['归档会话失败', 'Failed to archive conversation']
+    ];
+    for (const [zh, en] of confirmArchivePairs) {
+      const resolved = uiText(zh, en, lang);
+      assert.doesNotMatch(resolved, forbiddenDot, `${lang}: forbidden dot in ${resolved}`);
+      if (lang !== 'en' && !lang.startsWith('zh')) {
+        assert.notEqual(resolved, en, `${lang}: missing translation for ${en}`);
+      }
+    }
   }
   ctx.__agyLocalization.dispose();
   assert.deepEqual(nodes.map(n => n.nodeValue), originals);
@@ -5142,6 +5202,332 @@ test('sidebarPinnedProject settings copy renders in all 13 languages without mid
       assert.doesNotMatch(tw, /[\u00b7\u2022\u2027\u30fb]/u, `zh-TW: forbidden dot in ${en}`);
       assert.doesNotMatch(expected, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: forbidden dot in ${en}`);
       assert.equal(context.__agyI18n.uiText(zh, en, language), expected, `${language}: ${en}`);
+    }
+  }
+});
+
+test('Issue #739: command review prompt header Allow ...? and option No localize across all 13 languages without mis-translating plain prose', () => {
+  const makeEl = (tag, { role = '', tabindex = '', attrs = {} } = {}) => ({
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    childNodes: [],
+    parentElement: null,
+    matches(sel) {
+      return sel.split(',').map(s => s.trim()).some(p => {
+        if (p === tag) return true;
+        if (role && p === `[role="${role}"]`) return true;
+        if (tabindex && p === `[tabindex="${tabindex}"]`) return true;
+        if (attrs['data-markdown-root'] !== undefined && p === '[data-markdown-root]') return true;
+        return false;
+      });
+    },
+    closest(sel) {
+      for (let cur = this; cur; cur = cur.parentElement) {
+        if (cur.matches?.(sel)) return cur;
+      }
+      return null;
+    }
+  });
+  const makeText = (text, parent) => {
+    const node = { nodeType: 3, nodeValue: text, isConnected: true, parentElement: parent };
+    parent.childNodes.push(node);
+    return node;
+  };
+
+  // Split approval row: <div tabindex="0"><span>No </span><span>(tell the agent what to do instead)</span></div>
+  const splitRow = makeEl('div', { tabindex: '0' });
+  const splitNoSpan = makeEl('span');
+  const splitHintSpan = makeEl('span');
+  splitNoSpan.parentElement = splitRow;
+  splitHintSpan.parentElement = splitRow;
+  splitRow.childNodes.push(splitNoSpan, splitHintSpan);
+  const splitNoNode = makeText('No ', splitNoSpan);
+  const splitHintNode = makeText('(tell the agent what to do instead)', splitHintSpan);
+
+  // Nested wrapper inside a plain div row (without tabindex/button)
+  const plainOptDiv = makeEl('div');
+  const plainNoSpan = makeEl('span');
+  const plainHintSpan = makeEl('span');
+  plainNoSpan.parentElement = plainOptDiv;
+  plainHintSpan.parentElement = plainOptDiv;
+  plainOptDiv.childNodes.push(plainNoSpan, plainHintSpan);
+  const nestedSplitNoNode = makeText('No ', plainNoSpan);
+  const nestedSplitHintNode = makeText('(tell the agent what to do instead)', plainHintSpan);
+
+  // Interactive controls with standalone "No"
+  const buttonEl = makeEl('button');
+  const buttonNoNode = makeText('No', buttonEl);
+  const optionEl = makeEl('div', { role: 'option' });
+  const optionNoNode = makeText('No', optionEl);
+
+  // Plain prose / overview label "No" must stay untouched
+  const proseDiv = makeEl('div');
+  const proseNoNode = makeText('No', proseDiv);
+
+  // Command review header & single-string option
+  const headerEl = makeEl('div');
+  const headerNode = makeText('Allow check Desktop directory access?', headerEl);
+  const combinedOptionEl = makeEl('div');
+  const combinedOptionNode = makeText('No (tell the agent what to do instead)', combinedOptionEl);
+
+  // Markdown response body must stay untouched
+  const mdRoot = makeEl('div', { attrs: { 'data-markdown-root': '' } });
+  const mdText = makeText('Allow check Desktop directory access?', mdRoot);
+
+  const nodes = [
+    splitNoNode, splitHintNode,
+    nestedSplitNoNode, nestedSplitHintNode,
+    buttonNoNode, optionNoNode, proseNoNode,
+    headerNode, combinedOptionNode, mdText
+  ];
+  const doc = {
+    nodeType: 9,
+    body: makeEl('body'),
+    createTreeWalker() {
+      let i = 0;
+      return { nextNode: () => nodes[i++] || null };
+    },
+    querySelectorAll: () => []
+  };
+  const context = vm.createContext({
+    document: doc,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const { t } = context.__agyI18n;
+  const { originalText } = context.__agyLocalization;
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+
+  assert.equal(headerNode.nodeValue, '是否允许 check Desktop directory access？');
+  assert.equal(combinedOptionNode.nodeValue, '否（告诉智能体改用什么方式处理）');
+  assert.equal(splitNoNode.nodeValue, '否 ');
+  assert.equal(splitHintNode.nodeValue, '（告诉智能体改用什么方式处理）');
+  assert.equal(nestedSplitNoNode.nodeValue, '否 ');
+  assert.equal(buttonNoNode.nodeValue, '否');
+  assert.equal(optionNoNode.nodeValue, '否');
+  assert.equal(proseNoNode.nodeValue, 'No');
+  assert.equal(mdText.nodeValue, 'Allow check Desktop directory access?');
+  assert.equal(originalText(splitRow).trim(), 'No (tell the agent what to do instead)');
+
+  // All 13 languages check for Allow ...?, No, and No (tell the agent what to do instead)
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    const headerTranslated = t('Allow check Desktop directory access?', language);
+    const combinedTranslated = t('No (tell the agent what to do instead)', language);
+    const noTranslated = t('No', language);
+    assert.ok(headerTranslated?.trim() && headerTranslated.includes('check Desktop directory access'), `${language}: header`);
+    assert.ok(combinedTranslated?.trim(), `${language}: combined option`);
+    assert.ok(noTranslated?.trim(), `${language}: No`);
+    assert.doesNotMatch(headerTranslated, forbiddenDot, `${language}: header dot`);
+    assert.doesNotMatch(combinedTranslated, forbiddenDot, `${language}: combined dot`);
+    assert.doesNotMatch(noTranslated, forbiddenDot, `${language}: No dot`);
+    if (language !== 'en') {
+      assert.notEqual(headerTranslated, 'Allow check Desktop directory access?', `${language}: header untranslated`);
+      assert.notEqual(combinedTranslated, 'No (tell the agent what to do instead)', `${language}: combined untranslated`);
+      if (language !== 'es') assert.notEqual(noTranslated, 'No', `${language}: No untranslated`);
+    }
+    if (pack) {
+      assert.equal(noTranslated, pack.entries.No, `${language}: entries.No`);
+      assert.equal(combinedTranslated, pack.entries['No (tell the agent what to do instead)'], `${language}: entries combined`);
+    }
+  }
+
+  // Test French DOM application + English restore
+  context.__agyLocalePack = getLocalePack('fr');
+  context.__agyLocalization.apply('fr', true);
+  assert.equal(splitNoNode.nodeValue, 'Non ');
+  assert.equal(headerNode.nodeValue, 'Autoriser check Desktop directory access ?');
+  assert.equal(proseNoNode.nodeValue, 'No');
+
+  context.__agyLocalePack = null;
+  context.__agyLocalization.apply('en', true);
+  assert.equal(splitNoNode.nodeValue, 'No ');
+  assert.equal(headerNode.nodeValue, 'Allow check Desktop directory access?');
+  assert.equal(combinedOptionNode.nodeValue, 'No (tell the agent what to do instead)');
+  assert.equal(proseNoNode.nodeValue, 'No');
+});
+
+test('Issue #748: Antigravity 2.42.0 native UI strings translate across all 13 languages without markdown leakage or middle dots', () => {
+  const makeEl = (tag, attrs = {}) => ({
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    childNodes: [],
+    parentElement: null,
+    getAttribute: name => (Object.hasOwn(attrs, name) ? attrs[name] : null),
+    closest(selector) {
+      const parts = selector.split(',').map(s => s.trim()).filter(Boolean);
+      let cur = this;
+      while (cur) {
+        for (const part of parts) {
+          if (part === '[data-markdown-root]' && cur.getAttribute('data-markdown-root') !== null) return cur;
+        }
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+  });
+  const makeText = (value, parent) => {
+    const node = { nodeType: 3, nodeValue: value, isConnected: true, parentElement: parent };
+    parent.childNodes.push(node);
+    return node;
+  };
+  const samples = [
+    ['Preferences', '偏好设置', '偏好設定'],
+    ['Show tool arguments', '显示工具参数', '顯示工具參數'],
+    ['Hide tool arguments', '隐藏工具参数', '隱藏工具參數'],
+    ['Needs review', '待审查', '待審查']
+  ];
+  const uiNodes = samples.map(([en]) => makeText(en, makeEl('div')));
+  const mdRoot = makeEl('div', { 'data-markdown-root': '' });
+  const mdNodes = samples.map(([en]) => makeText(en, mdRoot));
+  const allNodes = [...uiNodes, ...mdNodes];
+  const doc = {
+    nodeType: 9,
+    body: makeEl('body'),
+    createTreeWalker() {
+      let i = 0;
+      return { nextNode: () => allNodes[i++] || null };
+    },
+    querySelectorAll: () => []
+  };
+  const context = vm.createContext({
+    document: doc,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const { t } = context.__agyI18n;
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+
+  for (let i = 0; i < samples.length; i++) {
+    const [en, zh, tw] = samples[i];
+    assert.equal(uiNodes[i].nodeValue, zh);
+    assert.equal(mdNodes[i].nodeValue, en);
+    assert.equal(t(en, 'zh-CN'), zh);
+    assert.equal(t(en, 'zh-TW'), tw);
+    assert.equal(t(en, 'en'), en);
+    for (const language of SUPPORTED_LANGUAGES) {
+      const pack = context.__agyLocalePack = getLocalePack(language);
+      const translated = t(en, language);
+      assert.ok(translated?.trim(), `${language}: ${en}`);
+      assert.doesNotMatch(translated, forbiddenDot, `${language}: ${en}`);
+      if (language !== 'en') assert.notEqual(translated, en, `${language}: untranslated ${en}`);
+      if (pack) assert.equal(translated, pack.entries[en], `${language}: pack.entries[${en}]`);
+    }
+  }
+
+  context.__agyLocalePack = null;
+  context.__agyLocalization.apply('en', true);
+  for (let i = 0; i < samples.length; i++) {
+    assert.equal(uiNodes[i].nodeValue, samples[i][0]);
+  }
+});
+
+test('local AI provider SSH unsupported and Configured labels are localized across all 13 languages', () => {
+  const labels = [
+    ['SSH 远端窗口不支持检测本机接口', 'Local provider detection is unavailable in SSH remote windows'],
+    ['已配置', 'Configured']
+  ];
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({ document, NodeFilter: { SHOW_TEXT: 4 }, __agyToZhTw: toZhTw, MutationObserver: class { observe() {} disconnect() {} } });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, en] of labels) {
+      const translated = context.__agyI18n.uiText(zh, en, language);
+      assert.ok(translated?.trim(), `${language}: ${en}`);
+      assert.doesNotMatch(translated, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: ${en}`);
+      if (pack) {
+        assert.equal(translated, pack.uiEntries[en], `${language}: ${en}`);
+        assert.notEqual(translated, en, `${language}: ${en}`);
+      }
+    }
+  }
+});
+
+test('Issue #627: sidebar external worker status strings render in all 13 languages without middle dots', () => {
+  const labels = [
+    ['外部后台', '外部背景', 'External bg'],
+    ['外部子智能体后台运行中', '外部子智能體背景執行中', 'External subagents running in background'],
+    ['外部子智能体等待回复', '外部子智能體等待回覆', 'External subagent waiting for reply'],
+    ['等待回复', '等待回覆', 'Waiting for reply']
+  ];
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({
+    document,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, tw, en] of labels) {
+      const expected = ({ 'zh-CN': zh, 'zh-TW': tw, en })[language] ?? pack?.uiEntries[en];
+      assert.ok(expected?.trim(), `${language}: missing translation for ${en}`);
+      if (pack) assert.notEqual(expected, en, `${language}: untranslated ${en}`);
+      assert.doesNotMatch(zh, /[\u00b7\u2022\u2027\u30fb]/u, `zh-CN: forbidden dot in ${en}`);
+      assert.doesNotMatch(tw, /[\u00b7\u2022\u2027\u30fb]/u, `zh-TW: forbidden dot in ${en}`);
+      assert.doesNotMatch(expected, /[\u00b7\u2022\u2027\u30fb]/u, `${language}: forbidden dot in ${en}`);
+      assert.equal(context.__agyI18n.uiText(zh, en, language), expected, `${language}: ${en}`);
+    }
+  }
+});
+
+test('PR #749: subagent workgroup tool action and status labels localize across all 13 languages without middle dots', () => {
+  const labels = [
+    ['正在分析', 'Analyzing'],
+    ['已分析', 'Analyzed'],
+    ['正在搜索', 'Searching'],
+    ['已搜索', 'Searched'],
+    ['正在编辑', 'Editing'],
+    ['已编辑', 'Edited'],
+    ['正在运行', 'Running'],
+    ['已运行', 'Ran'],
+    ['正在执行', 'Running'],
+    ['已执行', 'Ran'],
+    ['正在思考', 'Thinking'],
+    ['思考过程', 'Thinking'],
+    ['正在思考…', 'Thinking…'],
+    ['探索记录', 'Explored'],
+    ['正在探索', 'Exploring'],
+    ['正在运行命令', 'Running command'],
+    ['正在编辑文件', 'Editing files'],
+    ['正在联网搜索', 'Searching web'],
+    ['已联网搜索', 'Searched web'],
+    ['正在执行工具…', 'Running tools…'],
+    ['正在启动…', 'Starting…']
+  ];
+  const document = { nodeType: 9, createTreeWalker: () => ({ nextNode: () => null }), querySelectorAll: () => [] };
+  const context = vm.createContext({
+    document,
+    NodeFilter: { SHOW_TEXT: 4 },
+    __agyToZhTw: toZhTw,
+    MutationObserver: class { observe() {} disconnect() {} }
+  });
+  vm.runInContext(readFileSync('lib/native-i18n.js', 'utf8'), context);
+  const forbiddenDot = /[\u00b7\u2022\u2027\u30fb]/u;
+  assert.equal(SUPPORTED_LANGUAGES.length, 13);
+  for (const language of SUPPORTED_LANGUAGES) {
+    const pack = context.__agyLocalePack = getLocalePack(language);
+    for (const [zh, en] of labels) {
+      const translated = context.__agyI18n.uiText(zh, en, language);
+      assert.ok(translated?.trim(), `${language}: missing translation for ${en}`);
+      assert.doesNotMatch(translated, forbiddenDot, `${language}: forbidden dot in ${en}`);
+      if (language === 'zh-CN') assert.equal(translated, zh);
+      else if (language === 'zh-TW') assert.equal(translated, toZhTw(zh));
+      else if (language === 'en') assert.equal(translated, en);
+      else {
+        assert.ok(pack?.uiEntries[en]?.trim(), `${language}: missing uiEntries[${en}]`);
+        assert.doesNotMatch(pack.uiEntries[en], forbiddenDot, `${language}: forbidden dot in uiEntries[${en}]`);
+        assert.notEqual(pack.uiEntries[en], en, `${language}: untranslated uiEntries[${en}]`);
+        assert.notEqual(translated, en, `${language}: untranslated ${en}`);
+      }
     }
   }
 });

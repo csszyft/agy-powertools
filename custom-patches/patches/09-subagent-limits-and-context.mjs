@@ -200,7 +200,8 @@ function codexTimer(text) {
   return sequence(text,
     s => editScope(s, 'codex-exec', scope, block => edited(block, [
       ['codex-timeout-default', 'timeoutMs = 1_800_000,', 'timeoutMs = 0,'],
-      ['codex-hard-timeout', 'timer = setTimeout(() => {\n        timedOut = true;', 'timer = setLongTimeout(() => {\n        timedOut = true;'],
+      ['codex-hard-timeout', /timer = setTimeout\(\(\) => \{\r?\n(?:        if \(stdoutOverflowError \|\| settled\) return;\r?\n)?        timedOut = true;/,
+        hit => hit.replace('setTimeout(', 'setLongTimeout(')],
       ['codex-clear-hard-timeout', 'if (timer) clearTimeout(timer);', 'timer?.cancel();'],
       ['codex-idle-reset', /    const resetIdleTimer = \(\) => \{\n[^\n]+\n      if \(idleTimer\) clearTimeout\(idleTimer\);/m,
         hit => hit.replace('if (idleTimer) clearTimeout(idleTimer);', 'idleTimer?.cancel();')],

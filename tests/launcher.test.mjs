@@ -37,8 +37,11 @@ import {
   readLocalFileForAttach,
   parseFileUriAnchor,
   discoverOpenWithApps,
-  openFileWithApp
+  openFileWithApp,
+  resolveLaunchProxy
 } from '../lib/launcher.mjs';
+import { inspectProxyRuntime } from '../lib/proxy.mjs';
+import { validateRelaunchJob } from '../lib/relaunch-worker.mjs';
 import { startSidecarWebUi, renderAuxPaneHtml } from '../lib/sidecar-ui.mjs';
 
 test('injectDebugArg and removeDebugArg preserve user arguments and avoid duplicates', () => {
@@ -277,6 +280,78 @@ test('Windows .lnk shortcuts targeting Antigravity.exe are updated and restored 
     const restored = restoreLaunchers({ home, dataDir, platform: 'win32', sandbox: true });
     assert.deepEqual(restored.restored, [agyLnk]);
     assert.equal(readArgs(agyLnk), '--wsl-distro=Ubuntu');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Linux 2.42.0 antigravity-app executable and desktop entry are discovered', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-linux-app-'));
+  try {
+    const appRoot = join(root, 'Antigravity');
+    const binDir = join(appRoot, 'resources', 'bin');
+    mkdirSync(binDir, { recursive: true });
+    const exe = join(appRoot, 'antigravity-app'), lsExe = join(binDir, 'language_server_linux_x64');
+    writeFileSync(exe, ''); writeFileSync(lsExe, '');
+    assert.equal(resolveAntigravityExecutable({ platform: 'linux', env: { ANTIGRAVITY_AGENTAPI_EXE: lsExe }, home: root, execPath: '' }), exe);
+    assert.equal(resolveAntigravityExecutable({ platform: 'linux', env: {}, home: root, execPath: exe }), exe);
+
+    const home = join(root, 'home'), dataDir = join(root, 'data'), sysApps = join(root, 'sys-apps');
+    mkdirSync(sysApps, { recursive: true });
+    writeFileSync(join(sysApps, 'antigravity-app.desktop'), `[Desktop Entry]\nExec="${exe}" %U\n`);
+    const created = configureLaunchers({ home, dataDir, platform: 'linux', sandbox: true, systemApplicationsDir: sysApps });
+    const userApps = join(home, '.local', 'share', 'applications');
+    const userFile = join(userApps, 'antigravity-app.desktop');
+    assert.deepEqual(created.updated, [userFile]);
+    assert.equal(readFileSync(userFile, 'utf8'), `[Desktop Entry]\nExec="${exe}" --remote-debugging-port=0 %U\n`);
+    restoreLaunchers({ home, dataDir, platform: 'linux', sandbox: true });
+    assert.equal(existsSync(userFile), false);
+
+    // Fallback restore without launcher-state.json unpatches both antigravity-app.desktop and antigravity.desktop without duplicates.
+    const legacyUserFile = join(userApps, 'antigravity.desktop');
+    mkdirSync(userApps, { recursive: true });
+    writeFileSync(userFile, `[Desktop Entry]\nExec="${exe}" --remote-debugging-port=0 %U\n`);
+    writeFileSync(legacyUserFile, `[Desktop Entry]\nExec="/opt/Antigravity/antigravity" --remote-debugging-port=0 %U\n`);
+    const fallbackRestored = restoreLaunchers({ home, dataDir, platform: 'linux', sandbox: true });
+    assert.deepEqual(fallbackRestored.restored, [userFile, legacyUserFile]);
+    assert.equal(readFileSync(userFile, 'utf8'), `[Desktop Entry]\nExec="${exe}" %U\n`);
+    assert.equal(readFileSync(legacyUserFile, 'utf8'), `[Desktop Entry]\nExec="/opt/Antigravity/antigravity" %U\n`);
+
+    // Duplicate entries in state.desktopEntries are deduplicated on restore.
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(userFile, `[Desktop Entry]\nExec="${exe}" --remote-debugging-port=0 %U\n`);
+    writeFileSync(join(dataDir, 'launcher-state.json'), JSON.stringify({
+      desktopEntries: [
+        { path: userFile, mode: 'patched' },
+        { path: userFile, mode: 'patched' }
+      ]
+    }));
+    const dedupedRestored = restoreLaunchers({ home, dataDir, platform: 'linux', sandbox: true });
+    assert.deepEqual(dedupedRestored.restored, [userFile]);
+    assert.equal(readFileSync(userFile, 'utf8'), `[Desktop Entry]\nExec="${exe}" %U\n`);
+
+    // discoverOpenWithApps recognizes antigravity-app in standard paths and PATH, while keeping legacy antigravity fallback.
+    const appFromUsrBin = discoverOpenWithApps({
+      platform: 'linux', env: { PATH: '' }, home: '/mock/home',
+      exists: p => p === '/usr/bin/antigravity-app' || p === '/usr/bin/antigravity',
+      readdir: () => []
+    }).find(a => a.id === 'antigravity');
+    assert.equal(appFromUsrBin?.command, '/usr/bin/antigravity-app');
+
+    const pathAppBin = join('/mock/bin', 'antigravity-app');
+    const appFromPath = discoverOpenWithApps({
+      platform: 'linux', env: { PATH: '/mock/bin' }, home: '/mock/home',
+      exists: p => p === pathAppBin,
+      readdir: () => []
+    }).find(a => a.id === 'antigravity');
+    assert.equal(appFromPath?.command, pathAppBin);
+
+    const legacyFromUsrBin = discoverOpenWithApps({
+      platform: 'linux', env: { PATH: '' }, home: '/mock/home',
+      exists: p => p === '/usr/bin/antigravity',
+      readdir: () => []
+    }).find(a => a.id === 'antigravity');
+    assert.equal(legacyFromUsrBin?.command, '/usr/bin/antigravity');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1056,6 +1131,22 @@ test('macOS desktop ancestor lookup follows parents and fails closed', () => {
   const stdout = '1 /Applications/Antigravity.app/Contents/MacOS/Antigravity';
   assert.equal(hasMacDesktopAncestor({ parentPid: 10, runPs: () => ({ status: 1, stdout }) }), false);
   assert.equal(hasMacDesktopAncestor({ parentPid: 10, runPs: () => ({ status: null, error: new Error('timeout'), stdout }) }), false);
+});
+
+test('macOS desktop ancestor lookup checks the bundle identifier of a renamed app', () => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-mac-ancestor-'));
+  try {
+    const app = join(home, '自定义客户端.app');
+    mkdirSync(join(app, 'Contents'), { recursive: true });
+    const stdout = `1 ${app.replaceAll('\\', '/')}/Contents/MacOS/Antigravity`;
+    const runPs = () => ({ status: 0, stdout });
+    for (const [id, expected] of [['com.google.antigravity', true], ['com.other.app', false]]) {
+      writeFileSync(join(app, 'Contents', 'Info.plist'), `<key>CFBundleIdentifier</key><string>${id}</string>`);
+      assert.equal(hasMacDesktopAncestor({ parentPid: 10, runPs }), expected);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test('scheduleRelaunchWithDebugPort reads saved proxy settings across platforms without creating shortcuts', () => {
@@ -2776,6 +2867,50 @@ test('Issue #141: proxy auto-relaunch circuit breaker self-heals from legacy dea
   }
 });
 
+test('macOS resolvers identify renamed apps by bundle identifier and skip nested Frameworks apps', () => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-mac-renamed-'));
+  try {
+    const plist = '<key>CFBundleIdentifier</key>\n<string>com.google.antigravity</string>';
+    for (const name of ['CustomClient.app', '自定义客户端.app']) {
+      const app = join(home, name);
+      const helper = join(app, 'Contents', 'Frameworks', 'Antigravity Helper.app');
+      const plugin = join(app, 'Contents', 'Frameworks', 'Plugin.app');
+      for (const bundle of [app, helper, plugin]) {
+        mkdirSync(join(bundle, 'Contents'), { recursive: true });
+        writeFileSync(join(bundle, 'Contents', 'Info.plist'), plist);
+      }
+      const agent = join(app, 'Contents', 'Resources', 'bin', 'language_server');
+      for (const seed of [
+        { env: { ANTIGRAVITY_AGENTAPI_EXE: agent }, execPath: '' },
+        { env: {}, execPath: join(helper, 'Contents', 'MacOS', 'Antigravity Helper') },
+        { env: {}, execPath: join(plugin, 'Contents', 'MacOS', 'Plugin') }
+      ]) {
+        assert.equal(resolveMacSourceApp({ home, sandbox: true, ...seed }), app);
+        assert.equal(resolveAntigravityExecutable({ platform: 'darwin', home, ...seed }), app);
+      }
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('macOS resolvers reject renamed apps with a missing or unrelated bundle identifier', () => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-mac-unrelated-'));
+  try {
+    const app = join(home, 'CustomClient.app');
+    mkdirSync(join(app, 'Contents'), { recursive: true });
+    const execPath = join(app, 'Contents', 'MacOS', 'Antigravity');
+    const exists = candidate => candidate === app;
+    for (const id of ['', 'com.other.app', 'com.google.antigravity.beta']) {
+      if (id) writeFileSync(join(app, 'Contents', 'Info.plist'), `<key>CFBundleIdentifier</key><string>${id}</string>`);
+      assert.equal(resolveMacSourceApp({ home, sandbox: true, env: {}, execPath }), '');
+      assert.equal(resolveAntigravityExecutable({ platform: 'darwin', home, env: {}, execPath, exists }), '');
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('Issue #157 & PR #158: resolveMacSourceApp and resolveAntigravityExecutable skip real on-disk Electron Helper and Frameworks bundles', () => {
   const home = mkdtempSync(join(tmpdir(), 'agy-mac-helper-disk-'));
   try {
@@ -3116,4 +3251,119 @@ test('WSL reveal selects files with Explorer and opens directories and drive roo
     queueMicrotask(() => child.emit('error', new Error('EACCES')));
     return child;
   } }), /WSL.*EACCES/);
+});
+
+test('resolveLaunchProxy preserves password-only proxy auth and >480-char bypass parity with inspectProxyRuntime', () => {
+  for (const proxyUrl of ['http://:secret-token@127.0.0.1:7890', 'socks5h://:clash-pass@127.0.0.1:7897']) {
+    const settings = {
+      proxyEnabled: true,
+      proxyUrl,
+      proxyBypass: 'localhost,127.0.0.1,::1,internal.corp',
+      proxyForceHttp1: false
+    };
+    const launch = resolveLaunchProxy({
+      proxy: {
+        enabled: settings.proxyEnabled,
+        url: settings.proxyUrl,
+        bypass: settings.proxyBypass,
+        forceHttp1: settings.proxyForceHttp1
+      }
+    });
+    assert.equal(launch.enabled, true);
+    assert.equal(launch.url, proxyUrl);
+    const runtimeEnv = {
+      AGY_POWERTOOLS_PROXY_SPEC: launch.specKey,
+      HTTP_PROXY: launch.url,
+      HTTPS_PROXY: launch.url,
+      ALL_PROXY: launch.url,
+      NO_PROXY: launch.bypass
+    };
+    const inspected = inspectProxyRuntime(settings, runtimeEnv);
+    assert.equal(inspected.mismatch, false);
+    assert.equal(inspected.reason, 'active');
+  }
+
+  // Over-480-char bypass falls back identically to DEFAULT_PROXY_BYPASS instead of diverging on truncation
+  const hugeBypass = Array.from({ length: 40 }, (_, i) => `host-${i}.internal.corp.example`).join(',');
+  assert.ok(hugeBypass.length > 480);
+  const settingsHuge = {
+    proxyEnabled: true,
+    proxyUrl: 'http://127.0.0.1:7890',
+    proxyBypass: hugeBypass,
+    proxyForceHttp1: true
+  };
+  const launchHuge = resolveLaunchProxy({
+    proxy: {
+      enabled: true,
+      url: settingsHuge.proxyUrl,
+      bypass: settingsHuge.proxyBypass,
+      forceHttp1: true
+    }
+  });
+  const inspectedHuge = inspectProxyRuntime(settingsHuge, {
+    AGY_POWERTOOLS_PROXY_SPEC: launchHuge.specKey,
+    HTTPS_PROXY: launchHuge.url,
+    NO_PROXY: launchHuge.bypass,
+    GODEBUG: 'http2client=0'
+  });
+  assert.equal(inspectedHuge.mismatch, false);
+  assert.equal(inspectedHuge.reason, 'active');
+
+  // End-to-end scheduleRelaunchWithDebugPort preserves password-only auth across Linux/macOS env & Windows relaunch-job.json
+  const root = mkdtempSync(join(tmpdir(), 'agy-pw-only-relaunch-'));
+  try {
+    const dataDir = join(root, 'data');
+    mkdirSync(dataDir, { recursive: true });
+    const linuxExe = join(root, 'antigravity-app');
+    writeFileSync(linuxExe, '#!/bin/sh\n', { mode: 0o755 });
+    const winDir = join(root, 'Programs', 'antigravity');
+    mkdirSync(winDir, { recursive: true });
+    writeFileSync(join(winDir, 'Antigravity.exe'), 'MZ', { mode: 0o755 });
+
+    const savedSettings = {
+      proxyEnabled: true,
+      proxyUrl: 'http://:secret-token@127.0.0.1:7890',
+      proxyBypass: 'localhost,127.0.0.1,::1',
+      proxyForceHttp1: false
+    };
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify(savedSettings), 'utf8');
+
+    let linuxSpawnEnv = null;
+    // The variable names the bundled server, and the app is found from there. CI has no installed app to fall back on.
+    const linuxEnv = { ANTIGRAVITY_AGENTAPI_EXE: join(root, 'resources', 'bin', 'language_server') };
+    assert.equal(resolveAntigravityExecutable({ platform: 'linux', env: linuxEnv, home: root, execPath: '', wsl: false }), linuxExe);
+    scheduleRelaunchWithDebugPort({
+      home: root,
+      dataDir,
+      platform: 'linux',
+      wsl: false,
+      env: linuxEnv,
+      spawnProcess(_cmd, _args, opts) { linuxSpawnEnv = opts.env; return { unref() {} }; }
+    });
+    assert.equal(linuxSpawnEnv.AGY_PROXY_URL, 'http://:secret-token@127.0.0.1:7890');
+    assert.equal(
+      inspectProxyRuntime(savedSettings, {
+        HTTPS_PROXY: linuxSpawnEnv.AGY_PROXY_URL,
+        NO_PROXY: linuxSpawnEnv.AGY_PROXY_BYPASS,
+        AGY_POWERTOOLS_PROXY_SPEC: linuxSpawnEnv.AGY_PROXY_SPEC
+      }).reason,
+      'active'
+    );
+
+    const winRes = scheduleRelaunchWithDebugPort({
+      home: root,
+      dataDir,
+      platform: 'win32',
+      useExplorerCmd: false,
+      env: { LOCALAPPDATA: root },
+      spawnProcess() { return { unref() {} }; }
+    });
+    const winJob = JSON.parse(readFileSync(winRes.jobPath, 'utf8'));
+    assert.deepEqual(validateRelaunchJob(winJob, { jobPath: winRes.jobPath, allowAnyTargetForTest: true }), { valid: true });
+    assert.equal(winJob.proxyEnv.HTTPS_PROXY, 'http://:secret-token@127.0.0.1:7890');
+    assert.equal(inspectProxyRuntime(savedSettings, winJob.proxyEnv).mismatch, false);
+    assert.equal(inspectProxyRuntime(savedSettings, winJob.proxyEnv).reason, 'active');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

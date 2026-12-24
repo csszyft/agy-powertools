@@ -568,8 +568,8 @@ function nativeUi(text) {
       try {
         const res=await request(restorePrevious ? 'accounts.restorePrevious' : 'accounts.switch',{accountId,relaunch:true,...(auto===true?{auto:true}:{}),...(forceOverride?{forceOverridePending:true}:{})});`
     ]]),
-    ['ui-root-tag-auth', "        const mount = document.createElement(['ext-aux-pane', 'composer-git'].includes(kind) ? 'div' : 'span');",
-      "        const mount = document.createElement(['ext-aux-pane', 'composer-git', 'auth-screen-switcher'].includes(kind) ? 'div' : 'span');"],
+    ['ui-root-tag-auth', /        const mount = document\.createElement\(\['ext-aux-pane', 'composer-git'(, 'composer-ext-workers')?\]\.includes\(kind\) \? 'div' : 'span'\);/,
+      (_m, extra = '') => `        const mount = document.createElement(['ext-aux-pane', 'composer-git'${extra}, 'auth-screen-switcher'].includes(kind) ? 'div' : 'span');`],
     ['ui-root-class-auth', "        mount.className = kind === 'outline' ? 'contents' :",
       "        mount.className = kind === 'outline' ? 'contents' : kind === 'auth-screen-switcher' ? 'pt-auth-root' :"],
     ['ui-mount-auth-bar', /      const settingsBtn = document\.querySelector\('\[data-testid="settings-button"\]'\);\r?\n      if \(settingsBtn\?\.parentElement && panels\?\.AccountSwitcher && switcherActive\) \{\r?\n        renderRoot\(settingsBtn, settingsBtn\.parentElement, settingsBtn, settingsBtn, (?:\(\)=>)?h\(panels\.AccountSwitcher\), 'account-switcher', 'mounted'\);\r?\n      \}/,

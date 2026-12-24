@@ -10,7 +10,7 @@ import { resolveRate } from '../lib/pricing.mjs';
 const FORBIDDEN_DOTS = /[\u00b7\u2022\u2027\u30fb]/;
 
 test('Pricing saves a single edited rate, previews Carbon defaults, and resets only that model', async () => {
-  const model = 'gemini-4-carbon';
+  const model = 'gemini-carbon';
   const defaultRate = { model, input: 12, output: 60, cache: 0.6, official: { input: 4, output: 20, cache: 0.2 }, multiplier: 3, defaultMultiplier: 3, quotaDefault: true };
   let rate = defaultRate, repriced = 0, focused = 0;
   const calls = [];
@@ -341,8 +341,8 @@ test('Issue #275 Item 1a: Project & Model cross-filtering, dismissible active fi
   assert.ok(ui.collectText(ui.find(tree, 'agy-overview-chip-project')).includes('beta'));
   // ProjectUsage still shows both projects so user can toggle/switch easily
   assert.ok(ui.find(tree, 'agy-project-row-1'));
-  // Model statistics only shows models used in beta (gemini-4-neon, NOT claude-opus-5-5)
-  assert.ok(ui.find(tree, 'agy-model-row-gemini-4-neon'));
+  // Model statistics only shows models used in beta (gemini-neon, NOT claude-opus-5-5)
+  assert.ok(ui.find(tree, 'agy-model-row-gemini-neon'));
   assert.equal(ui.find(tree, 'agy-model-row-claude-opus-5-5'), null);
 
   // Clicking same project row again toggles it off -> back to 3 requests
@@ -351,11 +351,11 @@ test('Issue #275 Item 1a: Project & Model cross-filtering, dismissible active fi
   assert.equal(kpiReqVal(tree), '3');
   assert.equal(ui.find(tree, 'agy-overview-chip-project'), null);
 
-  // Click model row 'gemini-4-neon' -> filters Overview to 2 requests, dims claude row, shows chip
-  ui.find(tree, 'agy-model-row-gemini-4-neon').props.onClick();
+  // Click model row 'gemini-neon' -> filters Overview to 2 requests, dims claude row, shows chip
+  ui.find(tree, 'agy-model-row-gemini-neon').props.onClick();
   tree = ui.renderOverview(dash);
   assert.equal(kpiReqVal(tree), '2');
-  assert.equal(ui.find(tree, 'agy-model-row-gemini-4-neon').props['data-selected'], 'true');
+  assert.equal(ui.find(tree, 'agy-model-row-gemini-neon').props['data-selected'], 'true');
   assert.equal(ui.find(tree, 'agy-model-row-claude-opus-5-5').props['data-dim'], 'true');
   assert.ok(ui.find(tree, 'agy-overview-chip-model'));
 
@@ -380,7 +380,7 @@ test('Issue #275 Item 1a: Project & Model cross-filtering, dismissible active fi
   // Stale filter reset: switch range from 30d to 'today' where '/work/beta' does NOT exist!
   ui.find(tree, 'agy-range-today').props.onClick();
   tree = ui.renderOverview(dash);
-  // beta is stale in 'today' -> cleared automatically; gemini-4-neon STILL exists in 'today' (r1)!
+  // beta is stale in 'today' -> cleared automatically; gemini-neon STILL exists in 'today' (r1)!
   assert.equal(ui.find(tree, 'agy-overview-chip-project'), null);
   assert.ok(ui.find(tree, 'agy-overview-chip-model'));
   assert.equal(kpiReqVal(tree), '1');
@@ -444,14 +444,14 @@ test('Issue #275 Item 1b & 1c: One-click drill-down (Model, Project, Errors) and
   heatCostTab.props.onClick();
   tree = ui.renderPage();
 
-  // Drill down from Model row 'gemini-4-neon' (which has BOTH High & Medium variants!) -> lands on Requests tab with modelGroup chip matching all 3 Neon rows
-  ui.find(tree, 'agy-model-drill-gemini-4-neon').props.onClick({ stopPropagation() {} });
+  // Drill down from Model row 'gemini-neon' (which has BOTH High & Medium variants!) -> lands on Requests tab with modelGroup chip matching all 3 Neon rows
+  ui.find(tree, 'agy-model-drill-gemini-neon').props.onClick({ stopPropagation() {} });
   // Simulate React unmount of Overview child hooks when switching tab
   ui.unmountPrefix('page>Overview:');
   tree = ui.renderPage();
   assert.ok(ui.find(tree, 'agy-requests-table'));
   assert.ok(ui.find(tree, 'agy-events-chip-model'));
-  assert.ok(ui.collectText(ui.find(tree, 'agy-events-chip-model')).includes('gemini-4-neon'));
+  assert.ok(ui.collectText(ui.find(tree, 'agy-events-chip-model')).includes('gemini-neon'));
   const reqRows = ui.findAll(tree, n => n.type === 'tr' && typeof n.props?.key === 'string' && n.props.key.startsWith('req:'));
   assert.equal(reqRows.length, 3, 'Matches all Gemini 4 Neon variants across all accounts');
   assert.equal(ui.collectText(ui.find(tree, 'agy-requests-table')).includes('Claude Opus'), false);
@@ -500,7 +500,7 @@ test('Issue #275 Item 1b & 1c: One-click drill-down (Model, Project, Errors) and
   // Open QuickPopover first
   qUi.find(qTree, 'agy-titlebar-quick-trigger').props.onClick();
   qTree = qUi.renderQuickPopover();
-  qUi.find(qTree, 'agy-model-row-gemini-4-neon').props.onClick();
+  qUi.find(qTree, 'agy-model-row-gemini-neon').props.onClick();
   qTree = qUi.renderQuickPopover();
   assert.ok(qUi.find(qTree, 'agy-overview-chip-model'));
   qUi.find(qTree, 'agy-quick-tab-settings').props.onClick();
@@ -532,7 +532,7 @@ test('Issue #275 Item 2: Model statistics TTFT P50/P90 sub-second tooltip and To
 
   // Verify summarizeRequests aggregates thinkingTokens without double counting in tokens
   const summary = summarizeRequests(requests, { start: now - 10_000, end: now + 1000 });
-  const neonStat = summary.models.find(m => m.id === 'gemini-4-neon');
+  const neonStat = summary.models.find(m => m.id === 'gemini-neon');
   assert.equal(neonStat.thinkingTokens, 1000);
   assert.equal(neonStat.tokens, 5000 + 10500 + 3600);
   assert.equal(neonStat.ttftCount, 3);
@@ -542,7 +542,7 @@ test('Issue #275 Item 2: Model statistics TTFT P50/P90 sub-second tooltip and To
   // Render in English
   const enUi = createOverviewHarness(null, { overviewRange: 'today', language: 'en' });
   const enTree = enUi.renderOverview({ requests });
-  const neonRow = enUi.find(enTree, 'agy-model-row-gemini-4-neon');
+  const neonRow = enUi.find(enTree, 'agy-model-row-gemini-neon');
   const neonTtft = enUi.find(neonRow, 'agy-model-avg-ttft');
   const neonTok = enUi.find(neonRow, 'agy-model-tokens');
   // Compact cell text remains x.xs for backwards compatibility
@@ -572,7 +572,7 @@ test('Issue #275 Item 2: Model statistics TTFT P50/P90 sub-second tooltip and To
   // Render in zh-CN
   const zhUi = createOverviewHarness(null, { overviewRange: 'today', language: 'zh-CN' });
   const zhTree = zhUi.renderOverview({ requests });
-  const zhNeonRow = zhUi.find(zhTree, 'agy-model-row-gemini-4-neon');
+  const zhNeonRow = zhUi.find(zhTree, 'agy-model-row-gemini-neon');
   const zhTtftTip = zhUi.find(zhNeonRow, 'agy-model-avg-ttft').props['data-pt-tip'];
   const zhTokTip = zhUi.find(zhNeonRow, 'agy-model-tokens').props['data-pt-tip'];
   assert.ok(zhTtftTip.includes('平均: 973ms'));
@@ -891,7 +891,7 @@ test('ProjectUsage calls useState hooks before checking D.summarizeProjects avai
   const now = Date.now();
   const dash = {
     activeAccountEmail: 'alice@example.com',
-    requests: [{ timestampMs: now - 1000, model: 'gemini-4-neon', inputTokens: 100, cacheReadTokens: 0, outputTokens: 20, status: 'success', projectPath: '/work/alpha', projectName: 'alpha' }],
+    requests: [{ timestampMs: now - 1000, model: 'gemini-neon', inputTokens: 100, cacheReadTokens: 0, outputTokens: 20, status: 'success', projectPath: '/work/alpha', projectName: 'alpha' }],
     errors: []
   };
 

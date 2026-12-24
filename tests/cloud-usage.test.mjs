@@ -58,7 +58,7 @@ test('Cloud capture passively reads the mounted native state and projects only c
   assert.equal(batches[0].rows[0].stepIndex, 14);
   assert.doesNotMatch(JSON.stringify(batches[0]), /responseHeader|omit/);
   const [parsed] = parseCloudUsageBatch(batches[0], now);
-  assert.equal(parsed.model, 'Gemini 4 Neon (XHigh)');
+  assert.equal(parsed.model, 'Gemini Neon (XHigh)');
   assert.equal(parsed.timestampMs, Math.floor(now / 1000) * 1000 + 85);
   assert.equal(parsed.inputTokens + parsed.cacheReadTokens + parsed.outputTokens, 625);
   trajectorySlice.stepsInSlice = [...trajectorySlice.stepsInSlice];

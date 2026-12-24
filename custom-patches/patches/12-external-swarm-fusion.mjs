@@ -865,7 +865,7 @@ import { createExternalSwarmService } from './external-swarm.mjs';`],
                 }
               }
             }`],
-    ['host-stop-timer', /    stopped = true;(?: clearInterval\(timer\);|(?:\r?\n    try \{ stopController\.abort\(\); \} catch \{\})?(?:\r?\n    for \(const client of pendingProbes\) closeClientSocket\(client\);)?(?:\r?\n    completedIntentPredictions\.clear\(\);)?\r?\n    if \(timer !== null\) \{ clearTimeout\(timer\); timer = null; \})/,
+    ['host-stop-timer', /    stopped = true;(?: clearInterval\(timer\);|(?:\r?\n    try \{ stopController\.abort\(\); \} catch \{\})?(?:\r?\n    for \(const client of pendingProbes\) closeClientSocket\(client\);)?(?:\r?\n    webdav\.stopAutoSync\(\);)?(?:\r?\n    completedIntentPredictions\.clear\(\);)?\r?\n    if \(timer !== null\) \{ clearTimeout\(timer\); timer = null; \})/,
       hit => `${hit}\n    if (externalSwarmTimer) { clearInterval(externalSwarmTimer); externalSwarmTimer = null; }\n    try { externalSwarm.dispose?.(); } catch {}`],
     ['host-stop-swarm-dispose',
       `"globalThis.__agyApplyCustomCss?.('',false);globalThis.__agyLocalization?.dispose()"`,
@@ -930,7 +930,7 @@ function nativeUi(text) {
   }
   return edited(text, [
     ['ui-open-external-worker',
-      /(        delete globalThis\.__agyPowertools; delete globalThis\.__agyPowertoolsReceive;(?: delete globalThis\.__agyPowertoolsReceiveChunk;)? delete globalThis\.__agyPowertoolsSetCodexQuota; delete globalThis\.__agyPowertoolsSetFxRate; delete globalThis\.__agyApplyCustomCss;)\r?\n      \}\r?\n    \};/,
+      /(        delete globalThis\.__agyPowertools; delete globalThis\.__agyPowertoolsReceive;(?: delete globalThis\.__agyPowertoolsReceiveChunk;)? delete globalThis\.__agyPowertoolsSetCodexQuota;(?: delete globalThis\.__agyPowertoolsSetCompanionQuotas;)? delete globalThis\.__agyPowertoolsSetFxRate; delete globalThis\.__agyApplyCustomCss;)\r?\n      \}\r?\n    \};/,
       (_m, delLine) => `${delLine}
         delete globalThis.__agyPowertoolsOpenExternalWorker;
       }

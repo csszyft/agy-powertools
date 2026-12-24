@@ -97,6 +97,7 @@ test('update verification preserves the compatibility error in state and worker 
 test('Issue #479: lifecycle installs the wakeup hook with absolute paths and a verified receipt', async t => {
   const s = sandbox('agy hook 路径-');
   t.after(s.clean);
+  createSettingsStore(s.paths.data).set({ externalSubagents: true });
   await installPlugin({ bundle: original, home: s.home, stop });
 
   const hooksBytes = readFileSync(join(s.paths.installed, 'hooks.json'));
@@ -136,6 +137,7 @@ test('Issue #479: lifecycle installs the wakeup hook with absolute paths and a v
 test('Issue #479: staged hook uses the installer Node path and POSIX shell quoting for macOS', async t => {
   const s = sandbox("agy hook's path-");
   t.after(s.clean);
+  createSettingsStore(s.paths.data).set({ externalSubagents: true });
   const execPath = join(s.root, "Node's folder", 'bin', 'node');
   await installPlugin({ bundle: original, home: s.home, stop, platform: 'darwin', execPath });
   const config = JSON.parse(readFileSync(join(s.paths.installed, 'hooks.json'), 'utf8'));
@@ -148,6 +150,7 @@ test('Issue #479: staged hook uses the installer Node path and POSIX shell quoti
 test('Issue #554: a macOS hook run by the Electron helper sets ELECTRON_RUN_AS_NODE', async t => {
   const s = sandbox();
   t.after(s.clean);
+  createSettingsStore(s.paths.data).set({ externalSubagents: true });
   const execPath = '/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper';
   await installPlugin({ bundle: original, home: s.home, stop, platform: 'darwin', execPath });
   const config = JSON.parse(readFileSync(join(s.paths.installed, 'hooks.json'), 'utf8'));
@@ -182,6 +185,7 @@ test('Windows wakeup hook sets ELECTRON_RUN_AS_NODE=1 for Electron and omits it 
     await t.test(label, async t => {
       const s = sandbox();
       t.after(s.clean);
+      createSettingsStore(s.paths.data).set({ externalSubagents: true });
       await installPlugin({ bundle: original, home: s.home, stop, platform: 'win32', env: cleanEnv, execPath });
       const config = JSON.parse(readFileSync(join(s.paths.installed, 'hooks.json'), 'utf8'));
       const { command } = config['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0];
@@ -194,6 +198,7 @@ test('Windows wakeup hook sets ELECTRON_RUN_AS_NODE=1 for Electron and omits it 
 test('reinstalling over a legacy unprefixed Electron wakeup hook re-patches hooks.json and preserves custom wrappers', async t => {
   const s = sandbox();
   t.after(s.clean);
+  createSettingsStore(s.paths.data).set({ externalSubagents: true });
   const source = join(s.root, 'legacy-installed');
   writePackage(original, source);
 
@@ -259,6 +264,7 @@ test('repairInstalledWakeupHook heals unprefixed Electron commands from legacy u
     await t.test(`${platform}:${exe}`, async t => {
       const s = sandbox();
       t.after(s.clean);
+      createSettingsStore(s.paths.data).set({ externalSubagents: true });
       await installPlugin({ bundle: original, home: s.home, stop, platform, env: cleanEnv, execPath: initialNode });
 
       const hooksPath = join(s.paths.installed, 'hooks.json');
@@ -273,7 +279,7 @@ test('repairInstalledWakeupHook heals unprefixed Electron commands from legacy u
       cfg['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command = legacyCommand;
       writeFileSync(hooksPath, JSON.stringify(cfg, null, 2) + '\n');
 
-      const repair = () => repairInstalledWakeupHook({ home: s.home, installDir: s.paths.installed, platform });
+      const repair = () => repairInstalledWakeupHook({ home: s.home, installDir: s.paths.installed, platform, env: cleanEnv, exists: () => false });
       const receiptPath = join(s.paths.installed, '.agy-install.json');
       const legacyReceipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
       const originalBytes = readFileSync(hooksPath);
@@ -300,6 +306,7 @@ test('repairInstalledWakeupHook heals unprefixed Electron commands from legacy u
   // Healthy node commands and git checkouts must be left untouched.
   const s = sandbox();
   t.after(s.clean);
+  createSettingsStore(s.paths.data).set({ externalSubagents: true });
   await installPlugin({ bundle: original, home: s.home, stop, platform: 'linux', execPath: '/usr/bin/node' });
   const healthy = repairInstalledWakeupHook({ home: s.home, installDir: s.paths.installed, platform: 'linux' });
   assert.equal(healthy.repaired, false);
@@ -310,6 +317,7 @@ test('repairInstalledWakeupHook heals unprefixed Electron commands from legacy u
   // Healthy Windows node.exe commands and custom wrappers must be left untouched.
   const winHealthySandbox = sandbox();
   t.after(winHealthySandbox.clean);
+  createSettingsStore(winHealthySandbox.paths.data).set({ externalSubagents: true });
   await installPlugin({
     bundle: original, home: winHealthySandbox.home, stop, platform: 'win32',
     env: cleanEnv, execPath: 'C:\\Program Files\\nodejs\\node.exe'
@@ -336,6 +344,7 @@ test('repairInstalledWakeupHook heals unprefixed Electron commands from legacy u
   // Windows relative-script fallback (when the install path contains '%') also heals idempotently.
   const winPercentSandbox = sandbox('agy%hook-');
   t.after(winPercentSandbox.clean);
+  createSettingsStore(winPercentSandbox.paths.data).set({ externalSubagents: true });
   await installPlugin({
     bundle: original, home: winPercentSandbox.home, stop, platform: 'win32',
     env: cleanEnv, execPath: 'C:\\Program Files\\nodejs\\node.exe'
@@ -366,6 +375,7 @@ test('repairInstalledWakeupHook heals unprefixed Electron commands from legacy u
   // Unquoted `set ELECTRON_RUN_AS_NODE=1 &&` leaks a trailing space into cmd.exe env and must be repaired.
   const trailingSpaceSandbox = sandbox();
   t.after(trailingSpaceSandbox.clean);
+  createSettingsStore(trailingSpaceSandbox.paths.data).set({ externalSubagents: true });
   await installPlugin({
     bundle: original, home: trailingSpaceSandbox.home, stop, platform: 'win32',
     env: cleanEnv, execPath: 'C:\\Program Files\\nodejs\\node.exe'
@@ -397,6 +407,103 @@ test('repairInstalledWakeupHook heals unprefixed Electron commands from legacy u
     repairInstalledWakeupHook({ home: trailingSpaceSandbox.home, installDir: trailingSpaceSandbox.paths.installed, platform: 'win32' }),
     { repaired: false, reason: 'unmanaged' }
   );
+});
+
+test('repairInstalledWakeupHook moves a Linux hook to antigravity-app after the 2.42.0 rename', async t => {
+  const s = sandbox();
+  t.after(s.clean);
+  createSettingsStore(s.paths.data).set({ externalSubagents: true });
+  await installPlugin({ bundle: original, home: s.home, stop, platform: 'linux', env: {}, execPath: '/usr/bin/node' });
+  const hooksPath = join(s.paths.installed, 'hooks.json');
+  const receiptPath = join(s.paths.installed, '.agy-install.json');
+  const scriptPath = join(s.paths.installed, 'scripts', 'external-worker-hook.mjs');
+  const setHookCommand = (command, { updateReceipt = true } = {}) => {
+    const cfg = JSON.parse(readFileSync(hooksPath, 'utf8'));
+    cfg['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command = command;
+    const bytes = Buffer.from(JSON.stringify(cfg, null, 2) + '\n');
+    writeFileSync(hooksPath, bytes);
+    if (updateReceipt) {
+      const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+      receipt.files.find(file => file.path === 'hooks.json').sha256 = sha256(bytes);
+      atomicJson(receiptPath, receipt);
+    }
+  };
+  const readHookCommand = () => JSON.parse(readFileSync(hooksPath, 'utf8'))['agy-powertools/external-wakeup'].PreToolUse[0].hooks[0].command;
+
+  // 1. Same-dir sibling rename: /opt/Antigravity/antigravity -> /opt/Antigravity/antigravity-app.
+  const existing = new Set(['/opt/Antigravity/antigravity']);
+  const repair = (opts = {}) => repairInstalledWakeupHook({
+    home: s.home,
+    installDir: s.paths.installed,
+    platform: 'linux',
+    env: {},
+    execPath: '/usr/bin/node',
+    exists: p => existing.has(p),
+    ...opts
+  });
+  setHookCommand(`ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity/antigravity' '${scriptPath}'`);
+  assert.deepEqual(repair(), { repaired: false, reason: 'already-valid' });
+
+  existing.clear();
+  assert.deepEqual(repair(), { repaired: false, reason: 'already-valid' });
+
+  existing.add('/opt/Antigravity/antigravity-app');
+  const siblingCommand = `ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity/antigravity-app' '${scriptPath}'`;
+  assert.deepEqual(repair(), { repaired: true, command: siblingCommand });
+  assert.equal(readHookCommand(), siblingCommand);
+  assert.deepEqual(repair(), { repaired: false, reason: 'already-valid' });
+
+  // 2. Relocated tar.gz install: no sibling in old dir, falls back to resolveAntigravityExecutable.
+  setHookCommand(`ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity-2.41/antigravity' '${scriptPath}'`);
+  existing.clear();
+  existing.add('/opt/Antigravity-2.42/antigravity-app');
+  const relocatedCommand = `ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity-2.42/antigravity-app' '${scriptPath}'`;
+  assert.deepEqual(
+    repair({ env: { ANTIGRAVITY_AGENTAPI_EXE: '/opt/Antigravity-2.42/resources/bin/language_server_linux_x64' } }),
+    { repaired: true, command: relocatedCommand }
+  );
+  assert.equal(readHookCommand(), relocatedCommand);
+
+  // Relocated antigravity-app binary also falls back to standard system location.
+  existing.clear();
+  existing.add('/usr/share/antigravity/antigravity-app');
+  const systemCommand = `ELECTRON_RUN_AS_NODE=1 '/usr/share/antigravity/antigravity-app' '${scriptPath}'`;
+  assert.deepEqual(repair(), { repaired: true, command: systemCommand });
+  assert.equal(readHookCommand(), systemCommand);
+
+  // 3. Safety: never rewrite to non-antigravity executables (e.g., AppImage), user-modified hooks, or custom hooks.
+  setHookCommand(`ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity-2.41/antigravity' '${scriptPath}'`);
+  existing.clear();
+  existing.add('/opt/Antigravity-2.42.0.AppImage');
+  assert.deepEqual(repair({ env: { APPIMAGE: '/opt/Antigravity-2.42.0.AppImage' } }), { repaired: false, reason: 'already-valid' });
+  assert.equal(readHookCommand(), `ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity-2.41/antigravity' '${scriptPath}'`);
+
+  existing.clear();
+  existing.add('/opt/Antigravity-modified/antigravity-app');
+  setHookCommand(`ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity-modified/antigravity' '${scriptPath}'`, { updateReceipt: false });
+  assert.deepEqual(repair(), { repaired: false, reason: 'modified' });
+  assert.equal(readHookCommand(), `ELECTRON_RUN_AS_NODE=1 '/opt/Antigravity-modified/antigravity' '${scriptPath}'`);
+
+  const customCommand = `'/usr/local/bin/my-custom-wrapper' '${scriptPath}'`;
+  setHookCommand(customCommand);
+  assert.deepEqual(repair(), { repaired: false, reason: 'already-valid' });
+  assert.equal(readHookCommand(), customCommand);
+
+  // 4. macOS must not probe for antigravity-app.
+  let macProbeCount = 0;
+  setHookCommand(`ELECTRON_RUN_AS_NODE=1 '/Applications/Antigravity.app/Contents/MacOS/antigravity' '${scriptPath}'`);
+  assert.deepEqual(
+    repairInstalledWakeupHook({
+      home: s.home,
+      installDir: s.paths.installed,
+      platform: 'darwin',
+      env: {},
+      execPath: '/usr/bin/node',
+      exists: () => { macProbeCount += 1; return true; }
+    }),
+    { repaired: false, reason: 'already-valid' }
+  );
+  assert.equal(macProbeCount, 0);
 });
 
 test('Windows generated wakeup hook command executes cleanly in cmd.exe with exact ELECTRON_RUN_AS_NODE=1', { skip: process.platform !== 'win32' }, async t => {
@@ -485,7 +592,8 @@ test('verified update installs in a sandbox; bad downloads leave the existing ve
     const receipt = JSON.parse(readFileSync(join(s.paths.installed, '.agy-install.json'), 'utf8'));
     for (const file of receipt.files) assert.equal(sha256(readFileSync(join(s.paths.installed, file.path))), file.sha256);
     for (const file of receipt.optionalFiles) assert.equal(existsSync(join(s.paths.installed, file.path)), false);
-    assert.equal(receipt.optionalFiles.length, 3);
+    assert.equal(receipt.optionalFiles.length, 4);
+    assert.equal(existsSync(join(s.paths.installed, 'hooks.json')), false);
     assert.equal(existsSync(join(s.paths.installed, 'rules', 'AGENTS.md')), false);
     mkdirSync(job,{recursive:true});await assert.rejects(()=>runUpdateJob({...plan,asset:{...plan.asset,sha256:'0'.repeat(64)}},{fetcher:async()=>new Response(bytes),verify:async()=>{throw Error('should not install');}}),/校验/);assert.equal(JSON.parse(readFileSync(join(s.paths.installed,'plugin.json'))).version,newer.version);
   }finally{s.clean();}
@@ -1119,15 +1227,92 @@ test('Issue #96 & PR #103: nested data links, home symlinks, dangling/volume-roo
     s2.clean();
   }
 
-  // 3. Symlinked home directory is rejected by maintenancePaths / installPlugin
+  // 3. Symlinked home directory is rejected when allowRootLink is false or target is invalid (dangling/file)
   const s3 = sandbox();
   try {
     const linkedHome = join(s3.root, 'linked-home');
     symlinkSync(s3.home, linkedHome, linkType);
-    assert.throws(() => maintenancePaths(linkedHome), /符号链接/);
-    await assert.rejects(() => installPlugin({ bundle: older, home: linkedHome, stop }), /符号链接/);
+    assert.throws(() => maintenancePaths(linkedHome, { allowRootLink: false }), /符号链接/);
+    const danglingHome = join(s3.root, 'dangling-home-link');
+    symlinkSync(join(s3.root, 'does-not-exist-home'), danglingHome, linkType);
+    assert.throws(() => maintenancePaths(danglingHome), /符号链接/);
+    await assert.rejects(() => installPlugin({ bundle: older, home: danglingHome, stop }), /符号链接/);
   } finally {
     s3.clean();
+  }
+
+  // 3b. Issue #779: valid directory junction/symlink for USERPROFILE/home (including non-ASCII real target) works end-to-end with TOCTOU pinning
+  const s3b = sandbox('agy-home-link-');
+  try {
+    const realNonAsciiHome = join(s3b.root, '佘洋阳');
+    mkdirSync(join(realNonAsciiHome, '.gemini', 'config'), { recursive: true });
+    atomicJson(join(realNonAsciiHome, '.gemini', 'config', 'config.json'), { plugins: { other: { enabled: true } } });
+    const asciiHomeLink = join(s3b.root, 'SheYang');
+    symlinkSync(realNonAsciiHome, asciiHomeLink, linkType);
+    const resolvedRealHome = realpathSync.native ? realpathSync.native(realNonAsciiHome) : realpathSync(realNonAsciiHome);
+    const pinned = maintenancePaths(asciiHomeLink);
+    assert.equal(pinned.home, resolvedRealHome);
+    assert.equal(pinned.logicalHome, resolve(asciiHomeLink));
+    assert.equal(pinned.root, join(resolvedRealHome, '.gemini'));
+
+    // Fresh install + in-app update + uninstall succeed through the home junction
+    const installed = await installPlugin({ bundle: older, home: asciiHomeLink, stop });
+    assert.equal(installed.version, older.version);
+    assert.equal(JSON.parse(readFileSync(join(realNonAsciiHome, '.gemini', 'config', 'plugins', 'agy-powertools', 'plugin.json'), 'utf8')).version, older.version);
+
+    const bytes = encodePackage(newer), name = releaseName(newer.version);
+    let plan;
+    await startUpdate({
+      home: asciiHomeLink,
+      currentVersion: older.version,
+      expectedVersion: newer.version,
+      project: { githubUrl: 'https://github.com/test/project' },
+      fetcher: async () => Response.json({ tag_name: 'v' + newer.version, assets: [{ name, state: 'uploaded', digest: 'sha256:' + sha256(bytes) }] }),
+      launch: async (script, file) => {
+        assert.ok(existsSync(script));
+        plan = acknowledgeUpdate(file);
+        return process.pid;
+      }
+    });
+    assert.equal((await updateStatus(asciiHomeLink)).status, 'preparing');
+    await runUpdateJob(plan, {
+      fetcher: async () => new Response(bytes),
+      verify: async ({ paths: p, version }) => {
+        assert.equal(JSON.parse(readFileSync(join(p.installed, 'plugin.json'), 'utf8')).version, version);
+      }
+    });
+    assert.equal((await updateStatus(asciiHomeLink)).status, 'completed');
+    assert.equal(JSON.parse(readFileSync(join(realNonAsciiHome, '.gemini', 'config', 'plugins', 'agy-powertools', 'plugin.json'), 'utf8')).version, newer.version);
+
+    // Mid-operation TOCTOU swap of the home junction is caught without touching the swapped target
+    const swappedHome = join(s3b.root, 'swapped-home');
+    mkdirSync(join(swappedHome, '.gemini', 'config', 'plugins', 'agy-powertools'), { recursive: true });
+    writeFileSync(join(swappedHome, '.gemini', 'sentinel.txt'), 'untouched');
+    await assert.rejects(() => installPlugin({
+      bundle: original,
+      home: asciiHomeLink,
+      stop: async () => {
+        unlinkSync(asciiHomeLink);
+        symlinkSync(swappedHome, asciiHomeLink, linkType);
+      }
+    }), /目录已更改/);
+    assert.equal(readFileSync(join(swappedHome, '.gemini', 'sentinel.txt'), 'utf8'), 'untouched');
+    unlinkSync(asciiHomeLink);
+    symlinkSync(realNonAsciiHome, asciiHomeLink, linkType);
+
+    // Nested plugin_data link under a junctioned home stays strictly rejected
+    const externalNested = join(s3b.root, 'external-nested');
+    mkdirSync(externalNested, { recursive: true });
+    const removed = await uninstallPlugin({ home: asciiHomeLink, purge: true, stop });
+    assert.equal(removed.removed, true);
+    assert.equal(lstatSync(asciiHomeLink).isSymbolicLink(), true);
+    const nestedPluginData = join(realNonAsciiHome, '.gemini', 'antigravity', 'plugin_data');
+    removeTreeEntries(nestedPluginData);
+    mkdirSync(join(realNonAsciiHome, '.gemini', 'antigravity'), { recursive: true });
+    symlinkSync(externalNested, nestedPluginData, linkType);
+    await assert.rejects(() => installPlugin({ bundle: older, home: asciiHomeLink, stop }), /符号链接/);
+  } finally {
+    s3b.clean();
   }
 
   // 4. Direct assertOwnedPath allowRootLink checks (dangling, volume-root, inner link, strict default)
@@ -1345,7 +1530,7 @@ test('Issue #93 & PR #105: sidecar.json and update-manager explicitly disable NO
             ok: true,
             status: 200,
             async text() {
-              return '## Gemini 4 Neon {% id="gemini-4-neon" %}\n{% tab title="Standard" %}\n* Input price\n* $3.50\n---\n* Output price\n* $16.00\n---\n* Context caching price\n* $0.20\n---\n{% /tab %}';
+              return '## Gemini 4 Neon {% id="gemini-neon" %}\n{% tab title="Standard" %}\n* Input price\n* $3.50\n---\n* Output price\n* $16.00\n---\n* Context caching price\n* $0.20\n---\n{% /tab %}';
             }
           };
         }
@@ -1357,7 +1542,7 @@ test('Issue #93 & PR #105: sidecar.json and update-manager explicitly disable NO
     assert.equal(requested.length, 2);
     assert.equal(requested[0].opts.timeoutMs, 10000);
     assert.equal(requested[1].opts.timeoutMs, 8000);
-    const neon = refreshed.rates.find(r => r.model === 'gemini-4-neon');
+    const neon = refreshed.rates.find(r => r.model === 'gemini-neon');
     assert.equal(neon.input, 3.5);
     assert.equal(neon.output, 16);
   } finally {
@@ -2148,4 +2333,256 @@ test('PR #695 audit: inspectPendingInstallRecovery validates marker structure an
   assert.equal(pending.recoverable, true);
   assert.equal(pending.needsRollback, true);
   assert.equal(pending.reason, null);
+});
+
+test('updateInstalledComponentSettings retries brief lock contention and defers component sync when install lock stays busy', async t => {
+  const s = sandbox();
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  await new Promise((resolveSpawn, rejectSpawn) => {
+    child.once('spawn', resolveSpawn);
+    child.once('error', rejectSpawn);
+  });
+  t.after(async () => {
+    const exited = new Promise(resolveExit => child.once('exit', resolveExit));
+    child.kill();
+    await exited;
+    s.clean();
+  });
+  await installPlugin({ bundle: older, home: s.home, stop });
+  const settings = createSettingsStore(s.paths.data);
+  const componentPaths = { home: s.home, pluginDir: s.paths.installed, dataDir: s.paths.data };
+  const lockPath = join(s.paths.data, 'maintenance.lock');
+
+  atomicJson(lockPath, { pid: child.pid, nonce: 'brief-owner', startedAt: Date.now() });
+  setTimeout(() => { try { unlinkSync(lockPath); } catch {} }, 50);
+  const briefResult = await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ externalSubagents: true }),
+    { retryAttempts: 20, retryDelayMs: 25 }
+  );
+  assert.equal(briefResult.externalSubagents, true);
+  assert.equal(existsSync(join(s.paths.installed, 'mcp_config.json')), true);
+
+  atomicJson(lockPath, { pid: child.pid, nonce: 'long-owner', startedAt: Date.now() });
+  await assert.rejects(
+    updateInstalledComponentSettings(componentPaths, settings, () => settings.get(), { legacyOnly: true }),
+    /已有安装或更新正在进行/
+  );
+  await assert.rejects(
+    updateInstalledComponentSettings(componentPaths, settings, () => { throw new Error('设置选项无效'); }, { retryAttempts: 2, retryDelayMs: 10 }),
+    /设置选项无效/
+  );
+
+  setTimeout(() => { try { unlinkSync(lockPath); } catch {} }, 120);
+  const deferredResult = await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ externalSubagents: false }),
+    { retryAttempts: 2, retryDelayMs: 15, deferredDelayMs: 40 }
+  );
+  assert.equal(deferredResult.externalSubagents, false);
+  assert.equal(settings.get().externalSubagents, false);
+  for (let i = 0; i < 30 && existsSync(join(s.paths.installed, 'mcp_config.json')); i++) {
+    await delay(30);
+  }
+  assert.equal(existsSync(join(s.paths.installed, 'mcp_config.json')), false);
+});
+
+test('deferred optional-component sync survives transient missing receipt during directory swap while maintenance lock is held', async t => {
+  const s = sandbox();
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  await new Promise((resolveSpawn, rejectSpawn) => {
+    child.once('spawn', resolveSpawn);
+    child.once('error', rejectSpawn);
+  });
+  t.after(async () => {
+    const exited = new Promise(resolveExit => child.once('exit', resolveExit));
+    child.kill();
+    await exited;
+    s.clean();
+  });
+
+  await installPlugin({ bundle: older, home: s.home, stop });
+  const settings = createSettingsStore(s.paths.data);
+  const componentPaths = { home: s.home, pluginDir: s.paths.installed, dataDir: s.paths.data };
+  const lockPath = join(s.paths.data, 'maintenance.lock');
+  const movedInstalled = join(dirname(s.paths.installed), 'agy-powertools-swap-backup');
+
+  atomicJson(lockPath, { pid: child.pid, nonce: 'swap-owner', startedAt: Date.now() });
+  const result = await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ externalSubagents: true }),
+    { retryAttempts: 1, retryDelayMs: 10, deferredDelayMs: 30, deferredMaxAttempts: 20 }
+  );
+  assert.equal(result.externalSubagents, true);
+  assert.equal(existsSync(join(s.paths.installed, 'mcp_config.json')), false);
+
+  // Simulate directory-mode install/rollback moving the installed tree away while holding maintenance.lock.
+  renameSync(s.paths.installed, movedInstalled);
+  assert.equal(existsSync(join(s.paths.installed, '.agy-install.json')), false);
+  await delay(110);
+
+  // Restore installed tree and release maintenance.lock; deferred sync must still be active and complete.
+  renameSync(movedInstalled, s.paths.installed);
+  unlinkSync(lockPath);
+  for (let i = 0; i < 40 && !existsSync(join(s.paths.installed, 'mcp_config.json')); i++) {
+    await delay(25);
+  }
+  assert.equal(existsSync(join(s.paths.installed, 'mcp_config.json')), true);
+});
+
+test('re-scheduling deferred component sync refreshes retry budget and logs sanitized warnings on exhaustion or sync failure', async t => {
+  const s = sandbox();
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  await new Promise((resolveSpawn, rejectSpawn) => {
+    child.once('spawn', resolveSpawn);
+    child.once('error', rejectSpawn);
+  });
+  const warnCalls = [];
+  t.mock.method(console, 'warn', (...args) => warnCalls.push(args.join(' ')));
+  t.after(async () => {
+    const exited = new Promise(resolveExit => child.once('exit', resolveExit));
+    child.kill();
+    await exited;
+    s.clean();
+  });
+
+  await installPlugin({ bundle: older, home: s.home, stop });
+  const settings = createSettingsStore(s.paths.data);
+  const componentPaths = { home: s.home, pluginDir: s.paths.installed, dataDir: s.paths.data };
+  const lockPath = join(s.paths.data, 'maintenance.lock');
+  const receiptPath = join(s.paths.installed, '.agy-install.json');
+
+  // Initial budget: 3 ticks * 60ms = ~180ms.
+  atomicJson(lockPath, { pid: child.pid, nonce: 'budget-owner', startedAt: Date.now() });
+  await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ externalSubagents: true }),
+    { retryAttempts: 1, retryDelayMs: 10, deferredDelayMs: 60, deferredMaxAttempts: 3 }
+  );
+  await delay(100);
+  // Second toggle refreshes budget to 12 ticks (~720ms) while keeping the existing timer active.
+  await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ responseBranch: false }),
+    { retryAttempts: 1, retryDelayMs: 10, deferredDelayMs: 60, deferredMaxAttempts: 12 }
+  );
+  // Wait past the original 3-tick budget (240ms total > 180ms) before releasing the lock.
+  await delay(140);
+  assert.equal(warnCalls.length, 0);
+  unlinkSync(lockPath);
+  for (
+    let i = 0;
+    i < 40 && (!existsSync(join(s.paths.installed, 'mcp_config.json')) || existsSync(join(s.paths.installed, 'skills', 'branch-session', 'SKILL.md')));
+    i++
+  ) {
+    await delay(25);
+  }
+  assert.equal(existsSync(join(s.paths.installed, 'mcp_config.json')), true);
+  assert.equal(existsSync(join(s.paths.installed, 'skills', 'branch-session', 'SKILL.md')), false);
+  assert.equal(warnCalls.length, 0);
+
+  // Retry exhaustion emits a sanitized warning instead of failing silently.
+  atomicJson(lockPath, { pid: child.pid, nonce: 'exhaust-owner', startedAt: Date.now() });
+  await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ externalSubagents: false }),
+    { retryAttempts: 1, retryDelayMs: 10, deferredDelayMs: 20, deferredMaxAttempts: 2 }
+  );
+  for (let i = 0; i < 40 && warnCalls.length < 1; i++) {
+    await delay(20);
+  }
+  assert.equal(warnCalls.length, 1);
+  assert.match(warnCalls[0], /deferred optional-component sync gave up/i);
+  assert.equal(warnCalls[0].includes(s.home), false);
+
+  // Non-lock error inside deferred sync emits a sanitized warning without leaking raw home paths.
+  writeFileSync(receiptPath, '{corrupt-receipt', 'utf8');
+  await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ externalSubagents: true }),
+    { retryAttempts: 1, retryDelayMs: 10, deferredDelayMs: 20, deferredMaxAttempts: 5 }
+  );
+  unlinkSync(lockPath);
+  for (let i = 0; i < 40 && warnCalls.length < 2; i++) {
+    await delay(20);
+  }
+  assert.equal(warnCalls.length, 2);
+  assert.match(warnCalls[1], /deferred optional-component sync failed:/i);
+  assert.equal(warnCalls[1].includes(s.home), false);
+});
+
+test('unrelated setting saves and invalid patches do not stall on maintenance lock while legacy receipts still defer migration', async t => {
+  const s = sandbox();
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  await new Promise((resolveSpawn, rejectSpawn) => {
+    child.once('spawn', resolveSpawn);
+    child.once('error', rejectSpawn);
+  });
+  t.after(async () => {
+    const exited = new Promise(resolveExit => child.once('exit', resolveExit));
+    child.kill();
+    await exited;
+    s.clean();
+  });
+
+  await installPlugin({ bundle: older, home: s.home, stop });
+  const settings = createSettingsStore(s.paths.data);
+  const componentPaths = { home: s.home, pluginDir: s.paths.installed, dataDir: s.paths.data };
+  const lockPath = join(s.paths.data, 'maintenance.lock');
+  const receiptPath = join(s.paths.installed, '.agy-install.json');
+
+  atomicJson(lockPath, { pid: child.pid, nonce: 'stall-owner', startedAt: Date.now() });
+
+  // Unrelated setting save must bypass the 30x40ms = 1200ms lock retry loop.
+  const unrelatedStart = Date.now();
+  const unrelatedResult = await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ compact: false }),
+    { retryAttempts: 30, retryDelayMs: 40, deferredDelayMs: 1000 }
+  );
+  const unrelatedElapsed = Date.now() - unrelatedStart;
+  assert.equal(unrelatedResult.compact, false);
+  assert.equal(settings.get().compact, false);
+  assert.ok(unrelatedElapsed < 400, `Expected unrelated setting save to avoid 1.2s lock stall, took ${unrelatedElapsed}ms`);
+
+  // Invalid setting patches must still reject immediately without waiting on the lock.
+  const invalidStart = Date.now();
+  await assert.rejects(
+    updateInstalledComponentSettings(
+      componentPaths,
+      settings,
+      () => settings.set({ nonexistentSettingKey: true }),
+      { retryAttempts: 30, retryDelayMs: 40, deferredDelayMs: 1000 }
+    ),
+    /设置选项无效/
+  );
+  const invalidElapsed = Date.now() - invalidStart;
+  assert.ok(invalidElapsed < 400, `Expected invalid setting patch to fail immediately, took ${invalidElapsed}ms`);
+
+  // Legacy receipt without optionalFiles still schedules deferred sync when lock is held.
+  const legacyReceipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+  delete legacyReceipt.optionalFiles;
+  atomicJson(receiptPath, legacyReceipt);
+  setTimeout(() => { try { unlinkSync(lockPath); } catch {} }, 80);
+  await updateInstalledComponentSettings(
+    componentPaths,
+    settings,
+    () => settings.set({ speedStats: false }),
+    { retryAttempts: 2, retryDelayMs: 15, deferredDelayMs: 30 }
+  );
+  assert.equal(settings.get().speedStats, false);
+  for (let i = 0; i < 40; i++) {
+    const currentReceipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    if (Array.isArray(currentReceipt.optionalFiles)) break;
+    await delay(25);
+  }
+  assert.equal(Array.isArray(JSON.parse(readFileSync(receiptPath, 'utf8')).optionalFiles), true);
 });

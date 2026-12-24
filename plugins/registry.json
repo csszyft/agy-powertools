@@ -79,19 +79,19 @@
       "recommendedNaming": "agy-powertools-mods-*"
     },
     {
-      "id": "agy-powertools-mods-pi",
-      "name": "agy-powertools-mods-pi",
+      "id": "agy-powertools-mods-agent-direct",
+      "name": "agy-powertools-mods-agent-direct",
       "author": "wqfc09",
-      "repoUrl": "https://github.com/wqfc09/agy-powertools-mods-pi",
-      "releasesUrl": "https://github.com/wqfc09/agy-powertools-mods-pi/releases",
+      "repoUrl": "https://github.com/wqfc09/agy-powertools-mods-agent-direct",
+      "releasesUrl": "https://github.com/wqfc09/agy-powertools-mods-agent-direct/releases",
       "category": "subagents",
       "summary": {
-        "zh-CN": "通过原版 Pi CLI（--mode rpc）将本机 Pi Coding Agent 接入 Powertools 子智能体面板与官方 MCP。",
-        "en": "Bridge the locally installed upstream Pi Coding Agent CLI (--mode rpc) into Powertools Subagents and official MCP."
+        "zh-CN": "直连各家引擎原生服务协议的子智能体伴生插件（替代退役的 agy-powertools-mods-pi）：支持本机 Codex App Server 与可选原版 Pi CLI（--mode rpc），内建热加载 config.json，支持实时引导、孙代理遥测、AGY-Powertools 独立分区归类与可配置会话清理。",
+        "en": "Direct native-protocol subagent companion plugin (replaces retired agy-powertools-mods-pi) for local Codex App Server and optional Pi CLI (--mode rpc), with hot-reload config.json, live steering, nested subagent telemetry, AGY-Powertools section grouping, and configurable cleanup."
       },
       "riskNote": {
-        "zh-CN": "社区独立维护。仅在用户手动开启信任后以 shell:false 启动本机已安装的 pi CLI（--mode rpc）；适配器自身仅读写私有 plugin_data 目录，不修改 app.asar、Powertools 文件或系统钥匙串。四档权限基于 Pi CLI 的 --tools 工具白名单与 cwd 映射，非路径级文件系统沙箱；若开启写/执行档位，由 Pi CLI 自身按对应工具能力访问本机文件。",
-        "en": "Community-maintained. Spawns local pi CLI (--mode rpc) with shell:false after explicit opt-in; the adapter itself writes only its own plugin_data and never touches app.asar, Powertools, or OS keyrings. The 4 tiers map to Pi CLI --tools allowlists and cwd, not a path-level sandbox; write/exec tiers follow Pi CLI native file access."
+        "zh-CN": "社区独立维护。仅在用户手动开启信任后以 shell:false 启动本机 codex app-server 或可选 pi CLI；读写本插件 config.json 与私有 plugin_data，不改 app.asar、Powertools 文件、state_5.sqlite 或读取 auth.json/系统钥匙串。Codex 映射原生沙箱，默认关记忆/历史/通知并归入 AGY-Powertools 分区，清理策略可配；Pi 基于 --tools 白名单与 cwd 映射。",
+        "en": "Community-maintained. Spawns local codex app-server or optional pi CLI with shell:false after opt-in; uses its own config.json and plugin_data without touching app.asar, Powertools, state_5.sqlite, auth.json, or OS keyrings. Codex uses native sandboxes, disables memories/history/notify, and groups into AGY-Powertools; Pi uses --tools allowlists."
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"
@@ -182,6 +182,78 @@
       "riskNote": {
         "zh-CN": "独立开源伴生插件。仅只读扫描本地 ~/.gemini/antigravity/brain/<cid>/ 与本地调试端口，零外网请求，不修改 app.asar 或 Powertools 本体。",
         "en": "Independently maintained companion mod. Reads ~/.gemini/antigravity/brain/<cid>/ and local DevTools port only; zero outbound network requests and never modifies app.asar."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-auto-skill",
+      "name": "agy-powertools-mods-auto-skill",
+      "author": "buguoshixc",
+      "repoUrl": "https://github.com/buguoshixc/agy-powertools-mods-auto-skill",
+      "releasesUrl": "https://github.com/buguoshixc/agy-powertools-mods-auto-skill/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "零配置踩坑自动沉淀与渐进式 Skill 生长引擎：按 Rule / Skill / 本地 SQLite FTS5 记忆库三层蒸馏，监控 24 KB / 20k tokens Rule 预算并支持 Diff 预览后安全落盘。",
+        "en": "Zero-config pitfall capture and progressive Skill growth engine: 3-tier Rule/Skill/SQLite FTS5 distillation with 24 KB / 20k-token Rule budget monitoring and Diff-reviewed disk writes."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。注册 PostToolUse/Stop Hook（仅追加本地队列）、本地 MCP 与 127.0.0.1 鉴权右侧 Sidecar；只读对话日志、规则与 Powertools ai-providers.json 非敏感元数据；仅经用户 Diff 确认后写入 .agents/rules/、AGENTS.md 托管块或 .agents/skills/；私有 SQLite 存于自身 plugin_data 目录，Phase 1 零外网请求，不碰 app.asar、Powertools 或钥匙串/OAuth 凭据。",
+        "en": "Community-maintained. Registers PostToolUse/Stop hooks, local MCP, and token-authenticated 127.0.0.1 Sidecar. Reads transcripts, rules, and ai-providers.json metadata read-only; writes .agents/rules/, AGENTS.md, or .agents/skills/ only after Diff approval. SQLite stays in plugin_data; zero outbound network; never touches app.asar or keyrings."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-delete-guard",
+      "name": "agy-powertools-mods-delete-guard",
+      "author": "k08255-lxm",
+      "repoUrl": "https://github.com/k08255-lxm/agy-powertools-mods-delete-guard",
+      "releasesUrl": "https://github.com/k08255-lxm/agy-powertools-mods-delete-guard/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "Turbo 模式双层防误删插件：本地零延迟硬熔断高危递归删除，并将其他删除命令交由 Codex 审查模型把关（拒绝转人工确认或无人值守直拒，不覆盖原生 ask/deny）。",
+        "en": "Two-layer delete guard for Turbo mode: local zero-token fuse for destructive recursive deletes plus Codex model review for all other delete commands (attended force_ask or unattended deny, preserving native ask/deny rules)."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护（当前仅支持 Windows x64）。注册仅匹配命令类工具的 PreToolUse Hook 与 127.0.0.1 令牌鉴权侧栏 Sidecar；仅读写自身 plugin_data 目录。Release 附件由公开 GitHub Actions 直接从 gravity-guardian v0.6.12 官方包拉取校验并附带 SLSA Attestation（gh attestation verify 可验真）；触发删除审查时只读会话 transcript.jsonl 并经本机 ~/.codex 发起审查；仅在用户手动点击检查更新/安装时访问 api.github.com 与本仓库 releases/download/，强制校验 SHA256SUMS.txt 与 API digest，不执行远程脚本，不静默更新，不修改 app.asar、Powertools 或系统钥匙串。",
+        "en": "Community-maintained companion mod (currently Windows x64 only). Registers a command-only PreToolUse hook and token-authenticated 127.0.0.1 Sidecar UI; writes only to its own plugin_data directory. Release assets are built publicly by GitHub Actions directly from official gravity-guardian v0.6.12 with SLSA provenance attestations (verifiable via gh attestation verify). Reads session transcript.jsonl read-only during delete reviews using existing ~/.codex login; contacts api.github.com and this repo's releases/download/ only on manual update check/install with SHA256SUMS.txt + API digest verification, zero silent updates, zero remote script execution, and no edits to app.asar, Powertools, or OS keyrings."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-project-style",
+      "name": "agy-powertools-mods-project-style",
+      "author": "nhattuan612",
+      "repoUrl": "https://github.com/nhattuan612/agy-powertools-mods-project-style",
+      "releasesUrl": "https://github.com/nhattuan612/agy-powertools-mods-project-style/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "按项目与单会话自定义柔和渐变色及 Emoji/PNG 图标，内置可定制未读完成徽标、当前会话高亮与一键隐藏 Remote Control 远程项目（支持 13 种语言）。",
+        "en": "Per-project & per-conversation soft gradient colors and emoji/PNG icons, customizable animated completion (unread) badges, active conversation highlight, and one-toggle Local Only (hide Remote Control) mode across 13 languages."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。注册仅监听 127.0.0.1 的令牌鉴权 Sidecar，通过本地 CDP 注入纯 DOM API UI（零 innerHTML/eval）；只读读取 Powertools settings.json 的 language 字段；私有样式与图标仅存于自身 plugin_data 目录（SVG 拦截脚本与事件属性，单图上限 512 KB）；零外网请求，不修改 app.asar、Powertools 文件或系统钥匙串。",
+        "en": "Community-maintained companion mod. Registers a 127.0.0.1 token-authenticated Sidecar and injects pure DOM UI via local CDP (zero innerHTML/eval). Reads only the language field of Powertools settings.json read-only; writes styles and icons strictly inside its own plugin_data directory (512 KB cap, XSS-filtered SVGs). Zero outbound network requests; never modifies app.asar, Powertools files, or OS keyrings."
+      },
+      "legacyCompatible": false,
+      "recommendedNaming": "agy-powertools-mods-*"
+    },
+    {
+      "id": "agy-powertools-mods-command-guard",
+      "name": "agy-powertools-mods-command-guard",
+      "author": "CudtMFrag",
+      "repoUrl": "https://github.com/CudtMFrag/agy-powertools-mods-command-guard",
+      "releasesUrl": "https://github.com/CudtMFrag/agy-powertools-mods-command-guard/releases",
+      "category": "extension",
+      "summary": {
+        "zh-CN": "零依赖 run_command 防伪睡死守卫：通过 PreToolUse Hook 自动兜底并钳制 NotificationTimeoutSeconds（默认 60s / 构建 120s / 上限 120s），避免后台命令长时间静默卡死。",
+        "en": "Zero-dependency run_command hang guard: PreToolUse hook that injects and bounds NotificationTimeoutSeconds (60s default, 120s for builds, 120s cap) to prevent silent background stalls."
+      },
+      "riskNote": {
+        "zh-CN": "社区独立维护。仅注册匹配 run_command 的 PreToolUse Hook（只改写 NotificationTimeoutSeconds 参数，不阻断命令、异常 fail-open）；仅只读自身 plugin_data/config.json，零网络访问，不读取会话日志或凭据，不修改 app.asar 或 Powertools 本体。",
+        "en": "Community-maintained companion mod. Registers a single PreToolUse hook matching run_command (overwrites NotificationTimeoutSeconds only, never blocks commands, fail-open on errors). Reads only its own plugin_data/config.json; zero network requests, no transcript/credential access, never touches app.asar or Powertools."
       },
       "legacyCompatible": false,
       "recommendedNaming": "agy-powertools-mods-*"

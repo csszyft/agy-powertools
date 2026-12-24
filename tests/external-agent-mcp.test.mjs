@@ -201,17 +201,28 @@ test('external_worker_run honors explicit Direct API step limits and renders unl
   }
 });
 
-test('Issue #307: MCP tools expose and forward Codex images & ephemeral, block resuming ephemeral sessions, and reject images on Direct-API targets', async t => {
+test('Issue #307: MCP tools expose and forward Codex images & ephemeral, block resuming ephemeral sessions, and enforce explicit model imageInput metadata', async t => {
   const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-307-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const imgPath = join(dataDir, 'ui.png');
   writeFileSync(imgPath, 'pngdata');
+  const validPngPath = join(dataDir, 'valid.png');
+  writeFileSync(validPngPath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
   writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, externalSubagents: true }));
   writeFileSync(join(dataDir, 'ai-providers.json'), JSON.stringify({
-    providers: [{ id: 'p1', name: 'Direct', protocol: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-test', models: ['gpt-test'] }]
+    providers: [{
+      id: 'p1',
+      name: 'Direct',
+      protocol: 'openai',
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-test',
+      models: ['gpt-test', 'text-only'],
+      modelMeta: { 'text-only': { imageInput: false } }
+    }]
   }));
 
   const calls = [];
+  const directCalls = [];
   const service = createExternalAgentService({
     dataDir,
     listCodexModelsFn: async () => ({ available: true, path: 'fake-codex', defaultModel: 'gpt-test', models: [] }),
@@ -225,6 +236,10 @@ test('Issue #307: MCP tools expose and forward Codex images & ephemeral, block r
         ...(options.ephemeral ? { ephemeral: true, resumable: false } : {}),
         durationMs: 1
       };
+    },
+    completeAgentTurnFn: async opts => {
+      directCalls.push(opts);
+      return { ok: true, text: 'Direct saw image', thinking: '', toolCalls: [], usage: { inputTokens: 12, outputTokens: 6 } };
     }
   });
   const mcp = createExternalAgentMcpServer({ service, dataDir });
@@ -268,14 +283,32 @@ test('Issue #307: MCP tools expose and forward Codex images & ephemeral, block r
   assert.equal(resumePayload.ok, false);
   assert.equal(resumePayload.code, 'ephemeral-session-not-resumable');
 
-  // 3. Direct-API target rejects images with a clear coded error
-  const apiImgRes = await mcp.handleToolCall({
+  // 3. Direct-API target forwards valid PNG when vision metadata is unknown, rejects corrupt PNG, and rejects models explicitly marked imageInput: false
+  const apiValidRes = await mcp.handleToolCall({
+    name: 'external_ask',
+    arguments: { target: 'p1::gpt-test', prompt: 'check', images: [validPngPath] }
+  });
+  const apiValidPayload = JSON.parse(apiValidRes.content[0].text);
+  assert.equal(apiValidPayload.ok, true);
+  assert.equal(directCalls.length, 1);
+  assert.equal(directCalls[0].messages[0].images.length, 1);
+  assert.equal(directCalls[0].messages[0].images[0].mimeType, 'image/png');
+
+  const apiCorruptRes = await mcp.handleToolCall({
     name: 'external_ask',
     arguments: { target: 'p1::gpt-test', prompt: 'check', images: [imgPath] }
   });
-  const apiImgPayload = JSON.parse(apiImgRes.content[0].text);
-  assert.equal(apiImgPayload.ok, false);
-  assert.equal(apiImgPayload.code, 'unsupported-images');
+  const apiCorruptPayload = JSON.parse(apiCorruptRes.content[0].text);
+  assert.equal(apiCorruptPayload.ok, false);
+  assert.equal(apiCorruptPayload.code, 'invalid-image');
+
+  const apiTextOnlyRes = await mcp.handleToolCall({
+    name: 'external_ask',
+    arguments: { target: 'p1::text-only', prompt: 'check', images: [validPngPath] }
+  });
+  const apiTextOnlyPayload = JSON.parse(apiTextOnlyRes.content[0].text);
+  assert.equal(apiTextOnlyPayload.ok, false);
+  assert.equal(apiTextOnlyPayload.code, 'unsupported-images');
 });
 
 test('Issue #422: MCP server exposes lock guidance and enforces configured target and effort unless override is enabled', async t => {
@@ -1062,4 +1095,131 @@ test('MCP waitOnly reports the dead second run without using the first run resul
   assert.match(result.error, /host process exited/);
   assert.doesNotMatch(waitRes.content[0].text, /First run output/);
   assert.equal(service.getSessionDetail({ sessionId }).session.runId, 'run_completed_first');
+});
+
+test('MCP waitOnly and external_wait_workers evict completed backgroundJobs cache when a newer runId supersedes the session', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-superseded-job-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const sessionId = 'ext_superseded_session';
+  let liveWorker = null;
+  let diskDetail = null;
+
+  const service = {
+    runWorker: async () => {
+      diskDetail = {
+        sessionId,
+        runId: 'run_round_1',
+        status: 'completed',
+        backend: 'codex',
+        turns: [{ status: 'completed', finalText: 'Round 1 output' }]
+      };
+      return {
+        ok: true,
+        sessionId,
+        runId: 'run_round_1',
+        status: 'completed',
+        text: 'Round 1 output'
+      };
+    },
+    getWorkerStatus: () => (liveWorker
+      ? { ok: true, found: true, worker: liveWorker }
+      : { ok: true, found: false }),
+    getSessionDetail: () => (diskDetail
+      ? { ok: true, found: true, session: diskDetail }
+      : { ok: true, found: false })
+  };
+
+  const mcp = createExternalAgentMcpServer({ service, dataDir, env: {} });
+
+  // Round 1 finishes in-process and populates backgroundJobs cache.
+  const firstRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { prompt: 'Round 1', cwd: dataDir, sessionId, waitMs: 5000 }
+  });
+  const firstPayload = JSON.parse(firstRes.content[0].text);
+  assert.equal(firstPayload.runId, 'run_round_1');
+  assert.equal(firstPayload.text, 'Round 1 output');
+
+  // External continuation starts Round 2 (running) for the same sessionId.
+  liveWorker = {
+    sessionId,
+    runId: 'run_round_2',
+    status: 'running',
+    phase: 'thinking',
+    step: 1,
+    startedAt: Date.now() - 1000,
+    runStartedAt: Date.now() - 200
+  };
+  const runningWaitRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { sessionId, waitOnly: true, waitMs: 0 }
+  });
+  const runningWaitPayload = JSON.parse(runningWaitRes.content[0].text);
+  assert.equal(runningWaitPayload.stillRunning, true);
+  assert.equal(runningWaitPayload.runId, 'run_round_2');
+
+  // Now simulate Round 1 cached again and Round 2 already completed on disk.
+  liveWorker = null;
+  const mcp2 = createExternalAgentMcpServer({ service, dataDir, env: {} });
+  await mcp2.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { prompt: 'Round 1 again', cwd: dataDir, sessionId, waitMs: 5000 }
+  });
+  diskDetail = {
+    sessionId,
+    runId: 'run_round_2',
+    status: 'completed',
+    backend: 'codex',
+    turns: [{ status: 'completed', finalText: 'Round 2 final output' }]
+  };
+  const batchWaitRes = await mcp2.handleToolCall({
+    name: 'external_wait_workers',
+    arguments: { members: [{ sessionId }], waitMs: 0 }
+  });
+  const batchPayload = JSON.parse(batchWaitRes.content[0].text);
+  assert.equal(batchPayload.results.length, 1);
+  assert.equal(batchPayload.results[0].runId, 'run_round_2');
+  assert.equal(batchPayload.results[0].text, 'Round 2 final output');
+});
+
+test('MCP waitOnly does not evict a newer failed background job when disk only holds an older completed runId', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-mcp-older-disk-run-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const sessionId = 'ext_older_disk_session';
+  let clock = 10_000;
+  const diskDetail = {
+    sessionId,
+    runId: 'run_round_1',
+    status: 'completed',
+    backend: 'codex',
+    updatedAt: 5_000,
+    turns: [{ status: 'completed', finalText: 'Round 1 stale output' }]
+  };
+
+  const service = {
+    runWorker: async () => {
+      throw Object.assign(new Error('Validation failed before disk write'), { code: 'worker-precheck-failed' });
+    },
+    getWorkerStatus: () => ({ ok: true, found: false }),
+    getSessionDetail: () => ({ ok: true, found: true, session: diskDetail })
+  };
+
+  const mcp = createExternalAgentMcpServer({ service, dataDir, env: {}, now: () => clock });
+  const runRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { prompt: 'Round 2 fails before disk write', cwd: dataDir, sessionId, waitMs: 5000 }
+  });
+  const runPayload = JSON.parse(runRes.content[0].text);
+  assert.equal(runPayload.ok, false);
+  assert.equal(runPayload.code, 'worker-precheck-failed');
+
+  clock += 100;
+  const waitRes = await mcp.handleToolCall({
+    name: 'external_worker_run',
+    arguments: { sessionId, waitOnly: true, waitMs: 0 }
+  });
+  const waitPayload = JSON.parse(waitRes.content[0].text);
+  assert.equal(waitPayload.ok, false);
+  assert.equal(waitPayload.code, 'worker-precheck-failed');
+  assert.doesNotMatch(waitRes.content[0].text, /Round 1 stale output/);
 });

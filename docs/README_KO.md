@@ -8,12 +8,12 @@
     <a href="https://github.com/WhiteBr1ck/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/WhiteBr1ck/agy-powertools?label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/WhiteBr1ck/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="../LICENSE"><img src="https://img.shields.io/github/license/WhiteBr1ck/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.43%2B-0f172a" height="20" alt="Antigravity 2.33-2.43+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
   <!-- plugin-badges:end -->
-  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <a href="README_JA.md">日本語</a> | <strong>한국어</strong> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <a href="README_PT_BR.md">Português (BR)</a> | <a href="README_TR.md">Türkçe</a> | <a href="README_TH.md">ไทย</a></p>
+  <p><a href="../README.md">简体中文</a> | <a href="README_ZH_TW.md">繁體中文</a> | <a href="../README_EN.md">English</a> | <a href="README_FR.md">Français</a> | <a href="README_JA.md">日本語</a> | <strong>한국어</strong> | <a href="README_DE.md">Deutsch</a> | <a href="README_ES.md">Español</a> | <a href="README_RU.md">Русский</a> | <a href="README_VI.md">Tiếng Việt</a> | <a href="README_PT_BR.md">Português (BR)</a> | <a href="README_TR.md">Türkçe</a> | <a href="README_TH.md">ไทย</a> | <a href="README_AR.md">العربية</a></p>
   <p>
     <a href="#스크린샷">스크린샷</a> |
     <a href="#주요-기능">주요 기능</a> |
@@ -327,6 +327,137 @@ sh ./install.sh
 
 ## 변경 이력
 
+### v2.21.0-beta.25
+
+**버그 수정**
+- **prompt-enhance** 프롬프트 향상 후 `@파일` 참조와 슬래시 명령이 사라지던 문제 수정. 질문 초안은 질문으로 유지되며 코드 변경 요청으로 바뀌지 않습니다
+- **overview** 배율이 다른 디스플레이 사이로 창을 옮긴 뒤 오른쪽 개요 패널이 사라지던 문제 수정 (PR #832)
+- **proxy** 비밀번호만 있는 프록시가 앱 내 재시작 후 비밀번호를 잃고 연결되지 않던 문제 수정 (PR #827)
+- **subagents** 다른 대화가 외부 하위 에이전트 대기를 이어받은 뒤에도 완료 시 원래 대화가 깨어나던 문제 수정 (#828)
+- **drafts** 목록, 제목, 인용이 포함된 메시지를 보낸 뒤 전송을 확인할 수 없다는 잘못된 경고가 뜨던 문제 수정 (PR #831)
+
+### v2.21.0-beta.24
+
+**새 기능**
+- **intent** 사이드 질문(`/btw`) 입력창에서 의도 예측을 지원합니다. 기존 입력창 의도 예측 스위치를 따르며 `Tab` 으로 제안을 적용합니다 (#793, PR #811)
+- **docs** 아랍어 가이드 추가 (#566, PR #809)
+
+**버그 수정**
+- **translate** 사고가 끝난 뒤 블록 전체가 다시 번역되던 문제 수정. 번역된 단락은 유지하고 빠진 부분만 번역합니다 (#822)
+- **remote-control** 긴 Remote Control 대화에서 컨텍스트, 속도, 사용량이 표시되지 않던 문제 수정. 매우 긴 대화에서는 여전히 표시되지 않을 수 있습니다 (PR #810)
+- **quota** 다중 계정이 꺼져 있고 계정 이메일을 읽을 수 없을 때 서로 다른 계정의 주간 할당량 기록이 영향을 주던 문제 수정 (#814)
+
+### v2.21.0-beta.23
+
+**버그 수정**
+- **compat** Antigravity 2.43.0 의 설정 행 구조 변경에 대응해 업데이트 후 호환성 보호로 플러그인이 로드되지 않던 문제를 수정 (#817, #819, PR #812)
+- **i18n** Antigravity 2.42+ / 2.43.0 공식 다국어 UI 에서 사이드바 그룹 스타일 동기화, 우클릭 메뉴, 최종 답변만 복사, 실시간 세션 상태 감지 및 터키어 소요 시간 라벨 인식을 수정 (PR #821)
+- **subagents** macOS 에서 작업 영역이 심볼릭 링크 경로에 있을 때 외부 서브에이전트 상대 경로 이미지 검증이 오작동하던 문제를 수정
+
+<details>
+<summary>v2.21.0-beta.22 / v2.20.0</summary>
+
+### v2.21.0-beta.22
+
+**새 기능**
+- **subagents** 외부 서브에이전트의 모든 백엔드(Native Codex, Claude Code, 비전 지원 사용자 지정 공급자, 이미지 지원 동반 어댑터)에서 이미지 첨부를 지원하며 모델의 이미지 입력 지원 여부를 자동 판별해 미지원 시 명확히 안내
+- **subagents** 서브에이전트 사이드 패널 및 전체 화면 입력창에 이미지 선택, 스크린샷 붙여넣기, 드래그 앤 드롭 첨부(장당 5 MB 이하, 최대 4장)와 전송된 이미지 썸네일 및 클릭 확대 미리보기 추가
+
+### v2.21.0-beta.21
+
+**버그 수정**
+- **overview** 한도를 새로 고치는 동안 현재 주간 집계 구간을 유지해 개요 페이지가 오늘 사용량과 주간 사용량 사이에서 깜박이는 문제 수정
+- **quota** 이전의 일시적인 100% 튐 현상으로 주기 중간에 고정된 주간 한도 기록을 자동 복구하여 소모 기록을 잃지 않고 전체 주간 합계를 되살림
+
+### v2.21.0-beta.20
+
+**새 기능**
+- **cloud-sync** 클라우드 동기화에 S3 호환 객체 스토리지(Cloudflare R2, AWS S3, MinIO, Backblaze B2 등) 백엔드를 추가해 설정에서 WebDAV와 S3를 전환할 수 있으며 자격 증명은 시스템 키체인에만 저장 (#383, PR #787, PR #788)
+- **providers** 사용자 지정 AI 공급자별 커스텀 HTTP 요청 헤더(줄당 `Name: value` 또는 JSON 객체)를 지원해 모델 조회, 연결 테스트, 번역, 입력 예측, 프롬프트 개선, 외부 서브에이전트에 적용하고 교차 출처 리디렉션 제거 및 오류 마스킹 처리 (PR #798)
+- **plugins** 커뮤니티 동반 확장 목록에 Project Style(프로젝트별 색상, 아이콘, 읽지 않음 배지 설정, PR #791) 및 Command Hang Guard(백그라운드 명령 알림 시간 초과 제한, PR #808) 추가
+
+**버그 수정**
+- **settings** 번역 섹션 상단으로 대상 언어 선택기를 번역 엔진과 함께 통합하고 3개 하위 패널의 중복 선택기와 비 AI 엔진의 빈 패널을 제거 (#807)
+- **quota** 주간 한도 초기화 시각의 미세 변동, 일시적인 100% 튐, 초기화 후 유휴 구간으로 인해 주간 시작 시각이 잘못 계산되던 문제 수정
+- **sidebar** 완료된 대화와 잔류 서브에이전트의 실행 상태를 정리해 사이드바 실행 효과와 배지가 멈춰 남는 문제 수정 (PR #792)
+- **sidebar** 시작 시 사이드바가 늦게 마운트되면 프로젝트별 최대 표시 대화 수 제한을 다시 적용하도록 수정 (#800, PR #804)
+- **drafts** 슬래시 명령 자동완성 메뉴와 단독 슬래시 명령을 임시 전송 추적에서 제외해 미전송 오탐 경고를 방지 (#797, PR #803)
+- **providers** 사용자 지정 공급자 API 키 길이 제한을 512자에서 8192자로 늘리고 손상된 저장 항목을 건너뛸 때 경고를 기록 (#801, PR #802)
+- **intent** 입력 의도 예측에서 Gemini 추론 모델의 출력 토큰 한도를 높여 빈 제안이 반환되던 문제 수정 (#795, PR #796)
+- **companion** 설정 변경, 창 포커스 복귀, 워커 완료 시 동반 어댑터 한도를 자동으로 새로 고침 (PR #790)
+- **macos** 이름이 변경되었거나 재패키징된 Antigravity.app을 파일명 외에 앱 식별자로도 인식하도록 수정 (PR #786)
+
+### v2.21.0-beta.19
+
+**버그 수정**
+- **codex** Codex 외부 서브에이전트의 파일 수정이 `(+0 -0)`으로 표시되던 문제를 수정해 로컬 세션 기록에서 실제 추가/삭제 줄 수와 변경 내역을 복원하고, 줄 수를 알 수 없을 때는 작업 유형을 표시
+
+### v2.21.0-beta.18
+
+**새 기능**
+- **remote-control** 별도 SSH 설정 없이 단일 창 Remote Control(`rc~`) 대화의 실시간 컨텍스트 링, 생성 속도, TTFT, 개요 턴 상세, 작업 진행률 및 서브에이전트 통계 지원 (#777)
+- **subagents** 외부 서브에이전트가 백그라운드에서 실행 중이거나 응답 대기 중일 때 입력창 상단 단일 행 바에 상태를 표시하고 클릭 한 번으로 실시간 출력을 열며 입력창 빔과 연동 (#772, #778)
+- **context** 컨텍스트 목표 기본 설정과 대화별 전환 바에 400K 단계 추가 (#780)
+
+**버그 수정**
+- **remote-control** 물결표가 포함된 Remote Control(`rc~`) 대화 ID에서 사이드바 빔, 입력창 빔, 호버 미리보기, 프리페치, 분기 및 임시저장 범위가 깨지는 문제 수정 (PR #776)
+- **sidebar** 사이드바 실행 빔과 모니터 그룹의 렌더링 비용 및 상태 캐시를 최적화해 지속적인 CPU 및 GPU 점유율 대폭 절감 (#785)
+- **install** Windows에서 사용자 홈 경로가 비ASCII 실제 폴더를 가리키는 정션/심볼릭 링크일 때 설치 및 앱 내 업데이트가 실패하던 문제 수정 (#779)
+- **wsl** WSL2 환경에서 Windows 사용자 이름에 비ASCII 문자가 포함되면 디버그 포트 경로 탐색에 실패하던 문제 수정 (PR #781)
+- **i18n** 전체 13개 언어에서 "Message from parent agent" 정적 번역 수정 (#784)
+
+### v2.21.0-beta.17
+
+**새 기능**
+- **subagents** 계정 드롭다운의 활성화된 모든 모델을 기본 서브에이전트와 워크플로에 개방하고 `flash_lite` / `flash` / `pro` 등급 매핑을 직접 지정할 수 있는 옵션 추가(기본값 꺼짐, 기본 Antigravity 할당량 사용)
+
+**버그 수정**
+- **models** 기존 "Gemini 4 X"와 현재 "Gemini X" 모델 이름을 하나로 통합하여 개요, 요청, 가격표 및 필터의 중복 표시를 해결 (#771, PR #775)
+
+### v2.21.0-beta.16
+
+**새 기능**
+- **layout** 넓은 창에서 오른쪽 개요 패널이 열릴 때 실제 차지하는 너비를 기준으로 대화 내용과 입력창을 자동 가운데 정렬(기본값 켜짐, 설정에서 끄기 가능) (PR #760)
+- **sidebar** 대화나 프로젝트를 보관하기 전에 확인 대화상자를 표시하는 옵션 추가(기본값 꺼짐, 실수 방지를 위해 기본 포커스는 취소) (PR #768)
+- **motion** Windows 및 Linux에서도 애니메이션 프레임 속도 제한 설정 지원(기본값 0은 화면 주사율 따름) (PR #766)
+- **plugins** 커뮤니티 동반 확장 디렉터리에 Delete Guard 추가(Turbo 모드 2단계 오삭제 방지 플러그인, 현재 Windows x64 지원) (PR #773)
+
+**버그 수정**
+- **pricing** Google AI Studio 가격 페이지 파싱을 개선하여 비대화형 모델과 인라인 저장소 요금 표기를 제외 (PR #765)
+- **webdav** WSL 환경에서 WebDAV 비밀번호 저장 시 Windows 자격 증명 관리자를 사용하지 못해 실패하던 문제 수정 (#767, PR #769)
+
+### v2.21.0-beta.15
+
+**버그 수정**
+- **pricing** Antigravity 2.42.0의 숫자 4가 없는 Gemini 모델 이름과 내장 Gemini Helium 공식 기준 요금 및 Carbon 3배 할당량 배율을 지원하여 비용 미표시 및 할당량 예산 계산 불가 문제 수정 (#763, PR #762)
+- **routing** 숫자 4가 없는 Gemini 표시 이름과 일치하는 응답 모델을 동일 계열로 인식하여 교차 계열 오탐 수정 (#761, PR #762)
+- **accounts** 숫자 4가 없는 Gemini 모델 이름을 무료 계정 제한 및 모델 지원 검사에 적용 (PR #762)
+- **hooks** 외부 서브에이전트 비활성화 시 깨우기 훅을 자동 중지하여 일반 MCP 도구 호출의 불필요한 Node 실행 제거 (#757)
+- **i18n** Antigravity 2.42.0 공식 다국어 작업 시간 라벨 및 사이드바 로컬 장치 부제목 숨김 호환성 지원
+
+### v2.21.0-beta.14
+
+**새 기능**
+- **sidebar** 백그라운드에서 실행 중이거나 응답 대기 중인 외부 서브에이전트 상태 배지를 사이드바 대화 행, 진행 중 그룹 및 호버 카드에 표시 (#627, PR #746)
+- **sidebar** 왼쪽 사이드바의 로컬 프로젝트와 대화에 표시되는 "This computer" 접미사를 숨기는 옵션(기본 꺼짐) 추가 (PR #755)
+- **quota** 다중 계정 전환 없이 사용할 수 있는 사이드바 읽기 전용 할당량 패널을 추가하고, 빈 모델 선택기를 열어 로컬 AI 인터페이스 원클릭 감지를 지원 (PR #738)
+- **webdav** WebDAV를 통한 사용량 아카이브 및 할당량 주기 동기화, 시작/매일 자동 동기화, 스냅샷 보관 개수 제한 및 인라인 2단계 삭제 확인 지원 (PR #719)
+- **subagents** 동반 서브에이전트 프로토콜에 실시간 개입, 양방향 질문, 외부 세션 정리 및 개요 할당량 표시 옵션을 추가하고 연속 사고 병합과 접이식 작업 그룹 UI 도입 (PR #718, PR #742, PR #749)
+- **ai** 의도 예측에 다중 후보 품질 필터링과 중복 새로고침 방지 적용 (PR #745)
+- **i18n** Antigravity 2.42.0 신규 UI 문구와 명령 검토 팝업 버튼을 13개 언어로 번역 (#739, #748, PR #750)
+- **plugins** 커뮤니티 동반 확장 목록에 Auto Skill 추가 및 종료된 Pi를 Agent Direct로 교체 (PR #727, PR #744)
+
+**버그 수정**
+- **linux** Antigravity 2.42.0에서 Linux 실행 파일과 데스크톱 항목이 `antigravity-app`으로 변경된 사항 지원 (#747, PR #754)
+- **pricing** Google AI Studio 공식 요금 페이지의 새 표 구조 지원 (#715, PR #717)
+- **ssh** SSH 원격 모드에서 데스크톱 디버깅 포트에 잘못 붙는 문제와 설정 저장 시 잠금 충돌로 업데이트 진행 중 오경고가 뜨는 문제 수정 (PR #753)
+- **subagents** 프로세스 시작 실패, 일괄 깨우기 경쟁, 새 실행의 구 캐시 대체, 초대형 출력 줄, 잔류 worktree 잠금으로 인한 멈춤 및 오래된 결과 반환 수정 (#721, #722, #723, #726, PR #729, PR #731, PR #732, PR #733, PR #756)
+- **ai** 프롬프트 개선 출력 한도를 높이고 잘린 스트리밍 응답을 차단해 번역 캐시 오염 방지 (#725, PR #720, PR #735)
+- **proxy** 보안 핸드셰이크 이후 오류 처리, 취소 재확인 및 SOCKS5 인증 길이 검증 보강 (#724, PR #734)
+- **preview** 따옴표 속성에 이스케이프되지 않은 `>` 문자가 있을 때 Office 미리보기 실패 수정 (PR #730)
+- **wsl** WSL 드라이브 마운트 분석 시 드라이브 루트 뒤에 구분자가 없는 경우 오인식 수정 (PR #737)
+- **update** 잘못된 버전 문자열 비교 시 유효한 순서로 오판하던 문제 수정 (PR #736)
+
 ### v2.21.0-beta.13
 
 **새 기능**
@@ -388,9 +519,6 @@ sh ./install.sh
 - **ssh** SSH 원격 통계 새로고침 시간 제한을 늘리고 중복 동시 요청을 병합해 느린 연결에서의 원격 오류 표시를 줄였습니다 (#636)
 - **macos** 터미널 SSH 환경 변수를 물려받은 로컬 macOS 데스크톱 창이 SSH 원격 연결로 오인되지 않도록 수정했습니다 (PR #663)
 - **i18n** 중국어 및 영어 인터페이스 문구를 다듬어 워크트리와 대화 동작을 명확히 구분하고, 누락된 번역 대체와 영어 단복수 표기를 수정했습니다 (PR #641, PR #642)
-
-<details>
-<summary>v2.21.0-beta.10 / v2.20.0</summary>
 
 ### v2.21.0-beta.10
 

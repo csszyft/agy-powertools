@@ -746,6 +746,49 @@ test('Issue #518: WSL2 with appendWindowsPath = false resolves cmd.exe, where.ex
   assert.equal(nodeRt.command, '/win/c/Program Files/nodejs/node.exe');
 });
 
+test('WSL2: resolveWindowsEnvVar uses cmd.exe /u with utf16le encoding for non-ASCII usernames', () => {
+  const linuxOnlyEnv = { PATH: '/usr/local/bin:/usr/bin:/bin', WSL_DISTRO_NAME: 'Ubuntu-24.04' };
+  const customMounts = [
+    'none / ext4 rw 0 0',
+    'drvfs /mnt/c 9p rw,noatime,aname=drvfs;path=C:\\134;uid=1000 0 0'
+  ].join('\n');
+  const unicodeUserPath = 'C:\\Users\\测试用户\\AppData\\Roaming';
+  const expectedWslPath = '/mnt/c/Users/测试用户/AppData/Roaming';
+  const present = new Set([
+    '/mnt/c/Windows/System32',
+    '/mnt/c/Windows/System32/cmd.exe',
+    expectedWslPath,
+    `${expectedWslPath}/Antigravity/DevToolsActivePort`
+  ]);
+  const calls = [];
+  const resolvedWin = resolveWindowsEnvVar('APPDATA', {
+    env: linuxOnlyEnv,
+    exists: p => present.has(p),
+    readProcMounts: () => customMounts,
+    runSpawn: (cmd, args, opts) => {
+      calls.push({ cmd, args, encoding: opts?.encoding });
+      assert.ok(args.includes('/u'));
+      assert.equal(opts?.encoding, 'utf16le');
+      return { status: 0, stdout: `${unicodeUserPath}\r\n` };
+    }
+  });
+  assert.equal(resolvedWin, unicodeUserPath);
+  assert.equal(calls.length, 1);
+
+  // If converted path does not exist (e.g. garbled output), fall back to scanning Users/*/AppData/Roaming/Antigravity/DevToolsActivePort
+  const fallbackPosix = resolveWslWindowsAppData({
+    env: linuxOnlyEnv,
+    exists: p => present.has(p),
+    readDir: dir => (dir === '/mnt/c/Users' ? ['Default', 'Public', '测试用户'] : []),
+    readProcMounts: () => customMounts,
+    runSpawn: cmd => {
+      if (cmd.endsWith('cmd.exe')) return { status: 0, stdout: 'C:\\Users\\garbled\\AppData\\Roaming\r\n' };
+      return { status: 1, stdout: '' };
+    }
+  });
+  assert.equal(fallbackPosix, expectedWslPath);
+});
+
 test('WSL conversion preserves UNC names and distinguishes drive roots from unmapped Linux paths', () => {
   const path = '/home/dev/资料 #50%.txt';
   const unc = String.raw`\\wsl.localhost\Ubuntu\home\dev\资料 #50%.txt`;
@@ -756,4 +799,15 @@ test('WSL conversion preserves UNC names and distinguishes drive roots from unma
   const missing = { runSpawn: () => { throw new Error('ENOENT'); }, readProcMounts: () => '' };
   assert.equal(wslPathToWindows(path, missing), '');
   assert.equal(wslPathToWindows('/mnt/d', missing), 'D:\\');
+});
+
+test('parseWslDriveMounts ignores subdirectory 9p/drvfs mounts when locating drive roots', () => {
+  const mounts = [
+    'drvfs /work 9p rw,dirsync,noatime,aname=drvfs;path=C:\\Users\\alice\\work;uid=1000;gid=1000 0 0',
+    'drvfs /mnt/c 9p rw,dirsync,noatime,aname=drvfs;path=C:\\;uid=1000;gid=1000 0 0',
+    'drvfs /mnt/d 9p rw,dirsync,noatime,aname=drvfs;path=D:;uid=1000;gid=1000 0 0'
+  ].join('\n');
+  const drives = parseWslDriveMounts(mounts);
+  assert.equal(drives.get('c'), '/mnt/c');
+  assert.equal(drives.get('d'), '/mnt/d');
 });

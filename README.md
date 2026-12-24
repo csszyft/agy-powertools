@@ -8,12 +8,12 @@
     <a href="https://github.com/csszyft/agy-powertools/releases"><img src="https://img.shields.io/github/v/release/csszyft/agy-powertools?include_prereleases&label=Release&color=2563eb" height="20" alt="Release" /></a>
     <a href="https://github.com/csszyft/agy-powertools/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WhiteBr1ck/agy-powertools/ci.yml?label=CI" height="20" alt="CI" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/csszyft/agy-powertools?label=License&color=16a34a" height="20" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Antigravity-2.33--2.41%2B-0f172a" height="20" alt="Antigravity 2.33-2.41+" />
+    <img src="https://img.shields.io/badge/Antigravity-2.33--2.43%2B-0f172a" height="20" alt="Antigravity 2.33-2.43+" />
     <img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-339933" height="20" alt="Node.js >= 22.13" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20WSL2-475569" height="20" alt="Platform" />
   </p>
   <!-- plugin-badges:end -->
-  <p><strong>简体中文</strong> | <a href="docs/README_ZH_TW.md">繁體中文</a> | <a href="README_EN.md">English</a> | <a href="docs/README_FR.md">Français</a> | <a href="docs/README_JA.md">日本語</a> | <a href="docs/README_KO.md">한국어</a> | <a href="docs/README_DE.md">Deutsch</a> | <a href="docs/README_ES.md">Español</a> | <a href="docs/README_RU.md">Русский</a> | <a href="docs/README_VI.md">Tiếng Việt</a> | <a href="docs/README_PT_BR.md">Português (BR)</a> | <a href="docs/README_TR.md">Türkçe</a> | <a href="docs/README_TH.md">ไทย</a></p>
+  <p><strong>简体中文</strong> | <a href="docs/README_ZH_TW.md">繁體中文</a> | <a href="README_EN.md">English</a> | <a href="docs/README_FR.md">Français</a> | <a href="docs/README_JA.md">日本語</a> | <a href="docs/README_KO.md">한국어</a> | <a href="docs/README_DE.md">Deutsch</a> | <a href="docs/README_ES.md">Español</a> | <a href="docs/README_RU.md">Русский</a> | <a href="docs/README_VI.md">Tiếng Việt</a> | <a href="docs/README_PT_BR.md">Português (BR)</a> | <a href="docs/README_TR.md">Türkçe</a> | <a href="docs/README_TH.md">ไทย</a> | <a href="docs/README_AR.md">العربية</a></p>
   <p>
     <a href="#界面预览">界面预览</a> |
     <a href="#主要功能">主要功能</a> |
@@ -327,6 +327,137 @@ sh ./install.sh
 
 ## 更新日志
 
+### v2.21.0-beta.25
+
+**问题修复**
+- **prompt-enhance** 修复提示词增强后 `@文件` 引用和斜杠指令标签丢失的问题；提问类草稿增强后仍是提问，不会变成修改代码的要求
+- **overview** 修复窗口在不同缩放比例的显示器之间移动后，右侧概览面板消失的问题 (PR #832)
+- **proxy** 修复只填密码的代理在应用内重启后丢失密码、无法连接的问题 (PR #827)
+- **subagents** 修复另一个会话接手等待外部子智能体后，任务完成时仍唤醒原会话的问题 (#828)
+- **drafts** 修复发送带列表、标题或引用的消息后，误报「无法确认是否已发送」的问题 (PR #831)
+
+### v2.21.0-beta.24
+
+**新功能**
+- **intent** 旁问（`/btw`）输入框支持意图预测，跟随「输入框意图预测」开关，按 `Tab` 采纳建议 (#793, PR #811)
+- **docs** 新增阿拉伯语使用指南 (#566, PR #809)
+
+**问题修复**
+- **translate** 修复思考结束后整段重新翻译的问题，已译好的段落会保留，只补翻缺少的部分 (#822)
+- **remote-control** 修复较长的远程控制会话不显示上下文、速度与用量的问题；特别长的会话仍可能不显示 (PR #810)
+- **quota** 修复未启用多账号且读不到账号邮箱时，不同账号的周限额记录互相影响的问题 (#814)
+
+### v2.21.0-beta.23
+
+**问题修复**
+- **compat** 适配 Antigravity 2.43.0 的设置项结构变更，修复升级后触发兼容保护导致插件无法加载的问题 (#817, #819, PR #812)
+- **i18n** 适配 Antigravity 2.42+ / 2.43.0 官方多语言界面下的侧栏分组样式同步、右键菜单、仅复制最终回答、会话状态读取及土耳其语耗时标签识别 (PR #821)
+- **subagents** 修复 macOS 下工作区位于软链接目录时外部子智能体相对路径图片校验误报的问题
+
+<details>
+<summary>v2.21.0-beta.22 / v2.20.0</summary>
+
+### v2.21.0-beta.22
+
+**新功能**
+- **subagents** 外部子智能体支持跨后端附带图片（覆盖 Native Codex、Claude Code、自定义供应商视觉模型及声明支持图片的伴生适配器），自动识别模型视觉能力并在纯文本模型或不支持的适配器上清晰提示
+- **subagents** 子智能体侧栏与全屏面板输入框支持选图、粘贴截图与拖拽图片续问（单张不超过 5 MB，单次最多 4 张），历史消息回显图片缩略图并支持点击查看大图
+
+### v2.21.0-beta.21
+
+**问题修复**
+- **overview** 修复刷新账号额度时概览页「本轮周限额内用量」短暂闪动、在当天统计与整周统计之间来回切换的问题
+- **quota** 自动修复此前受短暂 100% 异常波动影响而被错锁在周期中途的周限额记录，无需手动清理即可恢复完整本轮周统计并保留已有消耗曲线
+
+### v2.21.0-beta.20
+
+**新功能**
+- **cloud-sync** 云同步新增 S3 兼容对象存储后端（支持 Cloudflare R2、AWS S3、MinIO、Backblaze B2 等），可在设置面板切换 WebDAV 与 S3，访问密钥仅保存于系统钥匙串 (#383, PR #787, PR #788)
+- **providers** 自定义供应商支持配置自定义 HTTP 请求头（支持每行 `Name: value` 或 JSON 对象），覆盖模型列表、连通性测试、翻译、意图预测、提示词增强与外部子智能体，并自动防跨源泄漏与报错脱敏 (PR #798)
+- **plugins** 社区伴生扩展目录新增 Project Style（按项目自定义渐变色、图标与未读徽标，PR #791）与 Command Hang Guard（收紧后台命令通知超时防止长时间静默卡死，PR #808）
+
+**问题修复**
+- **settings** 将翻译分组的「目标语言」与「翻译引擎」统一提到顶部，移除三个子面板中的重复选择器，并在非 AI 引擎下隐藏空的新会话标题子面板 (#807)
+- **quota** 修复上游周限额重置时间轻微波动、短暂跳变 100% 或重置后长时间空闲导致的本轮周限额起始时间误算问题
+- **sidebar** 抑制已结束主会话与滞留子智能体的残留运行状态，修复侧栏流光与运行中徽标卡死的问题 (PR #792)
+- **sidebar** 启动后若侧栏稍晚挂载则自动重试应用「每个项目最多显示会话数」，修复重启后数量限制不生效的问题 (#800, PR #804)
+- **drafts** 输入框斜杠命令补全菜单和裸斜杠命令不再触发发送暂存，修复 2 分钟后误报「无法确认是否已发送」的问题 (#797, PR #803)
+- **providers** 将自定义供应商 API Key 长度上限从 512 提升至 8192 字符，跳过损坏条目时输出告警提示 (#801, PR #802)
+- **intent** 提高 Gemini 推理模型在输入框意图预测中的输出上限，修复思考消耗完额度导致返回空建议的问题 (#795, PR #796)
+- **companion** 伴生适配器额度支持在配置变更、窗口重新聚焦及任务完成后自动刷新 (PR #790)
+- **macos** 通过应用标识符识别改名或重打包的 Antigravity.app，不再仅按文件名匹配 (PR #786)
+
+### v2.21.0-beta.19
+
+**问题修复**
+- **codex** 修复 Codex 外部子智能体修改文件时面板显示 `(+0 -0)` 的问题，改为从本地会话记录还原真实增删行数与改动差异；无法获取行数时显示操作类型，不再误报 `(+0 -0)`
+
+### v2.21.0-beta.18
+
+**新功能**
+- **remote-control** 支持单窗口 Remote Control（`rc~`）会话的实时上下文占用环、生成速度与首字耗时、概览轮次明细、任务进度和子智能体统计，无需额外配置 SSH (#777)
+- **subagents** 外部子智能体在后台运行或等待回复时，在输入框顶部单行栏展示状态并支持一键查看实时输出，开启输入框流光时同步保持流光与等待提示色 (#772, #778)
+- **context** 在「上下文目标」默认设置和单会话切换栏新增 400K 档位 (#780)
+
+**问题修复**
+- **remote-control** 修复 Remote Control（`rc~`）会话因包含波浪号导致侧栏流光、输入框流光、悬停预览、预取、分支与草稿范围失效的问题 (PR #776)
+- **sidebar** 优化侧栏运行中流光与监控分组的渲染开销和状态缓存，大幅降低后台持续绘制造成的 CPU 与 GPU 占用 (#785)
+- **install** 修复 Windows 下用户主目录为指向中文等实际目录的目录联接时安装与应用内更新报错的问题 (#779)
+- **wsl** 修复 WSL2 环境下 Windows 中文用户名导致的调试端口路径解析失败 (PR #781)
+- **i18n** 修正全部 13 种语言中「Message from parent agent」的静态译文，避免被误译 (#784)
+
+### v2.21.0-beta.17
+
+**新功能**
+- **subagents** 新增原生子代理开放账号全部下拉模型与三档（`flash_lite` / `flash` / `pro`）自定义映射选项（默认关闭，支持按需点名使用自带额度的 Claude、Helium 等模型）
+
+**问题修复**
+- **models** 将旧版「Gemini 4 X」与新版「Gemini X」合并为同一模型统计、筛选与定价，避免概览、请求事件和价格表出现重复模型条目 (#771, PR #775)
+
+### v2.21.0-beta.16
+
+**新功能**
+- **layout** 宽窗口展开右侧概览面板时，自动按概览实际占用宽度居中对话正文与输入框（默认开启，可在设置页关闭） (PR #760)
+- **sidebar** 新增归档会话与归档项目前的二次确认弹窗选项（默认关闭），默认聚焦「取消」以防误操作 (PR #768)
+- **motion** 向 Windows 与 Linux 开放动画帧率上限设置（默认 0 跟随屏幕刷新率） (PR #766)
+- **plugins** 社区伴生扩展目录新增 Delete Guard（Turbo 模式双层防误删插件，当前支持 Windows x64） (PR #773)
+
+**问题修复**
+- **pricing** 优化 Google AI Studio 价格页面解析，过滤非对话模型并去除行内存储价格干扰 (PR #765)
+- **webdav** 修复 WSL 环境下保存 WebDAV 密码无法调用 Windows 凭据管理器的问题 (#767, PR #769)
+
+### v2.21.0-beta.15
+
+**问题修复**
+- **pricing** 兼容 Antigravity 2.42.0 去掉版本号 4 的 Gemini 模型展示名，并内置 Gemini Helium 官方参考价格及无 4 名称的 Carbon 3 倍订阅额度倍率，修复费用显示为空及额度预算无法计算的问题 (#763, PR #762)
+- **routing** 同步识别不含 4 的 Gemini 模型展示名与对应的实际返回模型，修复请求记录与单轮统计误报「异族返回」的问题 (#761, PR #762)
+- **accounts** 无 4 版本号的 Gemini 模型同步接入免费账号切号与可用模型能力判断 (PR #762)
+- **hooks** 关闭外部子智能体时自动停用唤醒钩子，避免普通 MCP 工具调用额外启动后台进程 (#757)
+- **i18n** 兼容 Antigravity 2.42.0 官方多语言下的「处理用时 / 已工作」计时标签与侧栏「此计算机 / 這台電腦」等本机后缀隐藏
+
+### v2.21.0-beta.14
+
+**新功能**
+- **sidebar** 外部子智能体在后台运行或等待回复时，在左侧会话栏行内、顶部「进行中」分组与悬停卡片上显示状态标识 (#627, PR #746)
+- **sidebar** 新增隐藏左侧边栏中「This computer / 本机」标签后缀的开关（默认关闭），为本地项目标题留出更多显示宽度 (PR #755)
+- **quota** 新增可独立开启的侧栏只读额度面板（无需开启多账号切换即可查看本机多账号额度），同时解锁空态模型选择器并支持一键检测本机 AI 接口 (PR #738)
+- **webdav** 支持通过 WebDAV 跨设备归档同步用量统计与额度周期，新增启动与每日自动同步、快照保留数量上限与行内二次确认清理 (PR #719)
+- **subagents** 伴生子智能体协议新增可选的运行中实时插话、双向提问、外部会话清理与概览额度展示能力，并合并连续思考分片、将抽屉时间线整理为折叠工作组视图 (PR #718, PR #742, PR #749)
+- **ai** 意图预测支持多候选质量筛选与触发去重，减少后台重复请求并提升建议相关度 (PR #745)
+- **i18n** 补齐 Antigravity 2.42.0 新增原生界面文案与命令审查弹窗按钮的 13 种语言翻译 (#739, #748, PR #750)
+- **plugins** 社区伴生扩展目录新增 Auto Skill（踩坑沉淀与渐进式 Skill 管理），并将已退役的 Pi 扩展替换为 Agent Direct (PR #727, PR #744)
+
+**问题修复**
+- **linux** 适配 Antigravity 2.42.0 在 Linux 上将可执行文件与桌面入口更名为 `antigravity-app` 的变更，修复更新后无法识别并启动的问题 (#747, PR #754)
+- **pricing** 适配 Google AI Studio 官方定价页面新版表格结构，修复重新拉取价格提示格式变更的问题 (#715, PR #717)
+- **ssh** 修复 SSH 远端模式误连桌面端界面调试端口，以及保存设置时因安装锁竞争反复提示更新正在进行的问题 (PR #753)
+- **subagents** 修复外部子智能体在子进程启动失败、批量唤醒竞态、新一轮任务取代旧缓存、输出过长缓冲以及工作树残留锁场景下的卡死或数据陈旧问题 (#721, #722, #723, #726, PR #729, PR #731, PR #732, PR #733, PR #756)
+- **ai** 提高提示词增强输出上限并拦截截断的流式回复，避免不完整结果写入翻译缓存 (#725, PR #720, PR #735)
+- **proxy** 补全代理安全连接握手后的错误监听、取消检查与 SOCKS5 认证长度校验，避免异常断连导致崩溃 (#724, PR #734)
+- **preview** 修复 Office 文档预览在文档属性值中包含未转义 `>` 字符时解析失败的问题 (PR #730)
+- **wsl** 修复 WSL 磁盘挂载路径解析在驱动器盘符后缺少选项分隔符时的误匹配问题 (PR #737)
+- **update** 修复版本号比较在遇到无效版本号时可能误判新旧顺序的问题 (PR #736)
+
 ### v2.21.0-beta.13
 
 **新功能**
@@ -388,9 +519,6 @@ sh ./install.sh
 - **ssh** 延长 SSH 远端统计刷新超时并合并并发重复请求，减少慢链路下的远端错误提示 (#636)
 - **macos** 避免本机 macOS 桌面窗口因继承终端 SSH 环境变量而被误判为 SSH 远端连接 (PR #663)
 - **i18n** 优化中英文界面文案与操作区分说明，修复部分缺失翻译回退与英文单复数显示 (PR #641, PR #642)
-
-<details>
-<summary>v2.21.0-beta.10 / v2.20.0</summary>
 
 ### v2.21.0-beta.10
 

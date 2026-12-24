@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } f
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import tls from 'node:tls';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -1590,5 +1591,531 @@ test('HTTPS proxy pooling reuses tunnels, drains retired agents and isolates TLS
     destroyProxyPools();
     await httpProxy.close();
     await httpsServer.close();
+  }
+});
+
+test('post-handshake TLS errors during the microtask handoff window are captured without uncaughtException and evict cached sessions', async () => {
+  const targetHost = 'tls-handoff.test';
+  const { key, cert } = createSelfSignedCert([targetHost]);
+  const httpsServer = await listenHttps({ key, cert }, (_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  const httpProxy = await listenTcp(clientSocket => {
+    let buf = Buffer.alloc(0);
+    const onData = chunk => {
+      buf = Buffer.concat([buf, chunk]);
+      const endIdx = buf.indexOf('\r\n\r\n');
+      if (endIdx === -1) return;
+      clientSocket.off('data', onData);
+      const upstream = net.connect({ host: '127.0.0.1', port: httpsServer.port }, () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        const rest = buf.subarray(endIdx + 4);
+        if (rest.length) upstream.write(rest);
+        clientSocket.pipe(upstream);
+        upstream.pipe(clientSocket);
+      });
+      upstream.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => upstream.destroy());
+      clientSocket.once('close', () => upstream.destroy());
+    };
+    clientSocket.on('data', onData);
+    clientSocket.on('error', () => {});
+  });
+
+  const realTlsConnect = tls.connect;
+  const uncaughtErrors = [];
+  const onUncaughtException = err => { uncaughtErrors.push(err); };
+  process.on('uncaughtException', onUncaughtException);
+  let armedMode = null;
+  let injectedError = null;
+  let capturedSocket = null;
+  try {
+    destroyProxyPools();
+    const proxyUrl = `http://127.0.0.1:${httpProxy.port}`;
+    const targetUrl = `https://${targetHost}:${httpsServer.port}/ping`;
+    const tlsOptions = { ca: [Buffer.from(cert)] };
+
+    tls.connect = (...args) => {
+      const sock = realTlsConnect(...args);
+      capturedSocket = sock;
+      const mode = armedMode;
+      if (mode) {
+        sock.once('secureConnect', () => {
+          const emitError = () => sock.emit('error', injectedError);
+          if (mode === 'nested') queueMicrotask(() => queueMicrotask(emitError));
+          else queueMicrotask(emitError);
+        });
+      }
+      return sock;
+    };
+
+    for (const keepAlive of [true, false]) {
+      for (const mode of ['single', 'nested']) {
+        destroyProxyPools();
+        uncaughtErrors.length = 0;
+        capturedSocket = null;
+        armedMode = null;
+        if (keepAlive) {
+          const warm = await httpsRequestThroughProxy(targetUrl, proxyUrl, { keepAlive: true, tlsOptions, timeoutMs: 5000 });
+          assert.deepEqual(await warm.json(), { ok: true });
+          assert.equal(getProxyPoolStats().tlsSessions, 1);
+          const warmClosed = once(warm.body.socket, 'close');
+          warm.body.socket.destroy();
+          await warmClosed;
+        }
+        injectedError = new Error(`post-handshake TLS error (${keepAlive ? 'pooled' : 'dedicated'}/${mode})`);
+        injectedError.code = 'ERR_TEST_TLS_HANDOFF';
+        armedMode = mode;
+        let caught = null;
+        await assert.rejects(
+          () => httpsRequestThroughProxy(targetUrl, proxyUrl, { keepAlive, tlsOptions, timeoutMs: 5000 }),
+          err => { caught = err; return true; }
+        );
+        armedMode = null;
+        const label = `keepAlive=${keepAlive} mode=${mode}`;
+        assert.equal(caught, injectedError, `${label}: rejection must be the emitted post-handshake error`);
+        assert.equal(caught.beforeRequest, true, `${label}: error must be marked beforeRequest`);
+        assert.equal(caught.code, 'ERR_TEST_TLS_HANDOFF');
+        assert.ok(capturedSocket, `${label}: test must capture the TLS socket`);
+        assert.equal(capturedSocket.destroyed, true, `${label}: errored TLS socket must be destroyed`);
+        assert.equal(getProxyPoolStats().tlsSessions, 0, `${label}: cached TLS session must be evicted`);
+        await delay(20);
+        assert.deepEqual(uncaughtErrors, [], `${label}: no uncaughtException may escape`);
+      }
+    }
+
+    destroyProxyPools();
+    armedMode = null;
+    capturedSocket = null;
+    const normal = await httpsRequestThroughProxy(targetUrl, proxyUrl, { keepAlive: true, tlsOptions, timeoutMs: 5000 });
+    const normalSocket = normal.body.socket;
+    assert.deepEqual(await normal.json(), { ok: true });
+    assert.equal(normalSocket.listenerCount('error'), 1, 'Normal pooled request must not retain the handoff error guard');
+    assert.equal(getProxyPoolStats().tlsSessions, 1);
+  } finally {
+    armedMode = null;
+    process.off('uncaughtException', onUncaughtException);
+    tls.connect = realTlsConnect;
+    destroyProxyPools();
+    await httpProxy.close();
+    await httpsServer.close();
+  }
+});
+
+test('Node 22 deferred onSocketNT keeps the TLS error guard until the request error listener is attached', async () => {
+  const targetHost = 'tls-deferred-onsocket.test';
+  const { key, cert } = createSelfSignedCert([targetHost]);
+  const httpsServer = await listenHttps({ key, cert }, (_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  const httpProxy = await listenTcp(clientSocket => {
+    let buf = Buffer.alloc(0);
+    const onData = chunk => {
+      buf = Buffer.concat([buf, chunk]);
+      const endIdx = buf.indexOf('\r\n\r\n');
+      if (endIdx === -1) return;
+      clientSocket.off('data', onData);
+      const upstream = net.connect({ host: '127.0.0.1', port: httpsServer.port }, () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        const rest = buf.subarray(endIdx + 4);
+        if (rest.length) upstream.write(rest);
+        clientSocket.pipe(upstream);
+        upstream.pipe(clientSocket);
+      });
+      upstream.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => upstream.destroy());
+      clientSocket.once('close', () => upstream.destroy());
+    };
+    clientSocket.on('data', onData);
+    clientSocket.on('error', () => {});
+  });
+
+  const realOnSocket = http.ClientRequest.prototype.onSocket;
+  const uncaughtErrors = [];
+  const onUncaughtException = err => { uncaughtErrors.push(err); };
+  process.on('uncaughtException', onUncaughtException);
+  const onSocketCalls = [];
+  let injectBeforeNextTick = null;
+  try {
+    destroyProxyPools();
+    const proxyUrl = `http://127.0.0.1:${httpProxy.port}`;
+    const targetUrl = `https://${targetHost}:${httpsServer.port}/ping`;
+    const tlsOptions = { ca: [Buffer.from(cert)] };
+
+    // Simulate Node 22, where socketErrorListener is attached in nextTick(onSocketNT) rather than synchronously.
+    http.ClientRequest.prototype.onSocket = function deferredOnSocket(socket, err) {
+      const request = this;
+      if (socket) {
+        onSocketCalls.push({
+          socket,
+          errorListenerCount: socket.listenerCount('error'),
+          // Node's TLSSocket may register its own internal newListener hook (keylog) before this point.
+          newListenerCount: socket.listenerCount('newListener')
+        });
+        const injected = injectBeforeNextTick;
+        if (injected && !err) {
+          process.nextTick(() => socket.emit('error', injected));
+        }
+      }
+      process.nextTick(() => realOnSocket.call(request, socket, err));
+    };
+
+    for (const keepAlive of [true, false]) {
+      destroyProxyPools();
+      onSocketCalls.length = 0;
+      const normal = await httpsRequestThroughProxy(targetUrl, proxyUrl, { keepAlive, tlsOptions, timeoutMs: 5000 });
+      const normalSocket = normal.body.socket;
+      assert.deepEqual(await normal.json(), { ok: true });
+      const normalLabel = `normal keepAlive=${keepAlive}`;
+      assert.equal(onSocketCalls.length, 1, `${normalLabel}: expected one request socket`);
+      assert.equal(onSocketCalls[0].errorListenerCount, 1, `${normalLabel}: handoff guard must be the sole error listener at callback time`);
+      assert.equal(normalSocket.listenerCount('error'), 1, `${normalLabel}: normal request must not retain the handoff error guard`);
+      assert.equal(
+        normalSocket.listenerCount('newListener'),
+        onSocketCalls[0].newListenerCount,
+        `${normalLabel}: deferred guard cleanup must not leak newListener`
+      );
+    }
+
+    for (const keepAlive of [true, false]) {
+      destroyProxyPools();
+      onSocketCalls.length = 0;
+      const injectedError = new Error(`TLS error before deferred onSocketNT (keepAlive=${keepAlive})`);
+      injectedError.code = 'ERR_TEST_DEFERRED_SOCKET';
+      injectBeforeNextTick = injectedError;
+      await assert.rejects(
+        () => httpsRequestThroughProxy(targetUrl, proxyUrl, { keepAlive, tlsOptions, timeoutMs: 2000 }),
+        () => true
+      );
+      injectBeforeNextTick = null;
+      const errorLabel = `error keepAlive=${keepAlive}`;
+      assert.equal(onSocketCalls.length, 1, `${errorLabel}: expected one request socket`);
+      assert.equal(onSocketCalls[0].errorListenerCount, 1, `${errorLabel}: handoff guard must cover the deferred onSocketNT window`);
+      assert.equal(onSocketCalls[0].socket.destroyed, true, `${errorLabel}: errored TLS socket must be destroyed`);
+      assert.equal(injectedError.beforeRequest, true, `${errorLabel}: handoff error must be marked beforeRequest`);
+      assert.equal(getProxyPoolStats().tlsSessions, 0, `${errorLabel}: cached TLS session must be evicted`);
+      await delay(20);
+      assert.equal(
+        onSocketCalls[0].socket.listenerCount('newListener'),
+        onSocketCalls[0].newListenerCount,
+        `${errorLabel}: deferred guard cleanup must not leak newListener`
+      );
+      assert.deepEqual(uncaughtErrors, [], `${errorLabel}: no uncaughtException may escape the deferred handoff window`);
+    }
+  } finally {
+    injectBeforeNextTick = null;
+    process.off('uncaughtException', onUncaughtException);
+    http.ClientRequest.prototype.onSocket = realOnSocket;
+    destroyProxyPools();
+    await httpProxy.close();
+    await httpsServer.close();
+  }
+});
+
+test('AbortSignal aborted right after TLS secureConnect rejects with the abort reason and sends zero upstream requests', async () => {
+  const targetHost = 'tls-abort.test';
+  const { key, cert } = createSelfSignedCert([targetHost]);
+  let upstreamRequests = 0;
+  const httpsServer = await listenHttps({ key, cert }, (_req, res) => {
+    upstreamRequests++;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  const httpProxy = await listenTcp(clientSocket => {
+    let buf = Buffer.alloc(0);
+    const onData = chunk => {
+      buf = Buffer.concat([buf, chunk]);
+      const endIdx = buf.indexOf('\r\n\r\n');
+      if (endIdx === -1) return;
+      clientSocket.off('data', onData);
+      const upstream = net.connect({ host: '127.0.0.1', port: httpsServer.port }, () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        const rest = buf.subarray(endIdx + 4);
+        if (rest.length) upstream.write(rest);
+        clientSocket.pipe(upstream);
+        upstream.pipe(clientSocket);
+      });
+      upstream.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => upstream.destroy());
+      clientSocket.once('close', () => upstream.destroy());
+    };
+    clientSocket.on('data', onData);
+    clientSocket.on('error', () => {});
+  });
+
+  const realTlsConnect = tls.connect;
+  let armedAbort = null;
+  let capturedSocket = null;
+  try {
+    destroyProxyPools();
+    const proxyUrl = `http://127.0.0.1:${httpProxy.port}`;
+    const targetUrl = `https://${targetHost}:${httpsServer.port}/ping`;
+    const tlsOptions = { ca: [Buffer.from(cert)] };
+
+    tls.connect = (...args) => {
+      const sock = realTlsConnect(...args);
+      capturedSocket = sock;
+      const current = armedAbort;
+      if (current) {
+        sock.once('secureConnect', () => {
+          const abort = () => current.controller.abort(current.reason);
+          if (current.schedule === 'nested') queueMicrotask(() => queueMicrotask(abort));
+          else queueMicrotask(abort);
+        });
+      }
+      return sock;
+    };
+
+    const cases = [
+      { keepAlive: false, schedule: 'single' },
+      { keepAlive: false, schedule: 'nested' },
+      { keepAlive: true, schedule: 'single' },
+      { keepAlive: true, schedule: 'nested' }
+    ];
+    for (const { keepAlive, schedule } of cases) {
+      destroyProxyPools();
+      capturedSocket = null;
+      const controller = new AbortController();
+      const reason = new Error(`aborted after TLS handshake (${keepAlive ? 'pooled' : 'dedicated'}/${schedule})`);
+      armedAbort = { controller, reason, schedule };
+      let caught = null;
+      await assert.rejects(
+        () => httpsRequestThroughProxy(targetUrl, proxyUrl, {
+          keepAlive,
+          tlsOptions,
+          signal: controller.signal,
+          timeoutMs: 5000,
+          connectTimeoutMs: 5000
+        }),
+        err => { caught = err; return true; }
+      );
+      armedAbort = null;
+      const label = `keepAlive=${keepAlive} schedule=${schedule}`;
+      assert.equal(caught, reason, `${label}: rejection must be the abort reason`);
+      assert.equal(controller.signal.aborted, true, `${label}: signal must be aborted`);
+      assert.ok(capturedSocket, `${label}: test must capture the TLS socket`);
+      assert.equal(capturedSocket.destroyed, true, `${label}: TLS socket must be destroyed after abort`);
+      assert.equal(upstreamRequests, 0, `${label}: upstream HTTPS server must receive zero requests`);
+    }
+  } finally {
+    armedAbort = null;
+    tls.connect = realTlsConnect;
+    destroyProxyPools();
+    await httpProxy.close();
+    await httpsServer.close();
+  }
+});
+
+test('SOCKS5 auth rejects credentials over 255 UTF-8 bytes without leaking secrets and accepts the 255-byte boundary', async () => {
+  const targetHost = 'socks-auth-limit.test';
+  const { key, cert } = createSelfSignedCert([targetHost]);
+  let httpsRequests = 0;
+  const httpsServer = await listenHttps({ key, cert }, (_req, res) => {
+    httpsRequests++;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+
+  const authFrames = [];
+  let greetings = 0;
+  let authStageChunks = 0;
+  const socksProxy = await listenTcp(clientSocket => {
+    let stage = 'greeting';
+    let buf = Buffer.alloc(0);
+    const onData = chunk => {
+      if (stage === 'auth') authStageChunks++;
+      buf = Buffer.concat([buf, chunk]);
+      if (stage === 'greeting') {
+        if (buf.length < 2) return;
+        const nmethods = buf[1];
+        if (buf.length < 2 + nmethods) return;
+        greetings++;
+        buf = buf.subarray(2 + nmethods);
+        stage = 'auth';
+        clientSocket.write(Buffer.from([0x05, 0x02]));
+      }
+      if (stage === 'auth') {
+        if (buf.length < 2) return;
+        if (buf[0] !== 0x01) { clientSocket.destroy(); return; }
+        const ulen = buf[1];
+        if (buf.length < 2 + ulen + 1) return;
+        const plen = buf[2 + ulen];
+        const frameLen = 3 + ulen + plen;
+        if (buf.length < frameLen) return;
+        const frame = Buffer.from(buf.subarray(0, frameLen));
+        const username = Buffer.from(buf.subarray(2, 2 + ulen));
+        const password = Buffer.from(buf.subarray(3 + ulen, 3 + ulen + plen));
+        buf = buf.subarray(frameLen);
+        authFrames.push({ frame, version: frame[0], ulen, plen, username, password });
+        stage = 'connect';
+        clientSocket.write(Buffer.from([0x01, 0x00]));
+      }
+      if (stage === 'connect') {
+        if (buf.length < 5) return;
+        const atyp = buf[3];
+        let needed;
+        if (atyp === 0x01) needed = 10;
+        else if (atyp === 0x04) needed = 22;
+        else if (atyp === 0x03) needed = 7 + buf[4];
+        else { clientSocket.destroy(); return; }
+        if (buf.length < needed) return;
+        const leftover = buf.subarray(needed);
+        clientSocket.off('data', onData);
+        const upstream = net.connect({ host: '127.0.0.1', port: httpsServer.port }, () => {
+          clientSocket.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+          if (leftover.length) upstream.write(leftover);
+          clientSocket.pipe(upstream);
+          upstream.pipe(clientSocket);
+        });
+        upstream.on('error', () => clientSocket.destroy());
+        clientSocket.on('error', () => upstream.destroy());
+        clientSocket.once('close', () => upstream.destroy());
+        upstream.once('close', () => clientSocket.destroy());
+      }
+    };
+    clientSocket.on('data', onData);
+    clientSocket.on('error', () => {});
+  });
+
+  try {
+    destroyProxyPools();
+    const targetUrl = `https://${targetHost}:${httpsServer.port}/ping`;
+    const tlsOptions = { ca: [Buffer.from(cert)] };
+    const oversizedUser = '用'.repeat(86);
+    const oversizedPass = '密'.repeat(86);
+    assert.equal(Buffer.byteLength(oversizedUser, 'utf8'), 258);
+    assert.equal(Buffer.byteLength(oversizedPass, 'utf8'), 258);
+
+    const oversizedCases = [
+      { username: oversizedUser, password: 'okpass', leaked: [oversizedUser, encodeURIComponent(oversizedUser)] },
+      { username: 'okuser', password: oversizedPass, leaked: [oversizedPass, encodeURIComponent(oversizedPass)] },
+      {
+        username: oversizedUser,
+        password: oversizedPass,
+        leaked: [
+          oversizedUser,
+          oversizedPass,
+          encodeURIComponent(oversizedUser),
+          encodeURIComponent(oversizedPass)
+        ]
+      }
+    ];
+    for (const { username, password, leaked } of oversizedCases) {
+      const proxyUrl = `socks5://${username}:${password}@127.0.0.1:${socksProxy.port}`;
+      assert.ok(proxyUrl.length <= 256, 'Raw proxy URL must stay within normalizeProxyUrl length guard');
+      assert.ok(normalizeProxyUrl(proxyUrl), 'Raw proxy URL must normalize');
+      let caught = null;
+      await assert.rejects(
+        () => httpsRequestThroughProxy(targetUrl, proxyUrl, { keepAlive: false, tlsOptions, timeoutMs: 3000 }),
+        err => { caught = err; return true; }
+      );
+      assert.match(caught.message, /255|SOCKS5/i);
+      for (const secret of leaked) {
+        assert.ok(!caught.message.includes(secret), `Request error must not leak credential content: ${secret}`);
+      }
+
+      const probed = await probeProxyConnectivity(proxyUrl, { targetHost, targetPort: 443, timeoutMs: 3000 });
+      assert.equal(probed.ok, false);
+      assert.equal(probed.reachable, true);
+      assert.equal(probed.tunnelOk, false);
+      assert.match(probed.error, /255|SOCKS5/i);
+      for (const secret of leaked) {
+        assert.ok(!probed.error.includes(secret), `Probe error must not leak credential content: ${secret}`);
+      }
+    }
+    assert.equal(authStageChunks, 0, 'Oversized SOCKS5 credentials must not send any auth bytes or frames');
+    assert.equal(authFrames.length, 0);
+    assert.ok(greetings >= oversizedCases.length * 2, 'Oversized attempts must reach SOCKS5 method selection');
+
+    const boundaryUser = '用'.repeat(85);
+    const boundaryPass = '密'.repeat(85);
+    assert.equal(Buffer.byteLength(boundaryUser, 'utf8'), 255);
+    assert.equal(Buffer.byteLength(boundaryPass, 'utf8'), 255);
+    const boundaryUrl = `socks5://${boundaryUser}:${boundaryPass}@127.0.0.1:${socksProxy.port}`;
+    assert.ok(boundaryUrl.length <= 256, 'Boundary proxy URL must stay within normalizeProxyUrl length guard');
+    const res = await httpsRequestThroughProxy(targetUrl, boundaryUrl, { keepAlive: false, tlsOptions, timeoutMs: 5000 });
+    assert.deepEqual(await res.json(), { ok: true });
+    assert.equal(httpsRequests, 1);
+    assert.equal(authFrames.length, 1);
+    assert.equal(authFrames[0].version, 0x01);
+    assert.equal(authFrames[0].ulen, 255);
+    assert.equal(authFrames[0].plen, 255);
+    assert.equal(authFrames[0].frame.length, 3 + 255 + 255);
+    assert.deepEqual(authFrames[0].username, Buffer.from(boundaryUser, 'utf8'));
+    assert.deepEqual(authFrames[0].password, Buffer.from(boundaryPass, 'utf8'));
+  } finally {
+    destroyProxyPools();
+    await socksProxy.close();
+    await httpsServer.close();
+  }
+});
+
+test('SOCKS5 CONNECT rejects >255-byte hostnames before sending truncated uint8 length frames', async () => {
+  let connectStageChunks = 0;
+  let observedHost = '';
+  const socksProxy = await listenTcp(clientSocket => {
+    let stage = 'greeting';
+    let buf = Buffer.alloc(0);
+    clientSocket.on('data', chunk => {
+      buf = Buffer.concat([buf, chunk]);
+      if (stage === 'greeting' && buf.length >= 3) {
+        buf = buf.subarray(2 + buf[1]);
+        stage = 'connect';
+        clientSocket.write(Buffer.from([0x05, 0x00]));
+      }
+      if (stage === 'connect' && buf.length > 0) {
+        connectStageChunks++;
+        if (buf.length >= 5 && buf[3] === 0x03) {
+          const dlen = buf[4];
+          if (buf.length >= 5 + dlen + 2) {
+            observedHost = buf.subarray(5, 5 + dlen).toString('ascii');
+            clientSocket.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x01, 0xbb]));
+            clientSocket.end();
+          }
+        }
+      }
+    });
+    clientSocket.on('error', () => {});
+  });
+
+  try {
+    destroyProxyPools();
+    const proxyUrl = `socks5h://127.0.0.1:${socksProxy.port}`;
+    const label63 = 'a'.repeat(63);
+    // 4 labels of 63 + 3 dots = 255 bytes (RFC 1928 ATYP=0x03 max valid boundary)
+    const boundaryHost255 = `${label63}.${label63}.${label63}.${label63}`;
+    assert.equal(Buffer.byteLength(boundaryHost255, 'ascii'), 255);
+    // 256 bytes (wraps uint8 to 0) and 265 bytes (wraps uint8 to 9 === '127.0.0.1'.length) must both fail closed
+    const oversizedHost256 = `127.0.0.1.${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(54)}`;
+    assert.equal(Buffer.byteLength(oversizedHost256, 'ascii'), 256);
+    const oversizedHost265 = `127.0.0.1.${label63}.${label63}.${label63}.${label63}`;
+    assert.equal(Buffer.byteLength(oversizedHost265, 'ascii'), 265);
+
+    for (const badHost of [oversizedHost256, oversizedHost265]) {
+      await assert.rejects(
+        () => httpsRequestThroughProxy(`https://${badHost}:443/ping`, proxyUrl, { keepAlive: false, timeoutMs: 3000 }),
+        /255|SOCKS5/
+      );
+      const oversizedProbe = await probeProxyConnectivity(proxyUrl, { targetHost: badHost, targetPort: 443, timeoutMs: 3000 });
+      assert.equal(oversizedProbe.ok, false);
+      assert.equal(oversizedProbe.reachable, true);
+      assert.equal(oversizedProbe.tunnelOk, false);
+      assert.match(oversizedProbe.error, /255|SOCKS5/);
+    }
+    assert.equal(connectStageChunks, 0, 'Oversized hostname must never emit a wrapped ATYP=0x03 frame');
+
+    const boundaryProbe = await probeProxyConnectivity(proxyUrl, { targetHost: boundaryHost255, targetPort: 443, timeoutMs: 3000 });
+    assert.equal(boundaryProbe.ok, true);
+    assert.equal(observedHost, boundaryHost255);
+
+    // Direct IDN hostname in probeProxyConnectivity converts cleanly to punycode ASCII
+    const idnProbe = await probeProxyConnectivity(proxyUrl, { targetHost: '例え.テスト', targetPort: 443, timeoutMs: 3000 });
+    assert.equal(idnProbe.ok, true);
+    assert.equal(observedHost, 'xn--r8jz45g.xn--zckzah');
+  } finally {
+    destroyProxyPools();
+    await socksProxy.close();
   }
 });

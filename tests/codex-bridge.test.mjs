@@ -13,8 +13,11 @@ import {
   clearCodexCaches,
   createCodexQuotaReader,
   parseCodexRolloutQuota,
+  parseRolloutFileChangesChunk,
+  queryCodexAppServer,
   CODEX_BINARY_CACHE_TTL_MS,
   CODEX_MODELS_CACHE_TTL_MS,
+  MAX_NDJSON_LINE,
   detectCodexBinary,
   inferContextWindowLimit,
   isValidServiceTier,
@@ -1542,7 +1545,7 @@ test('readCodexRolloutContext scans reverse-chronological sessions, skips null i
     assert.equal(readCodexRolloutContext({ threadId: '../escape', codexHome }), null);
     assert.equal(readCodexRolloutContext({ threadId: 'thr_missing_999', codexHome }), null);
 
-    const parsed = readCodexRolloutContext({ threadId, home: tmp.dir });
+    const parsed = readCodexRolloutContext({ threadId, home: tmp.dir, env: {} });
     assert.ok(parsed);
     assert.equal(parsed.path, rolloutFile);
     assert.equal(parsed.usedTokens, 149663);
@@ -2302,6 +2305,543 @@ test('runCodexExec speedTps excludes startup latency and unioned parallel local 
     assert.equal(res.ok, true);
     assert.equal(res.durationMs, 2500);
     assert.equal(res.speedTps, 120);
+  } finally {
+    tmp.clean();
+  }
+});
+
+test('MAX_NDJSON_LINE matches the 16 MiB stdout line cap used by claude-bridge', () => {
+  assert.equal(MAX_NDJSON_LINE, 16 * 1024 * 1024);
+});
+
+test('runCodexExec enforces maxLineBytes on newline-terminated and unterminated multi-byte UTF-8 stdout lines', async () => {
+  const tmp = makeTempDir('agy-codex-line-cap-exec-');
+  try {
+    const baseOpts = {
+      binPath: join(tmp.dir, 'codex-line-cap'),
+      prompt: 'line cap test',
+      cwd: tmp.dir,
+      home: tmp.dir,
+      env: { CODEX_HOME: tmp.dir },
+      maxLineBytes: 128
+    };
+
+    const makeKillableChild = writeStdout => {
+      const signals = [];
+      let closed = false;
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.killed = false;
+      child.kill = sig => {
+        signals.push(sig);
+        child.killed = true;
+        if (!closed) {
+          closed = true;
+          child.signalCode = sig;
+          child.exitCode = null;
+          child.emit('exit', null, sig);
+          child.emit('close', null, sig);
+        }
+        return true;
+      };
+      child.stdin.end = (_data, _enc, cb) => {
+        if (typeof cb === 'function') cb(null);
+        setImmediate(() => writeStdout(child));
+      };
+      return { child, signals };
+    };
+
+    // 1. Oversized newline-terminated line kills the child immediately.
+    const terminated = makeKillableChild(child => {
+      child.stdout.write(JSON.stringify({
+        type: 'item.completed',
+        item: { type: 'agent_message', text: 'x'.repeat(200) }
+      }) + '\n');
+    });
+    await assert.rejects(
+      runCodexExec({ ...baseOpts, spawnFn: () => terminated.child }),
+      err => err.code === 'codex-output-too-large'
+        && err.message === 'Codex output line exceeded 128 bytes'
+    );
+    assert.equal(terminated.child.killed, true);
+    assert.deepEqual(terminated.signals, ['SIGTERM']);
+
+    // 2. Oversized unterminated multi-chunk output with multi-byte UTF-8:
+    //    64 + 40 chars = 104 chars (< 128) but 64 + 80 = 144 UTF-8 bytes (> 128).
+    const prefix = '{"type":"item.completed","item":{"type":"agent_message","text":"';
+    assert.equal(Buffer.byteLength(prefix, 'utf8'), 64);
+    const unterminated = makeKillableChild(child => {
+      child.stdout.write(prefix);
+      setImmediate(() => child.stdout.write('é'.repeat(40)));
+    });
+    await assert.rejects(
+      runCodexExec({ ...baseOpts, spawnFn: () => unterminated.child }),
+      err => err.code === 'codex-output-too-large'
+        && err.message === 'Codex output line exceeded 128 bytes'
+    );
+    assert.equal(unterminated.child.killed, true);
+    assert.deepEqual(unterminated.signals, ['SIGTERM']);
+
+    // 3. A CRLF-terminated line at exactly maxLineBytes completes normally.
+    const exactText = 'a'.repeat(128 - Buffer.byteLength(prefix + '"}}', 'utf8'));
+    const exactLine = `${prefix}${exactText}"}}`;
+    assert.equal(Buffer.byteLength(exactLine, 'utf8'), 128);
+    const makeNormalChild = () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.killed = false;
+      child.kill = () => { child.killed = true; };
+      child.stdin.end = (_data, _enc, cb) => {
+        if (typeof cb === 'function') cb(null);
+        setImmediate(() => {
+          child.stdout.write(`${exactLine}\r\n`);
+          child.stdout.end(`${JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } })}\n`);
+          child.exitCode = 0;
+          child.emit('close', 0, null);
+        });
+      };
+      return child;
+    };
+    const okRes = await runCodexExec({ ...baseOpts, spawnFn: makeNormalChild });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.text, exactText);
+  } finally {
+    tmp.clean();
+  }
+});
+
+test('queryCodexAppServer enforces maxLineBytes on newline-terminated and unterminated output and escalates SIGTERM to SIGKILL', async () => {
+  const tmp = makeTempDir('agy-codex-line-cap-query-');
+  const keepAlives = [];
+  try {
+    const makeHangingChild = () => {
+      const signals = [];
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.killed = false;
+      const keepAlive = setTimeout(() => {}, 10_000);
+      keepAlives.push(keepAlive);
+      child.kill = sig => {
+        signals.push(sig);
+        child.killed = true;
+        // Ignore SIGTERM to verify SIGKILL escalation reaps the child.
+        if (sig === 'SIGKILL') {
+          clearTimeout(keepAlive);
+          child.signalCode = sig;
+          child.exitCode = null;
+          child.emit('exit', null, sig);
+          child.emit('close', null, sig);
+        }
+        return true;
+      };
+      return { child, signals };
+    };
+
+    // 1. Oversized newline-terminated line.
+    const terminated = makeHangingChild();
+    const terminatedPromise = queryCodexAppServer({
+      binPath: join(tmp.dir, 'codex-appserver'),
+      env: { CODEX_HOME: tmp.dir },
+      maxLineBytes: 128,
+      spawnFn: (_bin, args) => {
+        assert.deepEqual(args, ['app-server', '--listen', 'stdio://']);
+        setImmediate(() => {
+          terminated.child.stdout.write(
+            `${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { padding: 'x'.repeat(200) } })}\n`
+          );
+        });
+        return terminated.child;
+      }
+    });
+    assert.deepEqual(await terminatedPromise, {
+      ok: false,
+      models: [],
+      config: null,
+      errorCode: 'codex-output-too-large',
+      error: 'Codex app-server output line exceeded 128 bytes'
+    });
+    assert.equal(terminated.child.stdin.writableEnded, true);
+    assert.deepEqual(terminated.signals, ['SIGTERM']);
+    await delay(320);
+    assert.deepEqual(terminated.signals, ['SIGTERM', 'SIGKILL']);
+
+    // 2. Oversized unterminated chunk in quotaOnly mode resolves to null.
+    const unterminated = makeHangingChild();
+    const unterminatedPromise = queryCodexAppServer({
+      binPath: join(tmp.dir, 'codex-appserver'),
+      env: { CODEX_HOME: tmp.dir },
+      quotaOnly: true,
+      maxLineBytes: 128,
+      spawnFn: () => {
+        setImmediate(() => {
+          unterminated.child.stdout.write('{"jsonrpc":"2.0","id":1,"result":{"x":"');
+          setImmediate(() => unterminated.child.stdout.write('z'.repeat(100)));
+        });
+        return unterminated.child;
+      }
+    });
+    assert.equal(await unterminatedPromise, null);
+    assert.equal(unterminated.child.stdin.writableEnded, true);
+    assert.deepEqual(unterminated.signals, ['SIGTERM']);
+    await delay(320);
+    assert.deepEqual(unterminated.signals, ['SIGTERM', 'SIGKILL']);
+  } finally {
+    for (const handle of keepAlives) clearTimeout(handle);
+    tmp.clean();
+  }
+});
+
+test('listCodexModels falls back when app-server output exceeds maxLineBytes and quota reader forwards the cap', async () => {
+  clearCodexCaches();
+  const tmp = makeTempDir('agy-codex-line-cap-fallback-');
+  try {
+    const env = { CODEX_HOME: tmp.dir };
+    const fakeBin = join(tmp.dir, 'codex-fallback');
+    const spawned = [];
+    const overflowSpawn = () => {
+      const signals = [];
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.killed = false;
+      child.kill = sig => {
+        signals.push(sig);
+        child.killed = true;
+        child.signalCode = sig;
+        child.emit('exit', null, sig);
+        child.emit('close', null, sig);
+        return true;
+      };
+      setImmediate(() => {
+        child.stdout.write(
+          `${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { padding: 'x'.repeat(200) } })}\n`
+        );
+      });
+      spawned.push({ child, signals });
+      return child;
+    };
+    const detectFn = async () => ({
+      available: true,
+      path: fakeBin,
+      version: '0.171.0',
+      source: 'codex-cli',
+      fromPath: true,
+      hasCodexHome: true
+    });
+    let debugCalls = 0;
+    const execFn = async (_path, args) => {
+      assert.deepEqual(args, ['debug', 'models']);
+      debugCalls += 1;
+      return { ok: false, exitCode: 1, stdout: '' };
+    };
+
+    writeFileSync(join(tmp.dir, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'cached-fallback-model' }] }));
+    const cached = await listCodexModels({
+      force: true,
+      home: tmp.dir,
+      env,
+      maxLineBytes: 128,
+      detectFn,
+      execFn,
+      spawnFn: overflowSpawn
+    });
+    assert.equal(cached.available, true);
+    assert.equal(cached.catalogSource, 'models-cache');
+    assert.deepEqual(cached.models.map(m => m.model), ['cached-fallback-model']);
+    assert.equal(debugCalls, 1);
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0].child.stdin.writableEnded, true);
+    assert.deepEqual(spawned[0].signals, ['SIGTERM']);
+
+    rmSync(join(tmp.dir, 'models_cache.json'));
+    writeFileSync(join(tmp.dir, 'config.toml'), [
+      'model = "cpa/Static-Fallback"',
+      'model_reasoning_effort = "high"',
+      'model_context_window = 258400',
+      '[desktop]',
+      'enabled-reasoning-efforts = ["low", "high"]'
+    ].join('\n'));
+    const staticRes = await listCodexModels({
+      force: true,
+      home: tmp.dir,
+      env,
+      maxLineBytes: 128,
+      detectFn,
+      execFn,
+      spawnFn: overflowSpawn
+    });
+    assert.equal(staticRes.available, true);
+    assert.equal(staticRes.catalogSource, 'config-toml');
+    assert.equal(staticRes.defaultModel, 'cpa/Static-Fallback');
+    assert.equal(staticRes.defaultContextWindow, 258400);
+    assert.deepEqual(staticRes.models.map(m => m.model), ['cpa/Static-Fallback']);
+    assert.equal(debugCalls, 2);
+    assert.equal(spawned.length, 2);
+    assert.equal(spawned[1].child.stdin.writableEnded, true);
+    assert.deepEqual(spawned[1].signals, ['SIGTERM']);
+
+    const readQuota = createCodexQuotaReader({
+      home: tmp.dir,
+      env,
+      maxLineBytes: 128,
+      detectBinary: async () => ({ available: true, path: fakeBin }),
+      spawnFn: overflowSpawn
+    });
+    assert.equal(await readQuota({ force: true }), null);
+    assert.equal(spawned.length, 3);
+    assert.equal(spawned[2].child.stdin.writableEnded, true);
+    assert.deepEqual(spawned[2].signals, ['SIGTERM']);
+  } finally {
+    tmp.clean();
+  }
+});
+
+test('codex-bridge recovers real file_change line counts and diffs from rollout JSONL (FIFO, late-flush, resume-isolated) and never fabricates (+0 -0)', async () => {
+  const tmp = makeTempDir('agy-codex-filechange-');
+  try {
+    const cwd = join(tmp.dir, 'repo');
+    const codexHome = join(tmp.dir, 'codex-home');
+    const dayDir = join(codexHome, 'sessions', '2026', '12', '21');
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(dayDir, { recursive: true });
+    const fakeBin = join(tmp.dir, 'codex');
+    writeFileSync(fakeBin, '');
+
+    // 0. Direct parser check: unified_diff with deleted "--flag" inside @@ hunk, add/delete content, and apply_patch fallback
+    const absInc = join(cwd, 'src', 'DijunStorePayBio.inc');
+    const parsedDirect = parseRolloutFileChangesChunk([
+      JSON.stringify({
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: {
+            type: 'FileChange',
+            id: 'fc-direct-1',
+            changes: {
+              [absInc]: {
+                type: 'update',
+                unified_diff: '--- a/src/DijunStorePayBio.inc\n+++ b/src/DijunStorePayBio.inc\n@@ -10,3 +10,4 @@\n context\n---legacy-flag\n-oldLine\n+newLine1\n+newLine2\n+---divider\n'
+              },
+              [join(cwd, 'src', 'added.txt')]: {
+                type: 'add',
+                content: 'alpha\nbeta\ngamma\n'
+              },
+              [join(cwd, 'src', 'removed.txt')]: {
+                type: 'delete',
+                content: 'dead1\ndead2\n'
+              }
+            }
+          }
+        }
+      }),
+      JSON.stringify({
+        type: 'response_item',
+        payload: {
+          type: 'custom_tool_call',
+          call_id: 'call_patch_only',
+          name: 'apply_patch',
+          input: '*** Begin Patch\n*** Update File: src/fallback.js\n@@\n-before\n+after1\n+after2\n*** End Patch'
+        }
+      })
+    ].join('\n'), cwd);
+    assert.equal(parsedDirect.fileChangeEntries.length, 3);
+    assert.equal(parsedDirect.fileChangeEntries[0].added, 3);
+    assert.equal(parsedDirect.fileChangeEntries[0].removed, 2, 'deleted --legacy-flag inside hunk must count as removed');
+    assert.equal(parsedDirect.fileChangeEntries[1].added, 3);
+    assert.equal(parsedDirect.fileChangeEntries[1].removed, 0);
+    assert.match(parsedDirect.fileChangeEntries[1].diff, /\+alpha\n\+beta\n\+gamma/);
+    assert.equal(parsedDirect.fileChangeEntries[2].added, 0);
+    assert.equal(parsedDirect.fileChangeEntries[2].removed, 2);
+    assert.equal(parsedDirect.applyPatchEntries.length, 1);
+    assert.equal(parsedDirect.applyPatchEntries[0].added, 2);
+    assert.equal(parsedDirect.applyPatchEntries[0].removed, 1);
+
+    // 1. Live run: stdout omits diff/added/removed; rollout writes FileChange (first immediately, second late before close)
+    //    AND duplicates apply_patch + FileChange for the same call_id (must not double-queue!)
+    const tid1 = '019f0000-0000-7000-8000-000000000772';
+    const rollout1 = join(dayDir, `rollout-2026-12-21T16-00-00-${tid1}.jsonl`);
+    const updates1 = [];
+    const spawn1 = () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.killed = false;
+      child.kill = () => { child.killed = true; };
+      child.stdin.end = (_data, _enc, cb) => {
+        if (typeof cb === 'function') cb(null);
+        setImmediate(() => {
+          child.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: tid1 }) + '\n');
+          // Rollout already has Edit #1 (both custom_tool_call apply_patch + FileChange with same id)
+          writeFileSync(rollout1, [
+            JSON.stringify({
+              type: 'response_item',
+              payload: {
+                type: 'custom_tool_call',
+                call_id: 'call_edit_1',
+                name: 'apply_patch',
+                input: '*** Begin Patch\n*** Update File: src/DijunStorePayBio.inc\n@@\n-a\n+b\n+c\n*** End Patch'
+              }
+            }),
+            JSON.stringify({
+              type: 'event_msg',
+              payload: {
+                type: 'item_completed',
+                item: {
+                  type: 'FileChange',
+                  id: 'call_edit_1',
+                  changes: {
+                    [absInc]: {
+                      type: 'update',
+                      unified_diff: '@@ -1,1 +1,2 @@\n-a\n+b\n+c\n'
+                    }
+                  }
+                }
+              }
+            })
+          ].join('\n') + '\n');
+
+          // Edit #1 arrives on stdout without diff/added/removed
+          child.stdout.write(JSON.stringify({
+            type: 'item.completed',
+            item: {
+              id: 'item_1',
+              type: 'file_change',
+              status: 'completed',
+              changes: [{ path: absInc, kind: 'update', added: null, removed: null }]
+            }
+          }) + '\n');
+
+          // Edit #2 to the SAME file arrives on stdout BEFORE rollout flushes it (tests late backfill + FIFO order!)
+          child.stdout.write(JSON.stringify({
+            type: 'item.completed',
+            item: {
+              id: 'item_2',
+              type: 'file_change',
+              status: 'completed',
+              changes: [{ path: absInc, kind: 'update' }]
+            }
+          }) + '\n');
+
+          // Now rollout flushes Edit #2 (without trailing newline to also verify eofFlush on close)
+          appendFileSync(rollout1, JSON.stringify({
+            type: 'event_msg',
+            payload: {
+              type: 'item_completed',
+              item: {
+                type: 'FileChange',
+                id: 'exec-edit-2',
+                changes: {
+                  [absInc]: {
+                    type: 'update',
+                    unified_diff: '@@ -5,0 +5,4 @@\n+line1\n+line2\n+line3\n+line4\n'
+                  }
+                }
+              }
+            }
+          }));
+
+          child.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'a1', type: 'agent_message', text: 'Updated.' } }) + '\n');
+          child.stdout.end(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 20 } }) + '\n');
+          child.exitCode = 0;
+          child.emit('close', 0, null);
+        });
+      };
+      return child;
+    };
+
+    const res1 = await runCodexExec({
+      binPath: fakeBin,
+      cwd,
+      prompt: 'update file',
+      codexHome,
+      home: tmp.dir,
+      spawnFn: spawn1,
+      onStepUpdate: u => updates1.push(u)
+    });
+    assert.equal(res1.ok, true);
+    const tc1 = res1.steps[0].toolCalls[0];
+    const tc2 = res1.steps[0].toolCalls[1];
+    assert.equal(tc1.added, 2);
+    assert.equal(tc1.removed, 1);
+    assert.equal(tc1.summary, 'src/DijunStorePayBio.inc (+2 -1)');
+    assert.match(tc1.output, /\+c/);
+    assert.equal(tc2.added, 4, 'late-flushed Edit #2 must backfill cleanly in FIFO order');
+    assert.equal(tc2.removed, 0);
+    assert.equal(tc2.summary, 'src/DijunStorePayBio.inc (+4 -0)');
+    assert.match(tc2.output, /\+line4/);
+    assert.equal(res1.totalAdded, 6);
+    assert.equal(res1.totalRemoved, 1);
+    assert.deepEqual(res1.touchedFiles, [{ path: 'src/DijunStorePayBio.inc', added: 6, removed: 1 }]);
+    // Ensure intermediate update for unresolved Edit #2 did NOT show misleading "(+0 -0)"
+    const midUpdate = updates1.find(u => u.steps[0]?.toolCalls?.length === 2 && u.steps[0].toolCalls[1].added === 0);
+    assert.ok(midUpdate, 'expected intermediate live update before Edit #2 rollout flushed');
+    assert.equal(midUpdate.steps[0].toolCalls[1].summary, 'src/DijunStorePayBio.inc (update)');
+    assert.equal(midUpdate.steps[0].toolCalls[1].summary.includes('+0 -0'), false);
+
+    // 2. Resumed turn: rollout already has Turn 1 edits; Turn 2 stdout has no new rollout diff -> must NOT steal Turn 1 diff and must NOT show (+0 -0)
+    const spawnResume = () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.exitCode = null;
+      child.signalCode = null;
+      child.killed = false;
+      child.kill = () => { child.killed = true; };
+      child.stdin.end = (_data, _enc, cb) => {
+        if (typeof cb === 'function') cb(null);
+        setImmediate(() => {
+          child.stdout.write(JSON.stringify({
+            type: 'item.completed',
+            item: {
+              id: 'item_resume_1',
+              type: 'file_change',
+              status: 'completed',
+              changes: [{ path: absInc, kind: 'update' }]
+            }
+          }) + '\n');
+          child.stdout.end(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 50, output_tokens: 10 } }) + '\n');
+          child.exitCode = 0;
+          child.emit('close', 0, null);
+        });
+      };
+      return child;
+    };
+
+    const resResume = await runCodexExec({
+      binPath: fakeBin,
+      cwd,
+      prompt: 'resume update without rollout flush',
+      sessionId: tid1,
+      codexHome,
+      home: tmp.dir,
+      spawnFn: spawnResume
+    });
+    assert.equal(resResume.ok, true);
+    const tcResume = resResume.steps[0].toolCalls[0];
+    assert.equal(tcResume.added, 0);
+    assert.equal(tcResume.removed, 0);
+    assert.equal(tcResume.summary, 'src/DijunStorePayBio.inc (update)');
+    assert.equal(tcResume.output, 'src/DijunStorePayBio.inc (update)');
+    assert.equal(tcResume.summary.includes('+0 -0'), false);
   } finally {
     tmp.clean();
   }

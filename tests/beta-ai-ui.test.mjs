@@ -1021,6 +1021,53 @@ test('Streaming thinking block translates ready paragraphs immediately and flush
 });
 
 // ---------------------------------------------------------------------------
+test('Issue #822: a thinking block remounted after streaming requests only its missing paragraph', async t => {
+  const harness = createHarness({
+    enabled: true,
+    language: 'zh-CN',
+    betaThinkingTranslate: true,
+    betaThinkingDisplay: 'replace',
+    betaThinkingTrigger: 'auto'
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+  const markdown = () => h('div', { 'data-markdown-root': 'true' },
+    h('p', {}, 'First finished thought.'),
+    h('p', {}, 'Second finished thought.'),
+    h('p', {}, 'Tail still arriving.'));
+  const trigger = h('button', { 'data-testid': 'thinking-collapsible-trigger', 'aria-expanded': 'true' },
+    h('span', { className: 'animate-spin' }), 'Thinking...');
+  const wrap = h('div', {}, markdown());
+  const view = h('div', { 'data-testid': 'conversation-view' }, h('div', {}, trigger, wrap));
+  document.body.appendChild(view);
+  let releaseTail;
+  harness.setRequestHandler((method, params) => {
+    if (method !== 'beta.translateThinking') return { ok: true };
+    const reply = { ok: true, text: `[ZH] ${params.text}` };
+    return params.text.startsWith('Tail') ? new Promise(resolve => { releaseTail = () => resolve(reply); }) : reply;
+  });
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+  const texts = () => requests.filter(r => r.method === 'beta.translateThinking').map(r => r.params.text);
+  assert.deepEqual(texts(), ['First finished thought.', 'Second finished thought.']);
+
+  // The app rebuilds the block when thinking ends, before the tail was translated.
+  trigger.textContent = 'Thought for 4s';
+  wrap.firstChild.remove();
+  wrap.appendChild(markdown());
+  controller.sync();
+  await flushMicrotasks();
+  const shown = () => view.querySelector('.agy-beta-translate-body').textContent;
+  assert.deepEqual(texts().slice(2), ['Tail still arriving.']);
+  assert.ok(shown().includes('[ZH] First finished thought.') && shown().includes('[ZH] Second finished thought.'));
+  releaseTail();
+  await flushMicrotasks();
+  assert.ok(shown().includes('[ZH] Tail still arriving.'));
+  controller.sync();
+  await flushMicrotasks();
+  assert.equal(texts().length, 3);
+});
+
 test('a completed turn checks the host even when virtualization leaves old or no visible turns', async () => {
   const harness = createHarness({ enabled: true, betaComposerPredict: true });
   const { h, document, api, env, requests, flushMicrotasks } = harness;
@@ -4893,4 +4940,997 @@ test('Remote SSH window clears stale ready ghost overlay when prediction context
   harness.setOptions({ betaPredictContextTurns: 10 });
   controller.sync();
   assert.equal(document.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+});
+
+test('Composer refresh cycles locally through cached candidates with 0 RPCs, then sends full previousSuggestions when exhausted', async t => {
+  const harness = createHarness({ betaComposerPredict: true }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', { className: 'relative w-full' }, editor);
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step', 'data-step-idx': '1' }, 'Implement candidate pool'),
+    h('div', { 'data-testid': 'agent-response' }, 'Implemented candidate pool.'),
+    h('div', { 'data-testid': 'agent-input-box' }, editorWrap)
+  ));
+  harness.setConvId('conv-pool-ui');
+
+  const batches = [
+    { ok: true, suggestion: '运行单元测试', suggestions: ['运行单元测试', '检查边界条件', '提交本次改动'] },
+    { ok: true, suggestion: '补充文档说明', suggestions: ['补充文档说明', '做一下性能测试'] }
+  ];
+  harness.setRequestHandler(method => {
+    if (method !== 'beta.predictIntent') return { ok: true };
+    return batches.shift() || { ok: true, suggestion: '', suggestions: [] };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  // Trigger initial prediction via corner button
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '运行单元测试');
+
+  // Refresh #1: cycles locally to 2nd candidate with 0 extra RPCs
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '检查边界条件');
+
+  // Refresh #2: cycles locally to 3rd candidate with 0 extra RPCs
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '提交本次改动');
+
+  // Refresh #3: local pool exhausted -> fires forceRefresh RPC with full previousSuggestions list
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  const predictReqs = requests.filter(r => r.method === 'beta.predictIntent');
+  assert.equal(predictReqs.length, 2);
+  assert.equal(predictReqs[1].params.forceRefresh, true);
+  assert.equal(predictReqs[1].params.previousSuggestion, '提交本次改动');
+  assert.deepEqual(Array.from(predictReqs[1].params.previousSuggestions), ['运行单元测试', '检查边界条件', '提交本次改动']);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '补充文档说明');
+
+  // Refresh #4: cycles locally within second batch (0 extra RPCs)
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 2);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, '做一下性能测试');
+
+  // Refresh #5: second batch exhausted -> accumulates all 5 seen suggestions in previousSuggestions
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  const allReqs = requests.filter(r => r.method === 'beta.predictIntent');
+  assert.equal(allReqs.length, 3);
+  assert.deepEqual(Array.from(allReqs[2].params.previousSuggestions), ['运行单元测试', '检查边界条件', '提交本次改动', '补充文档说明', '做一下性能测试']);
+});
+
+test('Corner refresh button after Escape either advances unseen local candidate or forwards prior seen suggestions', async t => {
+  const harness = createHarness({ betaComposerPredict: true }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const editorWrap = h('div', { className: 'relative w-full' }, editor);
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step', 'data-step-idx': '1' }, 'Fix build'),
+    h('div', { 'data-testid': 'agent-response' }, 'Build fixed.'),
+    h('div', { 'data-testid': 'agent-input-box' }, editorWrap)
+  ));
+  harness.setConvId('conv-corner-excl');
+
+  const batches = [
+    { ok: true, suggestion: 'Run build check', suggestions: ['Run build check', 'Inspect bundle size'] },
+    { ok: true, suggestion: 'Tag a release', suggestions: ['Tag a release'] }
+  ];
+  harness.setRequestHandler(method => {
+    if (method !== 'beta.predictIntent') return { ok: true };
+    return batches.shift() || { ok: true, suggestion: '', suggestions: [] };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  // Initial prediction shows candidate #1
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Run build check');
+
+  // Escape dismisses ghost and shows corner trigger
+  document.activeElement = editor;
+  document.dispatchEvent({ type: 'keydown', key: 'Escape', target: editor });
+  assert.equal(editorWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]')?.getAttribute('data-agy-predict-slot'), 'corner');
+
+  // Clicking corner trigger advances locally to unseen candidate #2 (0 extra RPCs)
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent').length, 1);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Inspect bundle size');
+
+  // Escape again now that local pool is exhausted -> clicking corner trigger MUST forward both seen suggestions
+  document.dispatchEvent({ type: 'keydown', key: 'Escape', target: editor });
+  editorWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  const predictReqs = requests.filter(r => r.method === 'beta.predictIntent');
+  assert.equal(predictReqs.length, 2);
+  assert.equal(predictReqs[1].params.previousSuggestion, 'Inspect bundle size');
+  assert.deepEqual(Array.from(predictReqs[1].params.previousSuggestions), ['Run build check', 'Inspect bundle size']);
+  assert.equal(editorWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Tag a release');
+});
+
+test('Issue #793: dual-slot isolation for ghost overlay, IME composing, candidate refresh, Tab, Escape, and wheel scroll', async t => {
+  const harness = createHarness({
+    enabled: true,
+    betaComposerPredict: true,
+    betaPromptEnhance: true,
+    language: 'en'
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+
+  const mainEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  mainEditor.focus = () => { document.activeElement = mainEditor; };
+  const mainWrap = h('div', { className: 'relative w-full' }, mainEditor);
+  const sideEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  sideEditor.focus = () => { document.activeElement = sideEditor; };
+  const sideWrap = h('div', { className: 'relative w-full' }, sideEditor);
+  const sendBtn = h('button', { 'aria-label': 'Send' }, 'Send');
+
+  const mainView = h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step', 'data-step-idx': '1' }, 'Explain main pipeline'),
+    h('div', { 'data-testid': 'agent-response' }, 'Main pipeline uses two phases.'),
+    h('div', { 'data-testid': 'agent-input-box' }, mainWrap, h('div', {}, sendBtn))
+  );
+  const sidePanel = h('div', { 'data-testid': 'side-question-tab-conversation', 'data-cascade-id': 'sq-iso-1' },
+    h('div', { 'data-testid': 'user-input-step' }, 'What does helper X return?'),
+    h('div', { 'data-testid': 'agent-response' }, 'Helper X returns a normalized map.'),
+    h('div', { 'data-testid': 'agent-input-box' }, sideWrap)
+  );
+  document.body.appendChild(mainView);
+  document.body.appendChild(sidePanel);
+
+  harness.setConvId('conv-main-iso');
+  let sideId = ''; // Start with unresolved sqId to verify synthetic sq: key never collides with main.
+  env.adapter.sideQuestionSurface = el => (el === sideEditor
+    ? { isSideQuestion: true, conversationId: sideId, parentId: 'conv-main-iso', running: false }
+    : null);
+  env.adapter.sideQuestionTurns = el => (el === sideEditor
+    ? { turns: [{ user: 'What does helper X return?', assistant: 'Helper X returns a normalized map.' }], stepCount: 2 }
+    : null);
+
+  let mainBatchIdx = 0;
+  let sideBatchIdx = 0;
+  const mainBatches = [
+    { ok: true, suggestion: 'Main option A', suggestions: ['Main option A', 'Main option B'] },
+    { ok: true, suggestion: 'Main option C', suggestions: ['Main option C'] }
+  ];
+  const sideBatches = [
+    { ok: true, suggestion: 'Side option 1', suggestions: ['Side option 1', 'Side option 2'] },
+    { ok: true, suggestion: 'Side option 3', suggestions: ['Side option 3'] }
+  ];
+  harness.setRequestHandler((method, params) => {
+    if (method !== 'beta.predictIntent') return { ok: true };
+    if (params.mode === 'side') {
+      return sideBatches[sideBatchIdx++] || { ok: true, suggestion: '', suggestions: [] };
+    }
+    return mainBatches[mainBatchIdx++] || { ok: true, suggestion: '', suggestions: [] };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  // Idle corner refresh and Prompt Enhance stay strictly on main composer.
+  assert.ok(mainWrap.querySelector('[data-testid="agy-predict-refresh-trigger"][data-agy-predict-slot="corner"]'));
+  assert.equal(sideWrap.querySelector('[data-testid="agy-predict-refresh-trigger"][data-agy-predict-slot="corner"]'), null);
+  assert.equal(sidePanel.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
+
+  // Trigger both main and side predictions via trusted pointerdown.
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: mainEditor });
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sideEditor });
+  await flushMicrotasks();
+
+  const mainGhost = mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  const sideGhost = sideWrap.querySelector('[data-testid="agy-composer-ghost-text"]');
+  assert.ok(mainGhost, 'Main ghost should mount');
+  assert.ok(sideGhost, 'Side ghost should mount simultaneously');
+  assert.equal(mainGhost.querySelector('.agy-beta-ghost-label')?.textContent, 'Main option A');
+  assert.equal(sideGhost.querySelector('.agy-beta-ghost-label')?.textContent, 'Side option 1');
+
+  // Slot-distinct aria-describedby IDs prevent ARIA collisions when both ghosts coexist.
+  assert.equal(mainGhost.querySelector('.agy-beta-ghost-label')?.getAttribute('id'), 'agy-predict-accept-description-main');
+  assert.equal(mainGhost.querySelector('[data-testid="agy-predict-accept-trigger"]')?.getAttribute('aria-describedby'), 'agy-predict-accept-description-main');
+  assert.equal(sideGhost.querySelector('.agy-beta-ghost-label')?.getAttribute('id'), 'agy-predict-accept-description-side');
+  assert.equal(sideGhost.querySelector('[data-testid="agy-predict-accept-trigger"]')?.getAttribute('aria-describedby'), 'agy-predict-accept-description-side');
+
+  // Verify synthetic sq: conversationId was sent in side mode.
+  const initSideReq = requests.find(r => r.method === 'beta.predictIntent' && r.params.mode === 'side');
+  assert.equal(initSideReq?.params.conversationId, 'sq:conv-main-iso');
+
+  // Wheel scrolling in side ghost scrolls only side overlay and never main overlay.
+  mainGhost.clientHeight = 40;
+  mainGhost.scrollHeight = 160;
+  mainGhost.scrollTop = 0;
+  sideGhost.clientHeight = 40;
+  sideGhost.scrollHeight = 160;
+  sideGhost.scrollTop = 0;
+  let sideWheelPrevented = false;
+  sideWrap.dispatchEvent({
+    type: 'wheel',
+    target: sideGhost,
+    deltaY: 36,
+    deltaX: 0,
+    deltaMode: 0,
+    preventDefault() { sideWheelPrevented = true; }
+  });
+  assert.equal(sideWheelPrevented, true);
+  assert.equal(sideGhost.scrollTop, 36);
+  assert.equal(mainGhost.scrollTop, 0);
+
+  // Manual inline refresh on side slot cycles local candidate pool without affecting main slot.
+  sideGhost.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.equal(sideWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Side option 2');
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Main option A');
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.mode === 'side').length, 1);
+
+  // Exhausting side local pool fires side forceRefresh with side seen list only.
+  sideWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  const sidePredictReqs = requests.filter(r => r.method === 'beta.predictIntent' && r.params.mode === 'side');
+  assert.equal(sidePredictReqs.length, 2);
+  assert.equal(sidePredictReqs[1].params.forceRefresh, true);
+  assert.deepEqual(Array.from(sidePredictReqs[1].params.previousSuggestions), ['Side option 1', 'Side option 2']);
+  assert.equal(sideWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Side option 3');
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Main option A');
+
+  // IME composition in side editor clears only side ghost; main slot remains non-composing and intact.
+  document.dispatchEvent({ type: 'compositionstart', target: sideEditor });
+  assert.equal(sideWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Main option A');
+  document.dispatchEvent({ type: 'compositionend', target: sideEditor });
+
+  // Re-clicking side editor restores cached side suggestion ('Side option 3') with 0 extra RPCs.
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sideEditor });
+  await flushMicrotasks();
+  assert.equal(sideWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Side option 3');
+  assert.equal(requests.filter(r => r.method === 'beta.predictIntent' && r.params.mode === 'side').length, 2);
+
+  // Escape in side editor dismisses only side ghost; main ghost stays mounted.
+  document.activeElement = sideEditor;
+  document.dispatchEvent({ type: 'keydown', key: 'Escape', target: sideEditor });
+  assert.equal(sideWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Main option A');
+
+  // Switch to a resolved sqId so side gets a fresh turn state and verify Tab accept isolation.
+  sideId = 'sq-iso-1';
+  sideBatches.push({ ok: true, suggestion: 'Side Tab text', suggestions: ['Side Tab text'] });
+  controller.sync();
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sideEditor });
+  await flushMicrotasks();
+  assert.equal(sideWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Side Tab text');
+
+  let sideInserted = '';
+  let mainInserted = '';
+  document.execCommand = (cmd, _ui, text) => {
+    if (cmd !== 'insertText') return false;
+    if (document.activeElement === sideEditor) {
+      sideInserted += text;
+      sideEditor.textContent = sideInserted;
+      return true;
+    }
+    if (document.activeElement === mainEditor) {
+      mainInserted += text;
+      mainEditor.textContent = mainInserted;
+      return true;
+    }
+    return false;
+  };
+  document.activeElement = sideEditor;
+  let tabPrevented = false;
+  document.dispatchEvent({
+    type: 'keydown',
+    key: 'Tab',
+    target: sideEditor,
+    preventDefault() { tabPrevented = true; },
+    stopPropagation() {}
+  });
+  assert.equal(tabPrevented, true);
+  assert.equal(sideInserted, 'Side Tab text');
+  assert.equal(mainInserted, '');
+  assert.equal(sideWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Main option A');
+
+  // Inline Tab button click on main ghost inserts into main editor only.
+  mainWrap.querySelector('[data-testid="agy-predict-accept-trigger"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  assert.equal(mainInserted, 'Main option A');
+  assert.equal(sideInserted, 'Side Tab text');
+  assert.equal(mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+});
+
+test('Issue #793: Side Question follows global betaComposerPredict/enabled switches and aborts both slots independently', async t => {
+  const harness = createHarness({ enabled: true, betaComposerPredict: true }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+
+  const mainEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  mainEditor.focus = () => { document.activeElement = mainEditor; };
+  const mainWrap = h('div', { className: 'relative w-full' }, mainEditor);
+  const sideEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  sideEditor.focus = () => { document.activeElement = sideEditor; };
+  const sideWrap = h('div', { className: 'relative w-full' }, sideEditor);
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Main prompt'),
+    h('div', { 'data-testid': 'agent-response' }, 'Main reply'),
+    h('div', { 'data-testid': 'agent-input-box' }, mainWrap)
+  ));
+  document.body.appendChild(h('div', { 'data-testid': 'side-question-tab-conversation', 'data-cascade-id': 'sq-abort-1' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Side prompt'),
+    h('div', { 'data-testid': 'agent-response' }, 'Side reply'),
+    h('div', { 'data-testid': 'agent-input-box' }, sideWrap)
+  ));
+  harness.setConvId('conv-abort-1');
+  env.adapter.sideQuestionSurface = el => (el === sideEditor
+    ? { isSideQuestion: true, conversationId: 'sq-abort-1', parentId: 'conv-abort-1', running: false }
+    : null);
+
+  const pending = [];
+  harness.setRequestHandler((method, params) => {
+    if (method === 'beta.predictIntent') {
+      return new Promise(resolve => { pending.push({ params, resolve }); });
+    }
+    return { ok: true };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  // Start concurrent in-flight predictions on both slots.
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: mainEditor });
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sideEditor });
+  await flushMicrotasks();
+  assert.equal(pending.length, 2);
+  const [req1, req2] = pending.map(p => p.params.reqId);
+  assert.notEqual(req1, req2);
+
+  // Turning off betaComposerPredict clears both slots and aborts both reqIds.
+  harness.setOptions({ betaComposerPredict: false });
+  harness.emit();
+  await flushMicrotasks();
+  const abortsAfterPredictOff = requests.filter(r => r.method === 'beta.abortPredict').map(r => r.params.reqId);
+  assert.ok(abortsAfterPredictOff.includes(req1), 'Main in-flight request must be aborted');
+  assert.ok(abortsAfterPredictOff.includes(req2), 'Side in-flight request must be aborted');
+  assert.equal(mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(sideWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+
+  // Re-enable betaComposerPredict, start both again, then disable global enabled flag.
+  harness.setOptions({ betaComposerPredict: true, enabled: true });
+  harness.emit();
+  await flushMicrotasks();
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: mainEditor });
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sideEditor });
+  await flushMicrotasks();
+  assert.equal(pending.length, 4);
+  const [req3, req4] = pending.slice(2).map(p => p.params.reqId);
+
+  harness.setOptions({ enabled: false });
+  harness.emit();
+  await flushMicrotasks();
+  const abortsAfterEnabledOff = requests.filter(r => r.method === 'beta.abortPredict').map(r => r.params.reqId);
+  assert.ok(abortsAfterEnabledOff.includes(req3), 'Main request must abort when enabled=false');
+  assert.ok(abortsAfterEnabledOff.includes(req4), 'Side request must abort when enabled=false');
+});
+
+test('Issue #793: hasOnlySideQuestions preserves main ghost, side onUserSend isolates main, and side never sends beta.completedIntentState', async t => {
+  const harness = createHarness({
+    enabled: true,
+    betaComposerPredict: true,
+    betaAiPredictModel: 'provider::predict-model'
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, completedStateRequests, flushMicrotasks } = harness;
+
+  const mainEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  mainEditor.focus = () => { document.activeElement = mainEditor; };
+  const mainWrap = h('div', { className: 'relative w-full' }, mainEditor);
+  const sideEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  sideEditor.focus = () => { document.activeElement = sideEditor; };
+  const sideWrap = h('div', { className: 'relative w-full' }, sideEditor);
+  const sidePanel = h('div', { 'data-testid': 'side-question-tab-conversation', 'data-cascade-id': 'sq-run-1' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Side Q1'),
+    h('div', { 'data-testid': 'agent-response' }, 'Side A1'),
+    h('div', { 'data-testid': 'agent-input-box' }, sideWrap)
+  );
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Main Q1'),
+    h('div', { 'data-testid': 'agent-response' }, 'Main A1'),
+    h('div', { 'data-testid': 'agent-input-box' }, mainWrap)
+  ));
+  document.body.appendChild(sidePanel);
+
+  harness.setConvId('conv-parent-1');
+  let sideRunning = false;
+  let userSendCb = null;
+  let storeCb = null;
+  let adapterStepCount = 2;
+  env.adapter.onUserSend = cb => { userSendCb = cb; return () => { userSendCb = null; }; };
+  env.adapter.subscribeStore = cb => { storeCb = cb; return () => { storeCb = null; }; };
+  env.adapter.store = () => ({
+    getState: () => ({
+      trajectorySummaries: {
+        summaries: {
+          'conv-parent-1': { status: 1 },
+          'sq-run-1': { status: sideRunning ? 2 : 1, isSideQuestion: true, parentCascadeId: 'conv-parent-1' }
+        }
+      }
+    })
+  });
+  env.adapter.runningConversationIds = () => (sideRunning ? ['sq-run-1', 'conv-parent-1'] : []);
+  env.adapter.executionState = cid => (cid === 'conv-parent-1' && sideRunning
+    ? { conversationId: 'conv-parent-1', status: 1, notFullyIdle: true, hasOnlySideQuestions: true, activeSubagents: [{ isSideQuestion: true }] }
+    : { conversationId: cid, status: 1 });
+  env.adapter.sideQuestionSurface = el => (el === sideEditor
+    ? { isSideQuestion: true, conversationId: 'sq-run-1', parentId: 'conv-parent-1', running: sideRunning }
+    : null);
+  env.adapter.sideQuestionTurns = el => (el === sideEditor
+    ? { turns: [{ user: 'Side Q1', assistant: 'Side A1' }], stepCount: adapterStepCount }
+    : null);
+
+  harness.setRequestHandler((method, params) => {
+    if (method !== 'beta.predictIntent') return { ok: true };
+    if (params.mode === 'side') {
+      return { ok: true, suggestion: `Side next (${params.turns.length})`, suggestions: [`Side next (${params.turns.length})`] };
+    }
+    return { ok: true, suggestion: 'Main stable ghost', suggestions: ['Main stable ghost'] };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  // Trigger and mount main ghost + side ghost.
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: mainEditor });
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sideEditor });
+  await flushMicrotasks();
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Main stable ghost');
+  assert.equal(sideWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Side next (1)');
+  completedStateRequests.length = 0;
+
+  // User sends a new message in the side question: ONLY side ghost is cleared; main ghost stays intact and no completedIntentState is sent.
+  userSendCb?.({ cascadeId: 'sq-run-1' });
+  await flushMicrotasks();
+  assert.equal(sideWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Main stable ghost');
+  assert.equal(completedStateRequests.length, 0);
+
+  // Side question runs (hasOnlySideQuestions=true on parent): main ghost must NOT be interrupted or invalidated.
+  sideRunning = true;
+  storeCb?.();
+  await flushMicrotasks();
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Main stable ghost');
+  assert.equal(completedStateRequests.length, 0);
+
+  // DOM receives a newer second side turn while adapter still reports stepCount=2; side finishes running.
+  sidePanel.insertBefore(h('div', { 'data-testid': 'user-input-step' }, 'Side Q2'), sidePanel.lastChild);
+  sidePanel.insertBefore(h('div', { 'data-testid': 'agent-response' }, 'Side A2'), sidePanel.lastChild);
+  sideRunning = false;
+  storeCb?.();
+  await flushMicrotasks();
+
+  // Side slot auto-predicts on turn-complete using newer DOM turns and emits zero beta.completedIntentState calls.
+  assert.equal(sideWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Side next (2)');
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Main stable ghost');
+  assert.equal(completedStateRequests.length, 0);
+  const completedMainPredicts = requests.filter(r => r.method === 'beta.predictIntent' && r.params.completed === true);
+  assert.equal(completedMainPredicts.length, 0);
+});
+
+test('Issue #793: lightweight DOM pre-filter makes 0 sideQuestionSurface/getComputedStyle calls when no side container exists', async t => {
+  const harness = createHarness({ enabled: true, betaComposerPredict: true }, { useFakeTimers: true });
+  const { h, document, window: win, api, env, moInstances, timers, flushMicrotasks } = harness;
+
+  const mainEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const mainWrap = h('div', { className: 'relative w-full' }, mainEditor);
+  const streamResponse = h('div', { 'data-testid': 'agent-response' }, 'Initial chunk');
+  const unrelatedEditor = h('div', { contenteditable: 'true', role: 'textbox', 'data-testid': 'unrelated-note' });
+  const unrelatedPanel = h('div', { className: 'unrelated-panel' }, unrelatedEditor);
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Stream something'),
+    streamResponse,
+    h('div', { 'data-testid': 'agent-input-box' }, mainWrap)
+  ));
+  document.body.appendChild(unrelatedPanel);
+  harness.setConvId('conv-perf-1');
+
+  let sideSurfaceCalls = [];
+  let computedStyleCalls = [];
+  const origGetComputedStyle = win.getComputedStyle;
+  win.getComputedStyle = el => {
+    computedStyleCalls.push(el);
+    return origGetComputedStyle(el);
+  };
+  env.adapter.sideQuestionSurface = el => {
+    sideSurfaceCalls.push(el);
+    return null;
+  };
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  // Reset counters after initial mount and fire multiple MutationObserver bursts with NO side container.
+  sideSurfaceCalls = [];
+  computedStyleCalls = [];
+  const mo = moInstances[0];
+  assert.ok(mo, 'MutationObserver should be active');
+  for (let i = 0; i < 6; i++) {
+    const chunk = h('p', {}, `Streaming line ${i}`);
+    streamResponse.appendChild(chunk);
+    mo.trigger([
+      { type: 'childList', target: streamResponse, addedNodes: [chunk], removedNodes: [] },
+      { type: 'attributes', target: unrelatedPanel, attributeName: 'style' },
+      { type: 'attributes', target: unrelatedPanel, attributeName: 'hidden' },
+      { type: 'characterData', target: unrelatedEditor }
+    ]);
+    timers.advance(100);
+    await flushMicrotasks();
+  }
+  assert.equal(sideSurfaceCalls.length, 0, 'Must make 0 sideQuestionSurface calls when no side container exists');
+  assert.equal(computedStyleCalls.length, 0, 'Must make 0 getComputedStyle scans when no side container exists');
+
+  // Now mount one hidden side container and one visible side container; only the visible side editor is inspected.
+  const hiddenSideEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const hiddenSideContainer = h('div', { 'data-testid': 'side-question-drawer', style: { display: 'none' } }, hiddenSideEditor);
+  const visibleSideEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const visibleSideContainer = h('div', { 'data-testid': 'side-question-tab-conversation', 'data-cascade-id': 'sq-perf-1' },
+    h('div', { 'data-testid': 'agent-input-box' }, h('div', {}, visibleSideEditor))
+  );
+  document.body.appendChild(hiddenSideContainer);
+  document.body.appendChild(visibleSideContainer);
+
+  env.adapter.sideQuestionSurface = el => {
+    sideSurfaceCalls.push(el);
+    return el === visibleSideEditor
+      ? { isSideQuestion: true, conversationId: 'sq-perf-1', parentId: 'conv-perf-1', running: false }
+      : null;
+  };
+
+  controller.sync();
+  await flushMicrotasks();
+  assert.deepEqual(sideSurfaceCalls, [visibleSideEditor], 'Must inspect only visible candidate editors inside side containers');
+});
+
+test('Issue #793: rc~ Remote Control main conversation coexists cleanly with Side Question prediction', async t => {
+  const harness = createHarness({ enabled: true, betaComposerPredict: true }, { useFakeTimers: true });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+
+  const rcConvId = 'rc~agent-alpha~conv-remote-42';
+  const mainEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  mainEditor.focus = () => { document.activeElement = mainEditor; };
+  const mainWrap = h('div', { className: 'relative w-full' }, mainEditor);
+  const sideEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  sideEditor.focus = () => { document.activeElement = sideEditor; };
+  const sideWrap = h('div', { className: 'relative w-full' }, sideEditor);
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Check remote cluster logs'),
+    h('div', { 'data-testid': 'agent-response' }, 'Cluster logs show 0 errors.'),
+    h('div', { 'data-testid': 'agent-input-box' }, mainWrap)
+  ));
+  document.body.appendChild(h('div', { 'data-testid': 'side-question-tab-conversation', 'data-cascade-id': 'sq-rc-7' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Which region is primary?'),
+    h('div', { 'data-testid': 'agent-response' }, 'us-west-2 is primary.'),
+    h('div', { 'data-testid': 'agent-input-box' }, sideWrap)
+  ));
+
+  harness.setConvId(rcConvId);
+  env.adapter.sideQuestionSurface = el => (el === sideEditor
+    ? { isSideQuestion: true, conversationId: 'sq-rc-7', parentId: rcConvId, running: false }
+    : null);
+  env.adapter.sideQuestionTurns = el => (el === sideEditor
+    ? { turns: [{ user: 'Which region is primary?', assistant: 'us-west-2 is primary.' }], stepCount: 2 }
+    : null);
+
+  harness.setRequestHandler((method, params) => {
+    if (method !== 'beta.predictIntent') return { ok: true };
+    if (params.mode === 'side') {
+      return { ok: true, suggestion: 'Check failover region status', suggestions: ['Check failover region status'] };
+    }
+    return { ok: true, suggestion: 'Summarize remote deployment health', suggestions: ['Summarize remote deployment health'] };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: mainEditor });
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sideEditor });
+  await flushMicrotasks();
+
+  const predictCalls = requests.filter(r => r.method === 'beta.predictIntent');
+  assert.equal(predictCalls.length, 2);
+  const mainCall = predictCalls.find(r => !r.params.mode);
+  const sideCall = predictCalls.find(r => r.params.mode === 'side');
+  assert.equal(mainCall?.params.conversationId, rcConvId);
+  assert.equal(sideCall?.params.conversationId, 'sq-rc-7');
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Summarize remote deployment health');
+  assert.equal(sideWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Check failover region status');
+});
+
+test('Issue #793 regression: external-only running side question never leaks into main runningPredictionIds or completedIntentState', async t => {
+  const harness = createHarness({
+    enabled: true,
+    betaComposerPredict: true,
+    betaAiPredictModel: 'provider::predict-model'
+  }, { useFakeTimers: true });
+  const { h, document, api, env, requests, completedStateRequests, flushMicrotasks } = harness;
+
+  const mainEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const mainWrap = h('div', { className: 'relative w-full' }, mainEditor);
+  const sideEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const sideWrap = h('div', { className: 'relative w-full' }, sideEditor);
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Main Q'),
+    h('div', { 'data-testid': 'agent-response' }, 'Main A'),
+    h('div', { 'data-testid': 'agent-input-box' }, mainWrap)
+  ));
+  document.body.appendChild(h('div', { 'data-testid': 'side-question-tab-conversation', 'data-cascade-id': 'sq-only-ext' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Side ext Q'),
+    h('div', { 'data-testid': 'agent-response' }, 'Side ext A'),
+    h('div', { 'data-testid': 'agent-input-box' }, sideWrap)
+  ));
+
+  harness.setConvId('conv-ext-parent');
+  let sideRunning = false;
+  let storeCb = null;
+  env.adapter.subscribeStore = cb => { storeCb = cb; return () => { storeCb = null; }; };
+  env.adapter.store = () => ({
+    getState: () => ({
+      trajectorySummaries: {
+        // Deliberately omit sq-only-ext from summaries; expose it only via externalSummaries and sideQuestion.states.
+        summaries: { 'conv-ext-parent': { status: 1 } },
+        externalSummaries: {
+          'sq-only-ext': { status: sideRunning ? 2 : 1, isSideQuestion: true, parentCascadeId: 'conv-ext-parent' }
+        }
+      },
+      sideQuestion: {
+        states: {
+          'conv-ext-parent': { cascadeId: 'sq-only-ext', status: sideRunning ? 2 : 1, history: [{ cascadeId: 'sq-only-ext' }] }
+        }
+      }
+    })
+  });
+  env.adapter.runningConversationIds = () => (sideRunning ? ['sq-only-ext', 'conv-ext-parent'] : []);
+  env.adapter.executionState = cid => (cid === 'conv-ext-parent' && sideRunning
+    ? { conversationId: 'conv-ext-parent', status: 1, notFullyIdle: true, hasOnlySideQuestions: true, activeSubagents: [{ isSideQuestion: true }] }
+    : { conversationId: cid, status: 1 });
+  env.adapter.subagents = cid => (cid === 'conv-ext-parent'
+    ? [{ id: 'sq-only-ext', isSideQuestion: true, status: sideRunning ? 'running' : 'done' }]
+    : []);
+  env.adapter.sideQuestionSurface = el => (el === sideEditor
+    ? { isSideQuestion: true, conversationId: 'sq-only-ext', parentId: 'conv-ext-parent', running: sideRunning }
+    : null);
+  env.adapter.sideQuestionTurns = el => (el === sideEditor
+    ? { turns: [{ user: 'Side ext Q', assistant: 'Side ext A' }], stepCount: 2 }
+    : null);
+
+  harness.setRequestHandler((method, params) => {
+    if (method !== 'beta.predictIntent') return { ok: true };
+    return { ok: true, suggestion: params.mode === 'side' ? 'Side follow-up' : 'Main follow-up' };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+  completedStateRequests.length = 0;
+
+  // Transition sq-only-ext running -> idle via store bursts (sideSlot.activeGhost is cleared while running).
+  sideRunning = true;
+  storeCb?.();
+  await flushMicrotasks();
+  sideRunning = false;
+  storeCb?.();
+  await flushMicrotasks();
+
+  assert.equal(completedStateRequests.length, 0, 'External side question must never emit beta.completedIntentState');
+  assert.equal(
+    requests.filter(r => r.method === 'beta.predictIntent' && r.params.completed === true).length,
+    0,
+    'External side question must never trigger main completed beta.predictIntent'
+  );
+  assert.equal(
+    requests.filter(r => r.method === 'beta.predictIntent' && r.params.mode === 'side').length,
+    1,
+    'Side slot should predict in side mode once sq-only-ext completes'
+  );
+});
+
+test('Issue #793 regression: fromStore microtask does not remount main ghost or corner refresh while status===3 stopping', async t => {
+  const harness = createHarness({
+    enabled: true,
+    betaComposerPredict: true,
+    betaAiPredictModel: 'provider::predict-model'
+  }, { useFakeTimers: true });
+  const { h, document, api, env, flushMicrotasks } = harness;
+
+  const mainEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const mainWrap = h('div', { className: 'relative w-full' }, mainEditor);
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Run long task'),
+    h('div', { 'data-testid': 'agent-response' }, 'Working...'),
+    h('div', { 'data-testid': 'agent-input-box' }, mainWrap)
+  ));
+
+  harness.setConvId('conv-stopping-1');
+  let mainStatus = 1;
+  let runningIds = [];
+  let storeCb = null;
+  env.adapter.subscribeStore = cb => { storeCb = cb; return () => { storeCb = null; }; };
+  env.adapter.store = () => ({
+    getState: () => ({
+      trajectorySummaries: {
+        summaries: { 'conv-stopping-1': { status: mainStatus } }
+      }
+    })
+  });
+  env.adapter.runningConversationIds = () => runningIds;
+  env.adapter.executionState = cid => ({ conversationId: cid, status: mainStatus });
+
+  harness.setRequestHandler((method) => {
+    if (method === 'beta.predictIntent') return { ok: true, suggestion: 'Cached main prompt' };
+    return { ok: true };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  // Populate main ghost first so it would be cached in turnStateByKey.
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: mainEditor });
+  await flushMicrotasks();
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Cached main prompt');
+
+  // 1) Start running (status=2).
+  mainStatus = 2;
+  runningIds = ['conv-stopping-1'];
+  harness.setRunning(true);
+  storeCb?.();
+  await flushMicrotasks();
+  assert.equal(mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null);
+  assert.equal(mainWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]'), null);
+
+  // 2) Enter stopping (status=3) where getIsTurnRunning() turns false but runningPredictionIds retains conv-stopping-1.
+  mainStatus = 3;
+  runningIds = [];
+  harness.setRunning(false);
+  storeCb?.();
+  await flushMicrotasks();
+  assert.equal(mainWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null, 'Main ghost must not flicker back while status===3 stopping');
+  assert.equal(mainWrap.querySelector('[data-testid="agy-predict-refresh-trigger"]'), null, 'Corner refresh trigger must not remount while status===3 stopping');
+});
+
+test('Issue #793 regression: findSlotByTarget pre-filters non-editable events (0 scans) and store bursts coalesce side sync', async t => {
+  const harness = createHarness({
+    enabled: true,
+    betaComposerPredict: true,
+    betaAiPredictModel: '' // predictOnCompletion=false to exercise the side-only store listener path
+  }, { useFakeTimers: true });
+  const { h, document, window: win, api, env, flushMicrotasks } = harness;
+
+  const mainEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const mainWrap = h('div', { className: 'relative w-full' }, mainEditor);
+  const sideEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const sideWrap = h('div', { className: 'relative w-full' }, sideEditor);
+  const nonComposerBtn = h('button', { type: 'button' }, 'Sidebar Action');
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Main Q'),
+    h('div', { 'data-testid': 'agent-response' }, 'Main A'),
+    h('div', { 'data-testid': 'agent-input-box' }, mainWrap),
+    nonComposerBtn
+  ));
+  document.body.appendChild(h('div', { 'data-testid': 'side-question-tab-conversation', 'data-cascade-id': 'sq-hotpath-1' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Side Q'),
+    h('div', { 'data-testid': 'agent-response' }, 'Side A'),
+    h('div', { 'data-testid': 'agent-input-box' }, sideWrap)
+  ));
+
+  harness.setConvId('conv-hotpath-1');
+  let storeCb = null;
+  let sideSurfaceCount = 0;
+  let computedStyleCount = 0;
+  const origGcs = win.getComputedStyle;
+  win.getComputedStyle = el => {
+    computedStyleCount++;
+    return origGcs(el);
+  };
+  env.adapter.subscribeStore = cb => { storeCb = cb; return () => { storeCb = null; }; };
+  env.adapter.sideQuestionSurface = el => {
+    sideSurfaceCount++;
+    return el === sideEditor
+      ? { isSideQuestion: true, conversationId: 'sq-hotpath-1', parentId: 'conv-hotpath-1', running: false }
+      : null;
+  };
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  // With side drawer open and sideSlot.activeGhost === null, events on non-editable targets must do 0 scans.
+  sideSurfaceCount = 0;
+  computedStyleCount = 0;
+  document.activeElement = nonComposerBtn;
+  for (let i = 0; i < 5; i++) {
+    document.dispatchEvent({ type: 'keydown', key: 'j', isTrusted: true, target: nonComposerBtn });
+    document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: nonComposerBtn });
+    document.dispatchEvent({ type: 'focusin', isTrusted: true, target: nonComposerBtn });
+  }
+  assert.equal(sideSurfaceCount, 0, 'Non-editable events must make 0 sideQuestionSurface calls');
+  assert.equal(computedStyleCount, 0, 'Non-editable events must make 0 getComputedStyle calls');
+
+  // Consecutive synchronous Redux store dispatches must coalesce into a single microtask side sync.
+  sideSurfaceCount = 0;
+  for (let i = 0; i < 6; i++) storeCb?.();
+  assert.equal(sideSurfaceCount, 0, 'Store burst should defer side sync to microtask');
+  await flushMicrotasks();
+  assert.equal(sideSurfaceCount, 1, '6 synchronous store dispatches must coalesce into 1 sideQuestionSurface sync');
+});
+
+test('Issue #793 regression: clicking side Send button routes onUserSend to side slot and drawer unmount resets side isComposing', async t => {
+  const harness = createHarness({
+    enabled: true,
+    betaComposerPredict: true,
+    betaAiPredictModel: 'provider::predict-model'
+  }, { useFakeTimers: true });
+  const { h, document, api, env, completedStateRequests, flushMicrotasks } = harness;
+
+  const mainEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const mainWrap = h('div', { className: 'relative w-full' }, mainEditor);
+  const sideEditor = h('div', { contenteditable: 'true', role: 'textbox' });
+  const sideWrap = h('div', { className: 'relative w-full' }, sideEditor);
+  const sideSendBtn = h('button', { type: 'button', 'aria-label': 'Send' }, 'Send');
+  const sidePanel = h('div', { 'data-testid': 'side-question-tab-conversation' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Side button Q'),
+    h('div', { 'data-testid': 'agent-response' }, 'Side button A'),
+    h('div', { 'data-testid': 'agent-input-box' }, sideWrap, sideSendBtn)
+  );
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { 'data-testid': 'user-input-step' }, 'Main Q'),
+    h('div', { 'data-testid': 'agent-response' }, 'Main A'),
+    h('div', { 'data-testid': 'agent-input-box' }, mainWrap)
+  ));
+  document.body.appendChild(sidePanel);
+
+  harness.setConvId('conv-edge-1');
+  let userSendCb = null;
+  env.adapter.onUserSend = cb => { userSendCb = cb; return () => { userSendCb = null; }; };
+  env.adapter.sideQuestionSurface = el => (el === sideEditor && sidePanel.isConnected
+    ? { isSideQuestion: true, conversationId: '', parentId: 'conv-edge-1', running: false }
+    : null);
+  env.adapter.sideQuestionTurns = el => (el === sideEditor
+    ? { turns: [{ user: 'Side button Q', assistant: 'Side button A' }], stepCount: 2 }
+    : null);
+
+  let sideCounter = 0;
+  harness.setRequestHandler((method, params) => {
+    if (method !== 'beta.predictIntent') return { ok: true };
+    if (params.mode === 'side') {
+      sideCounter++;
+      return { ok: true, suggestion: `Side idea #${sideCounter}` };
+    }
+    return { ok: true, suggestion: 'Main intact idea' };
+  });
+
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  await flushMicrotasks();
+
+  // Mount ghosts on both main and side slots.
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: mainEditor });
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sideEditor });
+  await flushMicrotasks();
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Main intact idea');
+  assert.equal(sideWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Side idea #1');
+  completedStateRequests.length = 0;
+
+  // 1) Simulate clicking the side Send button (activeElement is sideSendBtn inside sidePanel, NOT sideEditor).
+  document.activeElement = sideSendBtn;
+  userSendCb?.({ cascadeId: 'sq-fresh-click-id' });
+  await flushMicrotasks();
+  assert.equal(sideWrap.querySelector('[data-testid="agy-composer-ghost-text"]'), null, 'Side ghost should clear on side Send button click');
+  assert.equal(mainWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Main intact idea', 'Main ghost must stay intact when clicking side Send button');
+  assert.equal(completedStateRequests.length, 0, 'Side Send button click must not notify main completedIntentState');
+
+  // 2) Start IME composition in side editor, unmount drawer without compositionend, then remount drawer.
+  document.activeElement = sideEditor;
+  document.dispatchEvent({ type: 'compositionstart', target: sideEditor });
+  sidePanel.remove();
+  controller.sync();
+  await flushMicrotasks();
+
+  document.body.appendChild(sidePanel);
+  controller.sync();
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: sideEditor });
+  await flushMicrotasks();
+  assert.equal(sideWrap.querySelector('.agy-beta-ghost-label')?.textContent, 'Side idea #2', 'Reopened side drawer must predict normally after unmount during IME composition');
+});
+
+test('Side Question prediction redacts credentials before truncating its context', async t => {
+  const harness = createHarness({ enabled: true, betaComposerPredict: true, betaAiPredictModel: 'provider::predict-model' });
+  const { h, document, api, env, requests, flushMicrotasks } = harness;
+  const password = 'password=' + 'p'.repeat(70);
+  const apiKey = 'sk-' + 'k'.repeat(70);
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' });
+  document.body.appendChild(h('div', { 'data-testid': 'side-question-tab-conversation', 'data-cascade-id': 'sq-redact' },
+    h('div', { 'data-testid': 'agent-input-box' }, h('div', {}, editor))));
+  env.adapter.sideQuestionSurface = el => el === editor
+    ? { isSideQuestion: true, conversationId: 'sq-redact', parentId: 'conv-1', running: false }
+    : null;
+  // Each credential straddles a truncation boundary.
+  env.adapter.sideQuestionTurns = () => ({
+    stepCount: 2,
+    turns: [{
+      user: 'u'.repeat(1159) + ' ' + apiKey + ' user detail'.repeat(10),
+      assistant: 'h'.repeat(559) + ' ' + password + ' ' + 'm'.repeat(100) + ' ' + apiKey + ' ' + 't'.repeat(1759) + ' tail detail'
+    }]
+  });
+  harness.setRequestHandler(() => ({ ok: true, suggestion: 'Side follow-up' }));
+  const controller = api.mountBetaAi(env);
+  t.after(() => controller.dispose());
+  document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: editor });
+  await flushMicrotasks();
+
+  const sent = requests.filter(r => r.method === 'beta.predictIntent' && r.params.mode === 'side');
+  assert.equal(sent.length, 1);
+  const [{ user, assistant }] = sent[0].params.turns;
+  for (const text of [user, assistant]) {
+    assert.doesNotMatch(text, /p{8}|k{8}/);
+    assert.match(text, /\[REDACTED/);
+  }
+  assert.ok(user.length <= 1200 && assistant.length <= 2408);
+  assert.match(assistant, /tail detail$/);
+});
+
+test('prompt enhancement sends reference tokens, applies them, and keeps the draft when one is lost', async t => {
+  const harness = createHarness({ betaPromptEnhance: true, betaComposerPredict: false, betaThinkingTranslate: false });
+  const { h, document, requests, flushMicrotasks } = harness;
+  const editor = h('div', { contenteditable: 'true', role: 'textbox' }, 'fix  please');
+  const sendBtn = h('button', { type: 'button', 'data-testid': 'send-button' }, 'Send');
+  document.body.appendChild(h('div', { 'data-testid': 'conversation-view' },
+    h('div', { className: 'surface-composer-card' }, h('div', { 'data-testid': 'agent-input-box' }, editor), h('div', {}, sendBtn))));
+  const references = [{ token: '{{ref1}}', label: '@app.js (file)', node: { type: 'contextScopeItemMention' } }];
+  const applied = [];
+  harness.env.adapter = {
+    readComposerDraft: el => ({ text: el.textContent, snapshot: { json: JSON.stringify(el.textContent), text: el.textContent } }),
+    replaceComposerText: () => assert.fail('a draft with references must not be replaced by plain text'),
+    composerReferences: () => ({ text: 'fix {{ref1}} please', references }),
+    applyComposerRewrite: (text, refs, el) => {
+      applied.push([text, refs]);
+      if (!text.includes('{{ref1}}')) return '';
+      return (el.textContent = text.replace('{{ref1}}', ''));
+    }
+  };
+  let enhanced = 'Fix the crash.';
+  harness.setRequestHandler(() => ({ ok: true, enhanced }));
+  const controller = harness.api.mountBetaAi(harness.env);
+  t.after(() => controller.dispose());
+  const run = async () => {
+    document.querySelector('[data-testid="agy-composer-enhance-btn"]').dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+    await flushMicrotasks();
+  };
+  const error = () => document.querySelector('[data-testid="agy-composer-enhance-error"]');
+
+  await run();
+  assert.equal(requests[0].params.draft, 'fix {{ref1}} please');
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].params.references)), [{ token: '{{ref1}}', label: '@app.js (file)' }]);
+  assert.equal(editor.textContent, 'fix  please');
+  assert.equal(error().style.display, '');
+  assert.match(error().textContent, /已保留原内容/);
+
+  enhanced = 'Find why {{ref1}} crashes.';
+  await run();
+  assert.equal(applied.at(-1)[1], references);
+  assert.equal(editor.textContent, 'Find why  crashes.');
+  assert.equal(error().style.display, 'none');
+  assert.equal(document.querySelector('[data-testid="agy-composer-enhance-undo"]').style.display, '');
 });

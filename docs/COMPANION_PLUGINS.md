@@ -131,6 +131,8 @@ Agy Powertools 鼓励社区围绕 Antigravity 2.0 生态开发轻量、可独立
     "streaming": true,
     "resume": true,
     "images": false,
+    "steering": false,
+    "cleanup": false,
     "efforts": ["low", "medium", "high"],
     "permissions": ["read-only", "workspace-write", "workspace-exec"]
   }
@@ -141,10 +143,11 @@ Agy Powertools 鼓励社区围绕 Antigravity 2.0 生态开发轻量、可独立
 - `runtime` 在协议 v1 中固定为 `"node"`；`entry` 必须是插件目录内的相对 `.mjs` / `.cjs` / `.js` 文件（不允许绝对路径、`..` 或符号链接）。
 - **显式信任开关（默认不执行）**：Powertools 发现 `subagent-adapter.json` 后**不会**自动探测或运行适配器。用户必须在 **设置 -> 高级功能 -> 插件的插件** 中手动开启该插件卡片弹窗里的「启用为子智能体后端」开关（保存在本机 `trustedCompanionAdapters`，且不会随设置导出/导入或 WebDAV 跨设备同步）后，该适配器才会以 `mod:<id>::default` / `mod:<id>::<model>` 目标出现在子智能体模型选择器和 MCP 工具中。
 - **进程隔离与权限上限**：Powertools 以 `shell: false`、`ELECTRON_RUN_AS_NODE=1` 启动 Node 子进程，剔除 `ANTIGRAVITY_*` / `AGY_POWERTOOLS_*` / `AGY_SWITCH_*` / `NODE_OPTIONS` 等内部环境变量，并在执行前将请求的 `permission` 严格钳制在用户全局上限与适配器声明的 `capabilities.permissions` 交集之内。
+- **额度展示（可选）**：`capabilities.quota` 为可选布尔字段（默认 `false`）。声明为 `true` 的**已信任**适配器可以实现 `action: "quota"`（见下文），把剩余额度以 pill 形式渲染到右侧概览的「当前额度」卡片中。
 
-#### NDJSON Stdio 协议 (`probe` / `run`)
+#### NDJSON Stdio 协议 (`probe` / `run` / 可选 `delete` / `quota`)
 
-Powertools 会以 `[entry, action]` 启动适配器，并在 `stdin` 写入一行 JSON 请求后立即关闭 `stdin`：
+Powertools 会以 `[entry, action]` 启动适配器，默认在 `stdin` 写入一行 JSON 请求后关闭 `stdin`（若声明 `capabilities.steering: true`，`run` 期间将保持 `stdin` 开启以转发运行中引导与问题回复）：
 
 1. **`probe` 探测请求**（4 秒超时，60 秒缓存）：
    - `stdin`: `{"protocolVersion":1,"action":"probe","adapterId":"cursor-cli","modId":"agy-powertools-mods-cursor-cli"}`
@@ -156,8 +159,8 @@ Powertools 会以 `[entry, action]` 启动适配器，并在 `stdin` 写入一�
    - `stdin`: `{"protocolVersion":1,"action":"run","adapterId":"cursor-cli","prompt":"...","systemPrompt":"...","cwd":"/abs/project","permission":"read-only","model":"auto","reasoningEffort":"medium","sessionId":"","ephemeral":false}`
    - `stdout` 逐行输出 NDJSON 事件（单行上限 `4 MiB`）：
      - `{"type":"init","sessionId":"cur_123","model":"claude-sonnet-4","contextWindow":200000}`
-     - `{"type":"phase","phase":"thinking"}`（支持 `starting` / `thinking` / `tool` / `answering` / `finishing`）
-     - `{"type":"thinking","text":"..."}`
+     - `{"type":"phase","phase":"thinking"}`（支持 `starting` / `thinking` / `tool` / `answering` / `finishing` / `waiting_parent`）
+     - `{"type":"thinking","text":"..."}`（连续的 `thinking` 事件——无论是流式 token 分片还是完整思考块——都会合并到同一个思考步骤中，直到出现工具调用或文本输出才开始新的步骤；单步思考文本上限为 24 KiB）
      - `{"type":"tool_start","id":"t1","name":"edit_file","path":"src/app.js"}`
      - `{"type":"tool_end","id":"t1","ok":true,"path":"src/app.js","added":12,"removed":3}`
      - `{"type":"delta","text":"部分输出..."}`
@@ -166,6 +169,21 @@ Powertools 会以 `[entry, action]` 启动适配器，并在 `stdin` 写入一�
        - 字段约定：`inputTokens` 须包含 `cachedInputTokens`（即总输入 Token，`cachedInputTokens <= inputTokens`），`done` 事件同样支持可选携带 `usage` 与 `lastUsage`。
      - `{"type":"done","text":"最终回答","sessionId":"cur_123","model":"claude-sonnet-4","resumeCommand":"cursor-agent --resume cur_123"}`
      - 异常时输出 `{"type":"error","code":"auth-required","message":"Please sign in first"}` 并以非 0 码退出。
+   - **可选运行中双向引导与提问（需声明 `"steering": true`）**：
+     - Powertools 统一读写 `external-steering` 通道并通过保持打开的 `stdin` 转发，适配器无需访问 Powertools 内部目录：
+       - 宿主打断/纠偏（`stdin`）：`{"type":"steer","id":"st_1","source":"parent","message":"请优先补单测","createdAt":1700000000000}`
+       - 适配器提问（`stdout`）：`{"type":"question","requestId":"r1","question":"保留旧接口吗？","options":["保留","移除"],"waitMs":180000}`
+       - 宿主回传答案（`stdin`）：`{"type":"question_reply","requestId":"r1","questionId":"q_1","ok":true,"answered":true,"status":"answered","answer":"保留"}`
+3. **可选 `delete` 会话清理请求**（需声明 `"cleanup": true`，6 秒超时，失败不阻塞本地清理）：
+   - `stdin`: `{"protocolVersion":1,"action":"delete","adapterId":"cursor-cli","modId":"agy-powertools-mods-cursor-cli","sessionIds":["cur_123"]}`
+   - `stdout`: `{"ok":true,"deleted":["cur_123"],"notFound":[],"failed":[]}`
+4. **可选 `quota` 额度请求**（仅限 `capabilities.quota: true` 且已信任的适配器；4 秒超时，60 秒缓存，`stdout` 上限 `128 KiB`）。当「概览显示账号额度」开启时，Powertools 会主动调用，并在该适配器的子智能体任务完成后强制刷新：
+   - `stdin`: `{"protocolVersion":1,"action":"quota","adapterId":"cursor-cli","modId":"agy-powertools-mods-cursor-cli"}`
+   - `stdout` 输出单行 JSON（`available` 不为 `true` 时视为不可用，整行忽略）：
+     ```json
+     {"available":true,"label":"CodeBuddy","pills":[{"id":"monthly","window":"monthly","label":"月","labelEn":"mo","remainingFraction":0.33,"usedCredits":240,"totalCredits":360,"resetsAt":1767225600,"detail":"已用 240 / 360 credits","tone":"warning"}]}
+     ```
+   - 字段说明：`label` 为卡片中的行名；`pills` 最多 4 个，每个 pill 会被规范化为 `{ id, window, label, labelEn, remainingFraction, usedCredits, totalCredits, resetsAt, detail, tone }`。`id` 与 `remainingFraction`（`0..1`，超出会被截断）为必填，缺失该 pill 即被丢弃；`window` 可取 `5h` / `weekly` / `monthly`（分别显示为 `5h`、`周`/`7d`、`月`/`mo`），其他值视为自定义窗口并用 `label` / `labelEn` 作为短标签；`resetsAt` 为 Unix 秒或 ISO 时间字符串；`detail` 会出现在 tooltip 中；`tone` 可取 `ok` / `warning` / `critical`，缺省按剩余比例推导。所有文本字段都会被截断并拒绝包含控制字符的内容。
 
 #### 最小可运行适配器骨架 (`adapter.mjs`)
 
@@ -317,6 +335,8 @@ Regular file only (`<= 32 KiB`), no symlinks, entry strictly contained inside yo
     "streaming": true,
     "resume": true,
     "images": false,
+    "steering": false,
+    "cleanup": false,
     "efforts": ["low", "medium", "high"],
     "permissions": ["read-only", "workspace-write", "workspace-exec"]
   }
@@ -328,10 +348,11 @@ Regular file only (`<= 32 KiB`), no symlinks, entry strictly contained inside yo
 - **Explicit opt-in trust (zero auto-execution)**: Powertools never probes or runs an adapter automatically on discovery. Users must explicitly enable **Enable as subagent backend** inside the plugin's popover under **Settings -> Advanced -> Plugins for Powertools**. Trust is stored locally in `trustedCompanionAdapters` and excluded from settings export/import and WebDAV sync.
 - **Target naming**: Once trusted, the adapter appears in the Subagents model picker and MCP tools as `mod:<id>::default` and `mod:<id>::<model>`.
 - **Subprocess isolation & permission clamping**: Powertools launches the adapter with `shell: false`, `ELECTRON_RUN_AS_NODE=1`, scrubs `ANTIGRAVITY_*` / `AGY_POWERTOOLS_*` / `AGY_SWITCH_*` / `NODE_OPTIONS` environment variables, and clamps every run's `permission` to the intersection of the user's configured ceiling and `capabilities.permissions`.
+- **Quota display (optional)**: `capabilities.quota` is an optional boolean field (default `false`). A **trusted** adapter that declares `true` may implement `action: "quota"` (see below) to render its remaining quota as pills in the **Quota** card of the right-hand Overview.
 
-#### NDJSON Stdio Contract (`probe` / `run`)
+#### NDJSON Stdio Contract (`probe` / `run` / optional `delete` / `quota`)
 
-Powertools invokes `node <entry> <action>`, writes a single JSON line to `stdin`, and closes `stdin`:
+Powertools invokes `node <entry> <action>`, writes a single JSON line to `stdin`, and closes `stdin` (when `capabilities.steering` is `true`, `stdin` stays open during `run` for live steering and question replies):
 
 1. **`probe`** (4s timeout, cached 60s):
    - `stdin`: `{"protocolVersion":1,"action":"probe","adapterId":"cursor-cli","modId":"agy-powertools-mods-cursor-cli"}`
@@ -339,7 +360,19 @@ Powertools invokes `node <entry> <action>`, writes a single JSON line to `stdin`
 2. **`run`**:
    - `stdin`: `{"protocolVersion":1,"action":"run","adapterId":"cursor-cli","prompt":"...","systemPrompt":"...","cwd":"/abs/project","permission":"read-only","model":"auto","reasoningEffort":"medium","sessionId":"","ephemeral":false}`
    - `stdout`: NDJSON stream (`<= 4 MiB` per line) emitting `init`, `phase`, `thinking`, `tool_start`, `tool_end`, `delta`, `usage`, `done`, or `error` events (see the Chinese section above for the complete ~45-line runnable `adapter.mjs` starter skeleton).
+   - **`thinking` coalescing**: `{"type":"thinking","text":"..."}` events are coalesced into a single thinking step until a tool call or text output starts a new step. Consecutive `thinking` events may therefore be streamed token chunks or full blocks; the coalesced thinking text is capped at 24 KiB per step.
    - **Usage & context window semantics (`usage` / `done`)**:
      - Top-level token fields on `usage` (or nested `usage: { ... }` on `usage` / `done`) represent **cumulative** token usage for the run.
      - Multi-step tool-calling adapters should also emit optional `lastUsage` (alias `contextUsage`) with the **latest single-step LLM call** usage so Powertools computes `contextWindow.usedTokens` and cache hit rate from the current prompt window rather than cumulative totals (when omitted, Powertools falls back to cumulative `usage.inputTokens`, or `totalTokens` if `inputTokens` is `0`).
      - `inputTokens` MUST include `cachedInputTokens` (total input tokens, with `cachedInputTokens <= inputTokens`) so `newInputTokens` and `cacheHitPercent` remain accurate.
+   - **Optional live steering & questioning (`capabilities.steering: true`)**: Powertools bridges its file-backed `external-steering` channel over stdio so adapters never touch Powertools internal directories — host writes `{"type":"steer",...}` and `{"type":"question_reply",...}` lines to `stdin`; adapter emits `{"type":"question","requestId":"...","question":"...","options":[...],"waitMs":180000}` on `stdout`.
+3. **Optional `delete`** (`capabilities.cleanup: true`, 6s timeout, best-effort):
+   - `stdin`: `{"protocolVersion":1,"action":"delete","adapterId":"cursor-cli","modId":"agy-powertools-mods-cursor-cli","sessionIds":["cur_123"]}`
+   - `stdout`: `{"ok":true,"deleted":["cur_123"],"notFound":[],"failed":[]}`
+4. **Optional `quota`** (only for trusted adapters with `capabilities.quota: true`; 4s timeout, cached 60s, `stdout` capped at `128 KiB`). Powertools calls it when **Show quota in Overview** is enabled and force-refreshes after a subagent task backed by this adapter completes:
+   - `stdin`: `{"protocolVersion":1,"action":"quota","adapterId":"cursor-cli","modId":"agy-powertools-mods-cursor-cli"}`
+   - `stdout`: single JSON object (ignored entirely unless `available` is `true`):
+     ```json
+     {"available":true,"label":"CodeBuddy","pills":[{"id":"monthly","window":"monthly","label":"Month","labelEn":"mo","remainingFraction":0.33,"usedCredits":240,"totalCredits":360,"resetsAt":1767225600,"detail":"240 / 360 credits used","tone":"warning"}]}
+     ```
+   - Fields: `label` is the row name shown in the card; `pills` is capped at 4 and each pill is normalized to `{ id, window, label, labelEn, remainingFraction, usedCredits, totalCredits, resetsAt, detail, tone }`. `id` and `remainingFraction` (`0..1`, clamped) are required, otherwise the pill is dropped; `window` may be `5h` / `weekly` / `monthly` (rendered as `5h`, `周`/`7d`, and `月`/`mo`) or any custom value, in which case `label` / `labelEn` is used as the short caption; `resetsAt` is Unix seconds or an ISO timestamp; `detail` is surfaced in the tooltip; `tone` may be `ok` / `warning` / `critical` and defaults to a value derived from the remaining fraction. All text fields are truncated and any value containing control characters is rejected.

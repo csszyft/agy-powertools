@@ -16,7 +16,7 @@ test('the baseline uses settled Carbon and Argon rates in both pricing modes', t
   const dir = mkdtempSync(join(tmpdir(), 'agy-settled-prices-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { rates } = createPricingStore(dir).get();
-  for (const model of ['gemini-4-carbon', 'gemini-4-argon']) {
+  for (const model of ['gemini-carbon', 'gemini-argon']) {
     const rate = rates.find(candidate => candidate.model === model);
     const date = '2026-11-24';
     assert.equal(resolveRate(rate, { date }).hasScheduled, false);
@@ -128,7 +128,7 @@ test('pricing and FX reuse file reads and invalidate on stamp changes, deletion,
   syncBuiltinESMExports();
   try {
     const markdown = [
-      '## Gemini 4 Neon {% id="gemini-4-neon" %}', '{% tab title="Standard" %}',
+      '## Gemini 4 Neon {% id="gemini-neon" %}', '{% tab title="Standard" %}',
       '* Input price', '$9', '---', '* Output price', '$20', '---',
       '* Context caching price', '$0.5', '{% /tab %}'
     ].join('\n');
@@ -142,14 +142,14 @@ test('pricing and FX reuse file reads and invalidate on stamp changes, deletion,
     const noon = new Date('2026-01-01T12:00:00Z');
     const later = new Date('2026-01-01T12:01:00Z');
     const writePrice = (input, mtime) => {
-      writeFileSync(pricingPath, JSON.stringify({ rates: [{ model: 'gemini-4-neon', input }] }));
+      writeFileSync(pricingPath, JSON.stringify({ rates: [{ model: 'gemini-neon', input }] }));
       utimesSync(pricingPath, mtime, mtime);
     };
     const writeFx = (json, mtime) => {
       writeFileSync(fxPath, json);
       utimesSync(fxPath, mtime, mtime);
     };
-    const neonInput = () => pricing.get().rates.find(r => r.model === 'gemini-4-neon').input;
+    const neonInput = () => pricing.get().rates.find(r => r.model === 'gemini-neon').input;
     writePrice(5, noon);
     writeFx('{"rate":7.1}', noon);
     for (let i = 0; i < 3; i++) {
@@ -527,8 +527,8 @@ test('estimateCost prefers longest model prefix, guards non-finite tokens, and p
 
 test('Issue #264: estimateCacheSavingsUsd computes cache savings respecting pricingMode, request date, unpriced models, and non-negative deltas', () => {
   const rates = [
-    { model: 'gemini-4-carbon', input: 2, cache: 0.1, output: 10, until: '2026-12-01', next: { input: 4, cache: 0.2, output: 20 } },
-    { model: 'gemini-4-neon', input: 3, cache: 0.15, output: 15 },
+    { model: 'gemini-carbon', input: 2, cache: 0.1, output: 10, until: '2026-12-01', next: { input: 4, cache: 0.2, output: 20 } },
+    { model: 'gemini-neon', input: 3, cache: 0.15, output: 15 },
     { model: 'flat-cache-model', input: 1, cache: 1.5, output: 5 }
   ];
   const promoTs = Date.UTC(2026, 10, 20, 12, 0, 0);
@@ -561,4 +561,236 @@ test('Issue #264: estimateCacheSavingsUsd computes cache savings respecting pric
   assert.equal(estimateCacheSavingsUsd([], rates), 0);
   assert.equal(estimateCacheSavingsUsd([{ model: 'Unknown', cacheReadTokens: 500_000 }], rates), 0);
   assert.equal(estimateCacheSavingsUsd([{ model: 'Gemini 4 Neon', cacheReadTokens: 0 }], rates), 0);
+});
+
+const issue715Markdown = () => {
+  const table = rows => [
+    '<table>',
+    '<thead><tr><th>Feature</th><th>Free Tier</th><th>Paid Tier, per 1M tokens in USD</th></tr></thead>',
+    '<tbody>',
+    ...rows,
+    '</tbody>',
+    '</table>'
+  ].join('\n');
+  const standardTable = (input, output, cache) => table([
+    `<tr><th>Input price</th><td>Not available</td><td>${input}</td></tr>`,
+    `<tr><td>Output price (including thinking tokens)</td><td>Not available</td><td>${output}</td></tr>`,
+    `<tr><td>Context caching price</td><td>Not available</td><td>${cache}</td></tr>`
+  ]);
+  const otherTier = tier => [
+    tier,
+    table([
+      '<tr><th>Input price</th><td>Not available</td><td>$2.00</td></tr>',
+      '<tr><td>Output price (including thinking tokens)</td><td>Not available</td><td>$10.00</td></tr>',
+      '<tr><td>Context caching price</td><td>Not available</td><td>$0.01</td></tr>'
+    ])
+  ].join('\n');
+  const model = (heading, input, output, cache, label = 'Standard') => [
+    `## ${heading}`,
+    '',
+    label,
+    '',
+    standardTable(input, output, cache),
+    '',
+    otherTier('Batch'),
+    '',
+    otherTier('Flex'),
+    '',
+    otherTier('Priority'),
+    ''
+  ].join('\n');
+  return [
+    model('Gemini 4 Carbon {#gemini-4-carbon}', '$4.00', '$20.00', '$0.20<br>Implicit caching only (explicit caching is not supported).'),
+    model('Gemini 4 Neon {#gemini-4-neon}', '$3.00', '$15.00', '$0.15', '## Standard'),
+    model('Gemini 4 Hydrogen {#gemini-4-hydrogen}', '$1.50', '$7.50', '$0.075', '### Standard'),
+    model('Gemini 3.8 Flash {#gemini-3.8-flash}',
+      '$0.75 through December 31, 2026.\n$1.50 starting January 1, 2027.',
+      '$3.75 through December 31, 2026.\n$7.50 starting January 1, 2027.',
+      '$0.075 through December 31, 2026.\n$0.15 starting January 1, 2027.\n$0.50 / 1,000,000 tokens per hour (storage price) through December 31, 2026.\n$1.00 / 1,000,000 tokens per hour (storage price) starting January 1, 2027.'),
+    model('Gemini 3.5 Flash Lite {#gemini-3.5-flash-lite}', '$0.30', '$2.50', '$0.03\n$1.00 / 1,000,000 tokens per hour (storage price)'),
+    model('Gemini 3.1 Pro Preview {#gemini-3.1-pro-preview}',
+      '$2.00, prompts <= 200k tokens\n$4.00, prompts > 200k tokens',
+      '$12.00, prompts <= 200k tokens\n$24.00, prompts > 200k tokens',
+      '$0.20, prompts <= 200k tokens\n$0.40, prompts > 200k tokens'),
+    model('Gemini 3.1 Flash Lite {#gemini-3.1-flash-lite}',
+      '$0.25 (text / image / video)\n$0.50 (audio)',
+      '$1.50 (text / image / video)\n$3.00 (audio)',
+      '$0.025 (text / image / video)\n$0.05 (audio)'),
+    model('Gemini 3.1 Flash Image {#gemini-3.1-flash-image}', '$0.30', '$2.50', '$0.03'),
+    model('Gemini 4 Live {#gemini-4-live}', '$4.00', '$20.00', '$0.20'),
+    model('Gemini 3.1 Flash TTS {#gemini-3.1-flash-tts}', '$0.50', '$3.00', '$0.05'),
+    model('Gemini Embedding {#gemini-embedding-001}', '$0.01', '$0.02', '$0.005'),
+    model('Gemini Robotics {#gemini-robotics-1}', '$0.50', '$2.00', '$0.05')
+  ].join('\n');
+};
+
+test('Issue #715: parseOfficialPricing parses AI Studio Markdown with {#id} anchors and HTML Standard tables', () => {
+  const source = 'https://aistudio.google.com/docs/pricing';
+  const rates = parseOfficialPricing(issue715Markdown(), '2026-11-19');
+  assert.deepEqual(rates.map(r => r.model), [
+    'gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'
+  ]);
+  const byModel = Object.fromEntries(rates.map(r => [r.model, r]));
+  for (const [model, expected] of Object.entries({
+    'gemini-4-carbon': { input: 4, output: 20, cache: 0.2 },
+    'gemini-4-neon': { input: 3, output: 15, cache: 0.15 },
+    'gemini-4-hydrogen': { input: 1.5, output: 7.5, cache: 0.075 }
+  })) {
+    assert.deepEqual(byModel[model], { model, ...expected, source, verifiedAt: '2026-11-19' });
+  }
+  assert.deepEqual(byModel['gemini-3.8-flash'], {
+    model: 'gemini-3.8-flash', input: 0.75, output: 3.75, cache: 0.075,
+    source, verifiedAt: '2026-11-19',
+    until: '2027-01-01', next: { input: 1.5, output: 7.5, cache: 0.15 }
+  });
+  assert.deepEqual(byModel['gemini-3.5-flash-lite'], {
+    model: 'gemini-3.5-flash-lite', input: 0.3, output: 2.5, cache: 0.03,
+    source, verifiedAt: '2026-11-19'
+  });
+  // Multi-tier (with raw `<=`/`>` comparison text) and modality-split models must stay unpriced.
+  for (const model of [
+    'gemini-3.1-pro-preview', 'gemini-3.1-flash-lite', 'gemini-3.1-flash-image', 'gemini-4-live',
+    'gemini-3.1-flash-tts', 'gemini-embedding-001', 'gemini-robotics-1'
+  ]) {
+    assert.equal(byModel[model], undefined, `${model} should be skipped`);
+  }
+  for (const input of [undefined, null, '', 123, {}, []]) {
+    assert.deepEqual(parseOfficialPricing(input), []);
+  }
+  const pipeRates = parseOfficialPricing([
+    '## Gemini 3.6 Flash {#gemini-3.6-flash}',
+    'Standard',
+    '| Feature | Free Tier | Paid Tier, per 1M tokens in USD |',
+    '| --- | --- | --- |',
+    '| Input price | Not available | $0.75 through December 31, 2026. $1.50 starting January 1, 2027. |',
+    '| Output price (including thinking tokens) | Not available | $3.75 through December 31, 2026. $7.50 starting January 1, 2027. |',
+    '| Context caching price | Not available | $0.075 through December 31, 2026. $0.15 starting January 1, 2027. |'
+  ].join('\n'), '2026-11-19');
+  assert.deepEqual(pipeRates, [{
+    model: 'gemini-3.6-flash', input: 0.75, output: 3.75, cache: 0.075, source,
+    verifiedAt: '2026-11-19', until: '2027-01-01', next: { input: 1.5, output: 7.5, cache: 0.15 }
+  }]);
+});
+
+test('Issue #715: createPricingStore.refresh accepts the AI Studio HTML-table page and marks status live', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-issue-715-refresh-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const markdown = issue715Markdown();
+  const requests = [];
+  const pricing = createPricingStore(dir, {
+    fetcher: async (url, options) => {
+      requests.push({ url, accept: options?.headers?.Accept });
+      if (url === 'https://aistudio.google.com/docs/pricing') {
+        return { ok: true, status: 200, text: async () => markdown };
+      }
+      return { ok: false, status: 503, text: async () => '' };
+    }
+  });
+  const refreshed = await pricing.refresh();
+  assert.equal(refreshed.status, 'live');
+  assert.equal(pricing.get().status, 'live');
+  const disk = JSON.parse(readFileSync(join(dir, 'pricing.json'), 'utf8'));
+  assert.equal(disk.status, 'live');
+  assert.equal(disk.source, 'https://aistudio.google.com/docs/pricing');
+  assert.equal(requests.find(item => item.url === disk.source)?.accept, 'text/markdown');
+  assert.equal(disk.rates.find(rate => rate.model === 'gemini-4-carbon').input, 4);
+  assert.equal(disk.rates.find(rate => rate.model === 'gemini-3.5-flash-lite').cache, 0.03);
+  const scheduled = disk.rates.find(rate => rate.model === 'gemini-3.8-flash');
+  assert.equal(scheduled.until, '2027-01-01');
+  assert.deepEqual(scheduled.next, { input: 1.5, output: 7.5, cache: 0.15 });
+  assert.equal(disk.rates.some(rate => rate.model === 'gemini-3.1-pro-preview'), false);
+  assert.equal(disk.rates.some(rate => rate.model === 'gemini-3.1-flash-lite'), false);
+});
+
+test('estimateCost falls back bidirectionally between gemini-<name> and gemini-4-<name>, prices gemini-helium out of the box, and applies 3x Carbon quota multiplier', t => {
+  const rates = [
+    { model: 'gemini-neon', input: 3, cache: 0.15, output: 15 },
+    { model: 'gemini-carbon', input: 4, cache: 0.2, output: 20 },
+    { model: 'gemini-hydrogen', input: 1.5, cache: 0.075, output: 7.5 },
+    { model: 'gemini-helium', input: 1.5, cache: 0.075, output: 7.5 }
+  ];
+  const oneMInput = model => ({ model, inputTokens: 1_000_000, cacheReadTokens: 0, outputTokens: 0 });
+  assert.equal(estimateCost(oneMInput('Gemini Neon (XHigh)'), rates), 3);
+  assert.equal(estimateCost(oneMInput('Gemini Carbon (High)'), rates), 4);
+  assert.equal(estimateCost(oneMInput('Gemini Hydrogen (High)'), rates), 1.5);
+  assert.equal(estimateCost(oneMInput('Gemini Helium (XHigh)'), rates), 1.5);
+  assert.equal(estimateCost(oneMInput('Gemini 4 Helium (XHigh)'), rates), 1.5);
+  assert.equal(estimateCost(oneMInput('Orchestrator (Helium)'), rates), 1.5);
+  assert.equal(estimateCost(oneMInput('Gemini Krypton (XHigh)'), rates), null);
+
+  // Direct non-4 rate must take precedence over gemini-4-* when both exist.
+  const withDirectNeon = [{ model: 'gemini-neon', input: 2, cache: 0.1, output: 10 }, ...rates];
+  assert.equal(estimateCost(oneMInput('Gemini Neon (XHigh)'), withDirectNeon), 2);
+
+  // Built-in snapshot prices Gemini Helium out of the box (#763) and applies 3x Carbon quota rate to non-4 Carbon.
+  const dir = mkdtempSync(join(tmpdir(), 'agy-helium-beta-baseline-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createPricingStore(dir);
+  const officialRates = store.get().rates;
+  const quotaRates = store.getQuota().rates;
+  assert.equal(estimateCost(oneMInput('Gemini Helium (XHigh)'), officialRates), 1.5);
+  assert.equal(estimateCost(oneMInput('Gemini 4 Helium (XHigh)'), officialRates), 1.5);
+  assert.equal(estimateCost(oneMInput('Gemini Carbon (High)'), officialRates), 4);
+  assert.equal(estimateCost(oneMInput('Gemini Carbon (High)'), quotaRates), 12);
+});
+
+test('PR #765: parseOfficialPricing strips inline storage prices and excludes non-chat Gemini families', () => {
+  const md = [
+    '## Gemini Carbon {#gemini-carbon}',
+    'Standard',
+    '<table><tbody>',
+    '<tr><th>Input price</th><th>Not available</th><th>$4.00</th></tr>',
+    '<tr><td>Output price (including thinking tokens)</td><td>Not available</td><td>$20.00</td></tr>',
+    '<tr><td>Context caching price</td><td>Not available</td><td>$0.20 Implicit caching only.</td></tr>',
+    '</tbody></table>',
+    'Batch',
+    '<table><tbody><tr><td>Input price</td><td>Not available</td><td>$2.00</td></tr></tbody></table>',
+    '',
+    '## Gemini Helium {#gemini-helium}',
+    'Standard',
+    '<table><tbody>',
+    '<tr><th>Input price</th><th>Free</th><th>$1.50</th></tr>',
+    '<tr><td>Output price</td><td>Free</td><td>$7.50</td></tr>',
+    '<tr><td>Context caching price</td><td>Free</td><td>$0.075 Implicit caching only.</td></tr>',
+    '</tbody></table>',
+    '',
+    '## Gemini 3.8 Flash {#gemini-3.8-flash}',
+    'Standard',
+    '<table><tbody>',
+    '<tr><th>Input price</th><th>Free</th><th>$0.75 through December 31, 2026. $1.50 starting January 1, 2027.</th></tr>',
+    '<tr><td>Output price</td><td>Free</td><td>$3.75 through December 31, 2026. $7.50 starting January 1, 2027.</td></tr>',
+    '<tr><td>Context caching price</td><td>Free</td><td>$0.075 through December 31, 2026. $0.15 starting January 1, 2027. $0.50 / 1,000,000 tokens per hour (storage price) through December 31, 2026. $1.00 / 1,000,000 tokens per hour (storage price) starting January 1, 2027.</td></tr>',
+    '</tbody></table>',
+    '',
+    '## Gemini 3.5 Flash-Lite {#gemini-3.5-flash-lite}',
+    'Standard',
+    '<table><tbody>',
+    '<tr><th>Input price</th><th>Free</th><th>$0.30 (text / image / video / audio)</th></tr>',
+    '<tr><td>Output price</td><td>Free</td><td>$2.50</td></tr>',
+    '<tr><td>Context caching price</td><td>Not available</td><td>$0.03 $1.00 / 1,000,000 tokens per hour (storage price)</td></tr>',
+    '</tbody></table>',
+    '',
+    '## Gemini Nano Banana 3 {#gemini-nano-banana-3}',
+    'Standard',
+    '<table><tbody>',
+    '<tr><th>Input price</th><th>Not available</th><th>$1.50</th></tr>',
+    '<tr><td>Output price</td><td>Not available</td><td>$7.50</td></tr>',
+    '<tr><td>Context caching price</td><td>Not available</td><td>$0.15</td></tr>',
+    '</tbody></table>',
+    '',
+    '## Gemini Decision 2 {#gemini-decision-2}',
+    'Standard',
+    '<table><tbody>',
+    '<tr><th>Input price</th><th>Free</th><th>$0.10</th></tr>',
+    '<tr><td>Output price</td><td>Free</td><td>$0.10</td></tr>',
+    '<tr><td>Context caching price</td><td>Free</td><td>$0.01</td></tr>',
+    '</tbody></table>'
+  ].join('\n');
+  const rates = parseOfficialPricing(md, '2026-12-19');
+  assert.deepEqual(rates.map(r => r.model), ['gemini-carbon', 'gemini-helium', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+  assert.deepEqual({ input: rates[0].input, output: rates[0].output, cache: rates[0].cache }, { input: 4, output: 20, cache: 0.2 });
+  assert.deepEqual({ input: rates[1].input, output: rates[1].output, cache: rates[1].cache }, { input: 1.5, output: 7.5, cache: 0.075 });
+  assert.equal(rates[2].until, '2027-01-01');
+  assert.deepEqual(rates[2].next, { input: 1.5, output: 7.5, cache: 0.15 });
+  assert.deepEqual({ input: rates[3].input, output: rates[3].output, cache: rates[3].cache }, { input: 0.3, output: 2.5, cache: 0.03 });
 });

@@ -257,8 +257,8 @@ test('quota tracker isolates cycle samples by accountKey without cross-account b
   try {
     const tracker = createQuotaTracker(dir);
     const now = 1_700_000_000_000;
-    const reqs = [{ model: 'gemini-4-neon', timestampMs: now - 600_000, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 500 }];
-    const rates = [{ model: 'gemini-4-neon', input: 3, output: 15, cache: 0.15 }];
+    const reqs = [{ model: 'gemini-neon', timestampMs: now - 600_000, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 500 }];
+    const rates = [{ model: 'gemini-neon', input: 3, output: 15, cache: 0.15 }];
     tracker.observe([{ buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.8, resetTimeMs: now + 3600_000 }] }], reqs, rates, now, 'alpha@example.com');
     tracker.observe([{ buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.5, resetTimeMs: now + 7200_000 }] }], reqs, rates, now + 1000, 'beta@example.com');
 
@@ -510,6 +510,8 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     proxyStatus: () => typeof hooks.proxyStatus === 'function' ? hooks.proxyStatus() : (hooks.proxyStatus ?? null),
     capabilities: () => hooks.capabilities ?? { plan: 'Google AI Ultra', planId: 'g1-ultra-tier', email: 'alice@example.com', name: 'Alice Chen' },
     estimates: () => hooks.estimates ?? [],
+    quotaSnapshots: () => (typeof hooks.quotaSnapshots === 'function' ? hooks.quotaSnapshots() : (hooks.quotaSnapshots ?? {})),
+    loadQuotaHistory: () => { hooks.onLoadQuotaHistory?.(); return Promise.resolve({ ok: true, snapshots: hooks.quotaSnapshots ?? {} }); },
     subscribe: () => () => {},
     revision: () => 0,
     request: (m, p) => (hooks.request ? hooks.request(m, p) : Promise.resolve({ status: 'idle' })),
@@ -553,6 +555,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     restartAntigravity: () => hooks.restartAntigravity?.(),
     betaProviders: () => (typeof hooks.betaProviders === 'function' ? hooks.betaProviders() : hooks.betaProviders),
     betaProvidersList: () => (hooks.betaProvidersList ? hooks.betaProvidersList() : Promise.resolve({ ok: true, providers: [] })),
+    betaDetectLocalProviders: hooks.betaDetectLocalProviders,
     betaProviderSave: payload => (hooks.betaProviderSave ? hooks.betaProviderSave(payload) : Promise.resolve({ ok: true, provider: payload, providers: [payload] })),
     betaProviderDelete: id => (hooks.betaProviderDelete ? hooks.betaProviderDelete(id) : Promise.resolve({ ok: true, removed: true, providers: [] })),
     betaAiListModels: params => (hooks.betaAiListModels ? hooks.betaAiListModels(params) : Promise.resolve({ ok: true, models: [] })),
@@ -1097,7 +1100,7 @@ test('quota tracker account timeline isolates multi-account quota estimates and 
   try {
     const tracker = createQuotaTracker(dir);
     const base = 1_795_000_000_000;
-    const rates = [{ model: 'gemini-4-neon', input: 2, output: 12, cache: 0.2 }];
+    const rates = [{ model: 'gemini-neon', input: 2, output: 12, cache: 0.2 }];
     const makeReq = (id, ts, inputTokens = 500_000) => ({
       id,
       model: 'Gemini 4 Neon (High)',
@@ -1326,7 +1329,7 @@ test('quota tracker uses incremental checkpoint calibration when cross-device us
     const tracker = createQuotaTracker(dir);
     const base = 1_795_400_000_000;
     const weeklyReset = base + 6 * 86400_000;
-    const rates = [{ model: 'gemini-4-neon', input: 2, output: 12, cache: 0.2 }];
+    const rates = [{ model: 'gemini-neon', input: 2, output: 12, cache: 0.2 }];
     const mkReq = (id, ts, inputTokens = 1_000_000) => ({
       id, model: 'Gemini 4 Neon (High)', timestampMs: ts, durationMs: 1000,
       inputTokens, cacheReadTokens: 0, outputTokens: 50_000 // cost = $2 + $0.6 = $2.60
@@ -1834,7 +1837,7 @@ test('QuickPopover reuses full panels across all 6 tabs with lazy loading, badge
   const sampleDashboard = {
     activeAccountEmail: 'alice@example.com',
     accountEmails: ['alice@example.com'],
-    pricing: { rates: [{ model: 'gemini-4-neon', input: 2, output: 12, cache: 0.2 }] },
+    pricing: { rates: [{ model: 'gemini-neon', input: 2, output: 12, cache: 0.2 }] },
     requests: [
       { id: 'r1', timestampMs: now - 3600_000, model: 'Gemini 4 Neon', inputTokens: 1000, cacheReadTokens: 3000, outputTokens: 500, costUsd: 0.12, status: 'success', tps: 42, ttftMs: 1200, cacheHitPercent: 75, conversationId: 'conv-1', accountEmail: 'alice@example.com' }
     ],
@@ -2027,8 +2030,8 @@ test('Pricing provides standard vs API promo basis switch, clean single-row rate
       status: 'live',
       checkedAt: '2026-11-24T10:00:00Z',
       rates: [
-        { model: 'gemini-4-carbon', input: 2, output: 10, cache: 0.1, until: futureUntil, next: { input: 4, output: 20, cache: 0.2 }, source: 'https://aistudio.google.com/docs/pricing' },
-        { model: 'gemini-4-neon', input: 3, output: 15, cache: 0.15, source: 'https://aistudio.google.com/docs/pricing' }
+        { model: 'gemini-carbon', input: 2, output: 10, cache: 0.1, until: futureUntil, next: { input: 4, output: 20, cache: 0.2 }, source: 'https://aistudio.google.com/docs/pricing' },
+        { model: 'gemini-neon', input: 3, output: 15, cache: 0.15, source: 'https://aistudio.google.com/docs/pricing' }
       ]
     },
     requests: [
@@ -2050,8 +2053,8 @@ test('Pricing provides standard vs API promo basis switch, clean single-row rate
   assert.equal(ui.find(priceTree, 'agy-pricing-mode-standard'), null);
   assert.equal(ui.find(priceTree, 'agy-pricing-mode-promo'), null);
 
-  const carbonRow = ui.findAll(priceTree, n => n.type === 'tr' && n.props?.['data-model'] === 'gemini-4-carbon')[0];
-  const neonRow = ui.findAll(priceTree, n => n.type === 'tr' && n.props?.['data-model'] === 'gemini-4-neon')[0];
+  const carbonRow = ui.findAll(priceTree, n => n.type === 'tr' && n.props?.['data-model'] === 'gemini-carbon')[0];
+  const neonRow = ui.findAll(priceTree, n => n.type === 'tr' && n.props?.['data-model'] === 'gemini-neon')[0];
   assert.ok(carbonRow && neonRow);
   const carbonText = ui.collectText(carbonRow);
   assert.equal(ui.find(carbonRow, 'agy-price-promo-tag'), null);
@@ -2215,6 +2218,9 @@ test('accountSupportsModel blocks incompatible Free/model accounts and rankAutoS
   assert.equal(accountSupportsModel(freeAcct, 'Claude Opus 5.5', 'claude'), false);
   assert.equal(accountSupportsModel(freeAcct, 'Orchestrator (Claude Opus 5.5)', 'claude'), false);
   assert.equal(accountSupportsModel(freeAcct, 'Gemini 4 Carbon (High)', 'gemini'), false);
+  assert.equal(accountSupportsModel(freeAcct, 'Gemini Carbon (High)', 'gemini'), false);
+  assert.equal(accountSupportsModel(freeAcct, 'Gemini Neon (XHigh)', 'gemini'), false);
+  assert.equal(accountSupportsModel(noClaude, 'Gemini Carbon (High)', 'gemini'), true);
   assert.equal(accountSupportsModel(noClaude, 'Claude Opus 5.5', 'claude'), false);
   assert.equal(accountSupportsModel(proTicking, 'Orchestrator (Claude Opus 5.5)', 'claude'), true);
 
@@ -2984,7 +2990,7 @@ test('Token unit (compact/zh), silent live FX currency display (USD/CNY with 6.7
     pricing: {
       mode: 'standard',
       rates: [
-        { model: 'gemini-4-carbon', input: 4, output: 20, cache: 0.2, cacheWrite: 5, until: '2099-01-01', next: { input: 4, output: 20, cache: 0.2, cacheWrite: 5 } }
+        { model: 'gemini-carbon', input: 4, output: 20, cache: 0.2, cacheWrite: 5, until: '2099-01-01', next: { input: 4, output: 20, cache: 0.2, cacheWrite: 5 } }
       ]
     },
     requests: [
@@ -3417,11 +3423,17 @@ test('Advanced tab, inline (Beta) tags, uniform Select dropdowns, Custom Provide
   ui.find(tree, 'agy-beta-trigger-select-manual').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { betaThinkingTrigger: 'manual' });
 
-  // 3. Empty providers list + disabled model assignment triggers
+  // 3. Empty providers list + actionable unconfigured model triggers (never locked grey)
   assert.ok(ui.find(tree, 'agy-ai-providers-empty'));
-  assert.equal(ui.find(tree, 'agy-model-assign-trigger-default').props.disabled, true);
+  assert.equal(ui.find(tree, 'agy-model-assign-trigger-default').props.disabled, false);
   assert.ok(ui.collectText(ui.find(tree, 'agy-model-assign-trigger-default')).includes('未配置模型'));
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ui.collectText(tree)), false);
+  ui.find(tree, 'agy-model-assign-trigger-default').props.onClick();
+  tree = ui.renderSettings();
+  assert.ok(ui.find(tree, 'agy-model-picker-no-providers'));
+  assert.ok(ui.find(tree, 'agy-model-picker-add-provider'));
+  ui.find(tree, 'agy-model-assign-trigger-default').props.onClick();
+  tree = ui.renderSettings();
 
   // 4. Open Add Provider modal: 4 protocols reusing .pt-price-mode, eye key toggle, fetch models picker, test connection, and save
   ui.find(tree, 'agy-ai-provider-add').props.onClick();
@@ -3775,18 +3787,19 @@ test('v2.17.2 UI: Progress supports failed/skipped & stops spinning when idle, N
   assert.ok(autoUi.find(betaTree, 'agy-setting-row-betaActivityTranslate'));
   assert.ok(autoUi.find(betaTree, 'agy-setting-betaActivityTranslate'));
 
-  // Turning off betaThinkingTranslate still keeps betaActivityTranslate visible with shared engine, target language & clear cache controls
+  // Turning off betaThinkingTranslate still keeps betaActivityTranslate visible with shared top-level engine, target language & clear cache controls
   autoUi.find(betaTree, 'agy-setting-betaThinkingTranslate').props.onCheckedChange(false);
   betaTree = autoUi.renderSettings();
   assert.equal(autoUi.find(betaTree, 'agy-setting-row-betaThinkingOptions'), null);
   assert.ok(autoUi.find(betaTree, 'agy-setting-row-betaActivityTranslate'));
   assert.ok(autoUi.find(betaTree, 'agy-setting-row-betaActivityOptions'));
   assert.ok(autoUi.find(betaTree, 'agy-beta-engine-select'));
-  assert.ok(autoUi.find(betaTree, 'agy-beta-activity-target-lang-select'));
+  assert.ok(autoUi.find(betaTree, 'agy-beta-target-lang-select'));
+  assert.equal(autoUi.find(betaTree, 'agy-beta-activity-target-lang-select'), null);
   assert.ok(autoUi.find(betaTree, 'agy-beta-activity-clear-cache'));
   autoUi.find(betaTree, 'agy-beta-engine-select-ai').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { betaThinkingEngine: 'ai' });
-  autoUi.find(betaTree, 'agy-beta-activity-target-lang-select-en').props.onClick();
+  autoUi.find(betaTree, 'agy-beta-target-lang-select-en').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { betaTranslateTargetLang: 'en' });
   autoUi.find(betaTree, 'agy-beta-activity-clear-cache').props.onClick();
   assert.equal(clearCacheCalls, 1);
@@ -4611,21 +4624,23 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
   assert.ok(summaryText.includes('12.4K tok'));
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(summaryText), false);
 
+  assert.equal(ui.find(wsTree, 'agy-subws-tool-group-list-0-tg-0'), null, 'Completed tool group starts auto-collapsed like main conversation');
+  assert.equal(ui.find(wsTree, 'agy-subws-thinking-toggle-0-0'), null, 'Thinking is consolidated inside collapsed tool group');
+  const groupToggle = ui.find(wsTree, 'agy-subws-tool-group-toggle-0-tg-0');
+  assert.ok(groupToggle, 'Completed tool steps are grouped into a single native collapsible');
+  assert.ok(ui.collectText(groupToggle).includes('已探索 1 个文件，编辑 1 个文件'), `Unexpected group summary: ${ui.collectText(groupToggle)}`);
+  groupToggle.props.onClick();
+  wsTree = ui.renderPage();
+
   assert.equal(ui.find(wsTree, 'agy-subws-thinking-body-0-0'), null, 'Thinking starts collapsed');
   ui.find(wsTree, 'agy-subws-thinking-toggle-0-0').props.onClick();
   wsTree = ui.renderPage();
   assert.ok(ui.collectText(ui.find(wsTree, 'agy-subws-thinking-body-0-0')).includes('font-weight declarations'));
 
-  assert.equal(ui.find(wsTree, 'agy-subws-tool-group-list-0-tg-0'), null, 'Completed tool group starts auto-collapsed like main conversation');
-  const groupToggle = ui.find(wsTree, 'agy-subws-tool-group-toggle-0-tg-0');
-  assert.ok(groupToggle, 'Completed tool steps are grouped into a single native collapsible');
-  assert.ok(ui.collectText(groupToggle).includes('探索文件，编辑文件'), `Unexpected group summary: ${ui.collectText(groupToggle)}`);
-  groupToggle.props.onClick();
-  wsTree = ui.renderPage();
-
   assert.equal(ui.find(wsTree, 'agy-subws-tool-detail-0-0-1'), null, 'Tool call detail starts collapsed');
   const toolToggle = ui.find(wsTree, 'agy-subws-tool-toggle-0-0-1');
-  assert.ok(ui.collectText(toolToggle).includes('edit_file'));
+  assert.equal(toolToggle.props['data-tool-name'], 'edit_file');
+  assert.ok(ui.collectText(toolToggle).includes('已编辑'));
   assert.ok(ui.collectText(toolToggle).includes('native-panels.js'));
   assert.ok(ui.collectText(toolToggle).includes('+18'));
   assert.ok(ui.collectText(toolToggle).includes('-6'));
@@ -4679,7 +4694,8 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
   ui.find(sidebar, 'agy-subws-side-row-sub_active').props.onClick();
   wsTree = ui.renderPage();
   assert.equal(ui.collectText(ui.find(wsTree, 'agy-subws-title')).trim(), 'Frontend UX Streamlining Engineer');
-  assert.ok(ui.find(wsTree, 'agy-subws-live-status'));
+  assert.ok(ui.find(wsTree, 'agy-subws-thinking-toggle-0-0'), 'Active thinking node is rendered on the timeline');
+  assert.equal(ui.find(wsTree, 'agy-subws-live-status'), null, 'Bottom live status hides when timeline already has an active thinking node');
   assert.ok(ui.find(wsTree, 'agy-ext-subagent-stop'), 'Stop button appears while running');
   assert.equal(ui.find(wsTree, 'agy-ext-subagent-send'), null, 'Send button hidden while running');
 
@@ -5387,7 +5403,7 @@ test('Issue #228 follow-up: custom provider thinking levels match model capabili
       hasApiKey: true,
       models: [
         'ais/gemini-3.8-flash',
-        'gemini-4-neon',
+        'gemini-neon',
         'gemini-3.8-flash-high',
         'gpt-4o',
         'deepseek-v4-flash-vision',
@@ -5429,12 +5445,12 @@ test('Issue #228 follow-up: custom provider thinking levels match model capabili
   assert.equal(ui.collectText(ui.find(tree, 'agy-setting-externalWorkerTarget-effort-badge')).trim(), 'High');
 
   // Gemini 4 Neon keeps High selected and exposes XHigh.
-  ui.find(tree, 'agy-setting-externalWorkerTarget-option-prov-cpa::gemini-4-neon').props.onClick();
-  assert.deepEqual({ ...changes.at(-1) }, { externalWorkerTarget: 'prov-cpa::gemini-4-neon' });
+  ui.find(tree, 'agy-setting-externalWorkerTarget-option-prov-cpa::gemini-neon').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalWorkerTarget: 'prov-cpa::gemini-neon' });
   tree = ui.renderSettings();
   pane = ui.find(tree, 'agy-external-effort-pane');
   for (const lvl of ['default', 'low', 'medium', 'high', 'xhigh']) {
-    assert.ok(ui.find(pane, `agy-setting-externalWorkerEffort-${lvl}`), `gemini-4-neon should expose ${lvl}`);
+    assert.ok(ui.find(pane, `agy-setting-externalWorkerEffort-${lvl}`), `gemini-neon should expose ${lvl}`);
   }
   assert.equal(ui.find(pane, 'agy-setting-externalWorkerEffort-none'), null);
 
@@ -6004,16 +6020,18 @@ test('PR #166 autoAllow, PR #172 sidebarRunningGroupKeepUnread, PR #175 betaSide
   ui.find(tree, 'agy-setting-autoAllowTurboOnly').props.onCheckedChange(false);
   assert.deepEqual({ ...changes.at(-1) }, { autoAllowTurboOnly: false });
 
-  // 3. PR #175: betaSidebarTitleTranslate Beta section under Advanced
+  // 3. PR #175 + Issue #807: betaSidebarTitleTranslate shows prompt editor drawer only under AI engine
   ui.find(tree, 'agy-settings-cat-beta').props.onClick();
   tree = ui.renderSettings();
   assert.ok(ui.find(tree, 'agy-setting-row-betaSidebarTitleTranslate'));
   assert.equal(ui.find(tree, 'agy-setting-row-betaSidebarTitleOptions'), null, 'Title translation options hidden when OFF');
   ui.find(tree, 'agy-setting-betaSidebarTitleTranslate').props.onCheckedChange(true);
   tree = ui.renderSettings();
-  assert.ok(ui.find(tree, 'agy-setting-row-betaSidebarTitleOptions'));
+  assert.equal(ui.find(tree, 'agy-setting-row-betaSidebarTitleOptions'), null, 'No empty title drawer under non-AI engine');
   ui.find(tree, 'agy-beta-engine-select-ai').props.onClick();
   assert.deepEqual({ ...changes.at(-1) }, { betaThinkingEngine: 'ai' });
+  tree = ui.renderSettings();
+  assert.ok(ui.find(tree, 'agy-setting-row-betaSidebarTitleOptions'));
 
   // 4. Issue #168: Windows Direct Launcher inside Network Proxy section when platform === 'win32'
   ui.find(tree, 'agy-settings-cat-accounts').props.onClick();
@@ -6548,7 +6566,7 @@ test('SubagentWorkspaceView merges consecutive silent tool steps into native k0 
   const doneFullText = ui.collectText(tree);
   const doneGroup = k0Records.find(r => r.dataTestId === 'agy-subws-tool-group-toggle-0-tg-0');
   assert.equal(doneGroup.isActive, false, 'Completed tool group flips isActive to false for native auto-collapse');
-  assert.ok(doneFullText.includes('探索文件，运行命令，编辑文件'), `Expected combined label, got: ${doneFullText}`);
+  assert.ok(doneFullText.includes('已探索 2 个文件，运行 1 条命令，编辑 1 个文件'), `Expected combined label, got: ${doneFullText}`);
   assert.ok(doneFullText.includes('1 项失败'), `Expected failure badge on collapsed group, got: ${doneFullText}`);
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(doneFullText), false);
 });
@@ -6820,13 +6838,24 @@ test('Subagent drawer isolates manual tool groups across sessions with NativeK0 
     const nativeGroups = new Map();
     const MockK0 = ({ key, dataTestId, defaultExpanded, isActive, trigger, children }) => {
       let group = nativeGroups.get(dataTestId);
+      const nextActive = Boolean(isActive);
       if (!group || group.key !== key) {
-        group = { key, open: defaultExpanded };
+        group = { key, open: Boolean(defaultExpanded), lastActive: nextActive, mounts: (group?.mounts || 0) + 1 };
         nativeGroups.set(dataTestId, group);
+      } else if (nextActive !== group.lastActive) {
+        group.lastActive = nextActive;
+        group.open = nextActive;
       }
       return {
         type: 'native-k0',
-        props: { 'data-testid': dataTestId, 'aria-expanded': group.open, isActive, onClick: () => { group.open = !group.open; } },
+        props: {
+          'data-testid': dataTestId,
+          'data-k0-key': key,
+          'data-k0-mounts': group.mounts,
+          'aria-expanded': group.open,
+          isActive,
+          onClick: () => { group.open = !group.open; }
+        },
         children: [trigger(group.open), group.open && children]
       };
     };
@@ -6869,6 +6898,980 @@ test('Subagent drawer isolates manual tool groups across sessions with NativeK0 
     assert.equal(toggle(tree).props['aria-expanded'], true, `A must not collapse B (${native ? 'NativeK0' : 'details'})`);
     switchTo(tree, a.role);
     assert.equal(toggle(render()).props['aria-expanded'], true, 'A also starts fresh when reselected');
+    ui.unmountComponent('subagent-workspace');
+  }
+});
+
+test('Subagent workspace coalesces consecutive pure-thinking steps per reasoning phase', () => {
+  const click = node => node.props.onClick({ preventDefault() {} });
+  const listThinkingToggles = (ui, root) => ui.findAll(
+    root,
+    n => String(n?.props?.['data-testid'] || '').startsWith('agy-subws-thinking-toggle-')
+  );
+
+  // (a) Legacy fragmented pure-thinking steps merge into a single collapsible node, preserving internal spaces and paragraph breaks
+  {
+    const worker = { sessionId: 'sub_think_legacy', role: 'Legacy Worker', status: 'completed' };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [], recent: [worker] }),
+      externalWorkerDetail: () => ({
+        ...worker,
+        turns: [{
+          id: 't-legacy',
+          status: 'completed',
+          steps: [
+            { index: 1, startedAt: 1000, thinking: 'Let' },
+            { index: 2, startedAt: 1500, thinking: ' me check' },
+            { index: 3, startedAt: 2000, thinking: '\n\n' },
+            { index: 4, startedAt: 3200, thinking: 'All good.' },
+            { index: 5, startedAt: 3500, thinking: '\n' }
+          ]
+        }]
+      })
+    });
+    let tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId });
+    const toggles = listThinkingToggles(ui, tree);
+    assert.equal(toggles.length, 1, 'consecutive fragmented pure-thinking steps must coalesce into one toggle');
+    assert.equal(toggles[0].props['data-testid'], 'agy-subws-thinking-toggle-0-0');
+    assert.ok(ui.collectText(toggles[0]).includes('思考了 3 秒'), 'fallback duration computed from timestamp span');
+    assert.equal(ui.find(tree, 'agy-subws-thinking-body-0-0'), null, 'completed thinking starts collapsed');
+    click(toggles[0]);
+    tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId });
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Let me check\n\nAll good.');
+    ui.unmountComponent('subagent-workspace');
+  }
+
+  // (b) Leading thinking + tool call + trailing thinking before final text consolidate into one default-collapsed tool group
+  {
+    const worker = { sessionId: 'sub_think_split', role: 'Split Worker', status: 'completed' };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [], recent: [worker] }),
+      externalWorkerDetail: () => ({
+        ...worker,
+        turns: [{
+          id: 't-split',
+          status: 'completed',
+          steps: [
+            { startedAt: 1000, thinking: 'Phase' },
+            { startedAt: 1020, thinking: ' one' },
+            { startedAt: 1040, thinking: '\n' },
+            { startedAt: 1100, toolCalls: [{ name: 'read_file', ok: true }] },
+            { startedAt: 1200, thinking: 'Phase' },
+            { startedAt: 1220, thinking: ' two' },
+            { startedAt: 1300, text: 'Final summary' }
+          ]
+        }]
+      })
+    });
+    let tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId });
+    assert.equal(listThinkingToggles(ui, tree).length, 0, 'completed thinking is hidden inside the single collapsed tool group');
+    const groupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+    assert.ok(groupToggle, 'all consecutive thinking and tool steps consolidate into one tool group');
+    assert.equal(groupToggle.props['aria-expanded'], false, 'consolidated group starts collapsed');
+    assert.equal(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'), null);
+    click(groupToggle);
+    tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId });
+    const list = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+    assert.ok(list);
+    const orderedIds = ui.findAll(
+      list,
+      n => ['agy-subws-thinking-toggle-0-0', 'agy-subws-tool-0-3-0', 'agy-subws-thinking-toggle-0-4'].includes(n?.props?.['data-testid'])
+    ).map(n => n.props['data-testid']);
+    assert.deepEqual(
+      orderedIds,
+      ['agy-subws-thinking-toggle-0-0', 'agy-subws-tool-0-3-0', 'agy-subws-thinking-toggle-0-4'],
+      'expanding tool group reveals both coalesced reasoning phases and the tool call in chronological order'
+    );
+    const toggles = listThinkingToggles(ui, list);
+    click(toggles[0]);
+    click(toggles[1]);
+    tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId });
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Phase one');
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-4')), 'Phase two');
+    ui.unmountComponent('subagent-workspace');
+  }
+
+  // (c) Trailing fragmented pure-thinking steps on a running turn stay inside the active tool group as one active thinking node
+  {
+    const worker = { sessionId: 'sub_think_live', role: 'Live Worker', status: 'running' };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [worker], recent: [] }),
+      externalWorkerDetail: () => ({
+        ...worker,
+        turns: [{
+          id: 't-live',
+          status: 'running',
+          steps: [
+            { startedAt: 1000, toolCalls: [{ name: 'run_command', status: 'running', ok: null }] },
+            { startedAt: 1100, thinking: 'Checking' },
+            { startedAt: 1120, thinking: ' output' },
+            { startedAt: 1140, thinking: '\n\n' },
+            { startedAt: 1160, thinking: 'Next...' }
+          ]
+        }]
+      })
+    });
+    const tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId });
+    const list = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+    assert.ok(list, 'active tool group is expanded');
+    const allToggles = listThinkingToggles(ui, tree);
+    const groupToggles = listThinkingToggles(ui, list);
+    assert.equal(allToggles.length, 1, 'trailing fragmented thinking produces a single toggle');
+    assert.equal(groupToggles.length, 1, 'trailing fragmented thinking stays inside the active tool group');
+    assert.equal(groupToggles[0].props['data-testid'], 'agy-subws-thinking-toggle-0-1');
+    assert.equal(groupToggles[0].props['aria-expanded'], true, 'active trailing thinking starts expanded');
+    assert.equal(ui.collectText(ui.find(list, 'agy-subws-thinking-body-0-1')), 'Checking output\n\nNext...');
+    ui.unmountComponent('subagent-workspace');
+  }
+});
+
+test('Subagent workspace thinking block defaults expanded while live and auto-collapses when thinking finishes across NativeK0 and details', async () => {
+  const click = node => node.props.onClick({ preventDefault() {} });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const createStatefulHarness = (native, getSession) => {
+    const nativeGroups = new Map();
+    const effects = [];
+    let queued = [];
+    const intervals = new Map();
+    let nextTimerId = 1;
+    const MockK0 = ({ key, dataTestId, defaultExpanded, isActive, trigger, children }) => {
+      let group = nativeGroups.get(dataTestId);
+      const nextActive = Boolean(isActive);
+      if (!group || group.key !== key) {
+        group = { key, open: Boolean(defaultExpanded), lastActive: nextActive, mounts: (group?.mounts || 0) + 1 };
+        nativeGroups.set(dataTestId, group);
+      } else if (nextActive !== group.lastActive) {
+        group.lastActive = nextActive;
+        group.open = nextActive;
+      }
+      return {
+        type: 'native-k0',
+        props: {
+          'data-testid': dataTestId,
+          'data-k0-key': key,
+          'data-k0-mounts': group.mounts,
+          'aria-expanded': group.open,
+          isActive,
+          onClick: () => { group.open = !group.open; }
+        },
+        children: [trigger(group.open), group.open && children]
+      };
+    };
+    const buildList = () => {
+      const s = getSession();
+      return s.status === 'running' ? { active: [s], recent: [] } : { active: [], recent: [s] };
+    };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      ...(native ? { bindings: { k0: MockK0 }, k0: MockK0 } : {}),
+      useEffect: (effect, deps) => queued.push({ effect, deps }),
+      setInterval: fn => {
+        const id = nextTimerId++;
+        intervals.set(id, fn);
+        return id;
+      },
+      clearInterval: id => intervals.delete(id),
+      externalWorkers: buildList,
+      externalWorkerDetail: () => getSession(),
+      getExternalWorkerStatus: async () => ({ ok: true, ...buildList() }),
+      getExternalWorkerDetail: async () => ({ ok: true, session: getSession() })
+    });
+    const flushEffects = () => {
+      queued.forEach(({ effect, deps }, i) => {
+        const prev = effects[i];
+        if (deps && prev?.deps?.length === deps.length && deps.every((dep, j) => Object.is(dep, prev.deps[j]))) return;
+        prev?.cleanup?.();
+        effects[i] = { deps, cleanup: effect() };
+      });
+      queued = [];
+    };
+    const render = () => {
+      const tree = ui.renderSubagentWorkspace({ initialSessionId: getSession().sessionId });
+      flushEffects();
+      return tree;
+    };
+    const syncAndRender = async () => {
+      await tick();
+      for (const fn of [...intervals.values()]) fn();
+      await tick();
+      await tick();
+      return render();
+    };
+    const cleanup = () => {
+      effects.forEach(entry => entry?.cleanup?.());
+      intervals.clear();
+      ui.unmountComponent('subagent-workspace');
+    };
+    return { ui, render, syncAndRender, cleanup };
+  };
+
+  for (const native of [true, false]) {
+    const mode = native ? 'NativeK0' : 'details';
+
+    // (a1) Active thinking starts expanded, auto-collapses when a tool call starts (even if toggled while live), and can be re-expanded after completion
+    {
+      let session = {
+        sessionId: 'sub_think_tool_finish',
+        role: 'Tool Finish Worker',
+        status: 'running',
+        phase: 'thinking',
+        turns: [{
+          id: 't-tool',
+          status: 'running',
+          steps: [{ startedAt: 1000, thinking: 'Planning file reads' }]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      let toggle = ui.find(tree, 'agy-subws-thinking-toggle-0-0');
+      const liveThinkKey = toggle.props['data-k0-key'];
+      assert.equal(toggle.props['aria-expanded'], true, `live thinking starts expanded (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Planning file reads');
+
+      // Toggle off then back on while live to ensure live manual state never leaks into finished phase
+      click(toggle);
+      tree = render();
+      click(ui.find(tree, 'agy-subws-thinking-toggle-0-0'));
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], true, `re-expanded while live (${mode})`);
+
+      // Tool call starts -> thinking enters expanded live toolGroup and auto-collapses
+      session = {
+        ...session,
+        phase: 'tool',
+        turns: [{
+          id: 't-tool',
+          status: 'running',
+          steps: [
+            { startedAt: 1000, thinking: 'Planning file reads' },
+            { startedAt: 1500, toolCalls: [{ name: 'read_file', status: 'running', ok: null }] }
+          ]
+        }]
+      };
+      tree = await syncAndRender();
+      const liveGroupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+      const liveGroupKey = liveGroupToggle.props['data-k0-key'];
+      assert.equal(liveGroupToggle.props['aria-expanded'], true, `live toolGroup starts expanded (${mode})`);
+      const liveList = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+      assert.ok(liveList, `live toolGroup list is visible (${mode})`);
+      toggle = ui.find(liveList, 'agy-subws-thinking-toggle-0-0');
+      assert.equal(toggle.props['aria-expanded'], false, `thinking auto-collapses on tool start (${mode})`);
+      assert.equal(ui.find(liveList, 'agy-subws-thinking-body-0-0'), null, `thinking body hidden on tool start (${mode})`);
+      if (native) {
+        assert.equal(toggle.props['data-k0-key'], liveThinkKey, 'NativeK0 thinking key stays stable across live->done');
+        assert.equal(toggle.props['data-k0-mounts'], 1, 'NativeK0 thinking does not remount on tool start');
+      }
+
+      // Turn completes -> entire outer toolGroup auto-collapses; expanding it reveals collapsed thinking that can be expanded manually
+      session = {
+        ...session,
+        status: 'completed',
+        phase: 'completed',
+        turns: [{
+          id: 't-tool',
+          status: 'completed',
+          steps: [
+            { startedAt: 1000, thinking: 'Planning file reads' },
+            { startedAt: 1500, toolCalls: [{ name: 'read_file', ok: true }] }
+          ]
+        }]
+      };
+      tree = await syncAndRender();
+      const doneGroupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+      assert.equal(doneGroupToggle.props['aria-expanded'], false, `outer toolGroup auto-collapses after completion (${mode})`);
+      if (native) {
+        assert.equal(doneGroupToggle.props['data-k0-key'], liveGroupKey, 'NativeK0 toolGroup key stays stable across live->done');
+        assert.equal(doneGroupToggle.props['data-k0-mounts'], 1, 'NativeK0 toolGroup does not remount on completion');
+      }
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'), null);
+      click(doneGroupToggle);
+      tree = render();
+      const doneList = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+      assert.ok(doneList);
+      toggle = ui.find(doneList, 'agy-subws-thinking-toggle-0-0');
+      assert.equal(toggle.props['aria-expanded'], false, `thinking stays collapsed inside expanded group after completion (${mode})`);
+      assert.equal(ui.find(doneList, 'agy-subws-thinking-body-0-0'), null);
+      click(toggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], true, `manual expand works after completion (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Planning file reads');
+      cleanup();
+    }
+
+    // (a2) Active thinking auto-collapses when answer text starts streaming with phase: 'answering'
+    {
+      let session = {
+        sessionId: 'sub_think_answer_finish',
+        role: 'Answer Finish Worker',
+        status: 'running',
+        phase: 'thinking',
+        turns: [{
+          id: 't-ans',
+          status: 'running',
+          steps: [{ startedAt: 1000, thinking: 'Drafting summary' }]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], true, `starts expanded (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Drafting summary');
+
+      session = {
+        ...session,
+        phase: 'answering',
+        turns: [{
+          id: 't-ans',
+          status: 'running',
+          steps: [{ startedAt: 1000, thinking: 'Drafting summary' }],
+          finalText: 'Streaming answer text...'
+        }]
+      };
+      tree = await syncAndRender();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], false, `auto-collapses when answering starts (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-thinking-body-0-0'), null);
+
+      click(ui.find(tree, 'agy-subws-thinking-toggle-0-0'));
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], true, `manual expand works after answering starts (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Drafting summary');
+      cleanup();
+    }
+
+    // (a3) Active thinking auto-collapses directly on turn completion and can be manually expanded
+    {
+      let session = {
+        sessionId: 'sub_think_turn_complete',
+        role: 'Complete Finish Worker',
+        status: 'running',
+        phase: 'thinking',
+        turns: [{
+          id: 't-done',
+          status: 'running',
+          steps: [{ startedAt: 1000, thinking: 'Final verification thought' }]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], true, `starts expanded before completion (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Final verification thought');
+
+      session = {
+        ...session,
+        status: 'completed',
+        phase: 'completed',
+        turns: [{
+          id: 't-done',
+          status: 'completed',
+          steps: [{ startedAt: 1000, thinking: 'Final verification thought' }]
+        }]
+      };
+      tree = await syncAndRender();
+      const toggle = ui.find(tree, 'agy-subws-thinking-toggle-0-0');
+      assert.equal(toggle.props['aria-expanded'], false, `auto-collapses on turn completion (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-thinking-body-0-0'), null);
+      click(toggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], true);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-0')), 'Final verification thought');
+      cleanup();
+    }
+
+    // (b1) Multi-step running turn with earlier finalText keeps trailing pure-thinking inside active tool group expanded during phase:'thinking', then auto-collapses on phase:'answering'
+    {
+      let session = {
+        sessionId: 'sub_think_multi_group',
+        role: 'Multi Step Group Worker',
+        status: 'running',
+        phase: 'thinking',
+        turns: [{
+          id: 't-multi-group',
+          status: 'running',
+          finalText: 'Earlier intermediate delta text',
+          steps: [
+            { startedAt: 1000, toolCalls: [{ name: 'read_file', ok: true }] },
+            { startedAt: 1200, thinking: 'Second reasoning wave' }
+          ]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      const list = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+      assert.ok(list, `tool group stays expanded for active trailing thinking despite earlier finalText (${mode})`);
+      const liveToggle = ui.find(list, 'agy-subws-thinking-toggle-0-1');
+      assert.equal(liveToggle.props['aria-expanded'], true, `trailing thinking inside tool group starts expanded (${mode})`);
+      assert.equal(ui.collectText(ui.find(list, 'agy-subws-thinking-body-0-1')), 'Second reasoning wave');
+
+      session = {
+        ...session,
+        phase: 'answering',
+        turns: [{
+          ...session.turns[0],
+          finalText: 'Earlier intermediate delta text\nFinal answer text'
+        }]
+      };
+      tree = await syncAndRender();
+      const doneGroupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+      assert.equal(doneGroupToggle.props['aria-expanded'], false, `outer toolGroup auto-collapses when phase switches to answering (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'), null);
+      click(doneGroupToggle);
+      tree = render();
+      const doneToggle = ui.find(tree, 'agy-subws-thinking-toggle-0-1');
+      assert.equal(doneToggle.props['aria-expanded'], false, `trailing thinking auto-collapses when phase switches to answering (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-thinking-body-0-1'), null);
+      click(doneToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-1').props['aria-expanded'], true, `trailing thinking expands manually after answering starts (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-1')), 'Second reasoning wave');
+      cleanup();
+    }
+
+    // (b2) Multi-step running turn with earlier finalText and top-level trailing pure-thinking expands during phase:'thinking' and auto-collapses on turn completion
+    {
+      let session = {
+        sessionId: 'sub_think_multi_top',
+        role: 'Multi Step Top Worker',
+        status: 'running',
+        phase: 'thinking',
+        turns: [{
+          id: 't-multi-top',
+          status: 'running',
+          finalText: 'Earlier intermediate delta text',
+          steps: [
+            { startedAt: 1000, text: 'Intermediate note' },
+            { startedAt: 1200, thinking: 'Follow-up top-level reasoning' }
+          ]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-1').props['aria-expanded'], true, `top-level trailing thinking starts expanded despite earlier finalText (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-1')), 'Follow-up top-level reasoning');
+
+      session = {
+        ...session,
+        status: 'completed',
+        phase: 'completed',
+        turns: [{
+          ...session.turns[0],
+          status: 'completed'
+        }]
+      };
+      tree = await syncAndRender();
+      const doneToggle = ui.find(tree, 'agy-subws-thinking-toggle-0-1');
+      assert.equal(doneToggle.props['aria-expanded'], false, `top-level trailing thinking auto-collapses on turn completion (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-thinking-body-0-1'), null);
+      click(doneToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-thinking-toggle-0-1').props['aria-expanded'], true, `top-level trailing thinking can be manually expanded after completion (${mode})`);
+      assert.equal(ui.collectText(ui.find(tree, 'agy-subws-thinking-body-0-1')), 'Follow-up top-level reasoning');
+      cleanup();
+    }
+  }
+});
+
+test('Subagent workspace tool groups and running tool calls auto-expand while live and auto-collapse when finished across NativeK0 and details', async () => {
+  const click = node => node.props.onClick({ preventDefault() {} });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const createStatefulHarness = (native, getSession) => {
+    const nativeGroups = new Map();
+    const effects = [];
+    let queued = [];
+    const intervals = new Map();
+    let nextTimerId = 1;
+    const MockK0 = ({ key, dataTestId, defaultExpanded, isActive, trigger, children }) => {
+      let group = nativeGroups.get(dataTestId);
+      const nextActive = Boolean(isActive);
+      if (!group || group.key !== key) {
+        group = { key, open: Boolean(defaultExpanded), lastActive: nextActive, mounts: (group?.mounts || 0) + 1 };
+        nativeGroups.set(dataTestId, group);
+      } else if (nextActive !== group.lastActive) {
+        group.lastActive = nextActive;
+        group.open = nextActive;
+      }
+      return {
+        type: 'native-k0',
+        props: {
+          'data-testid': dataTestId,
+          'data-k0-key': key,
+          'data-k0-mounts': group.mounts,
+          'aria-expanded': group.open,
+          isActive,
+          onClick: () => { group.open = !group.open; }
+        },
+        children: [trigger(group.open), group.open && children]
+      };
+    };
+    const buildList = () => {
+      const s = getSession();
+      return s.status === 'running' ? { active: [s], recent: [] } : { active: [], recent: [s] };
+    };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      ...(native ? { bindings: { k0: MockK0 }, k0: MockK0 } : {}),
+      useEffect: (effect, deps) => queued.push({ effect, deps }),
+      setInterval: fn => {
+        const id = nextTimerId++;
+        intervals.set(id, fn);
+        return id;
+      },
+      clearInterval: id => intervals.delete(id),
+      externalWorkers: buildList,
+      externalWorkerDetail: () => getSession(),
+      getExternalWorkerStatus: async () => ({ ok: true, ...buildList() }),
+      getExternalWorkerDetail: async () => ({ ok: true, session: getSession() })
+    });
+    const flushEffects = () => {
+      queued.forEach(({ effect, deps }, i) => {
+        const prev = effects[i];
+        if (deps && prev?.deps?.length === deps.length && deps.every((dep, j) => Object.is(dep, prev.deps[j]))) return;
+        prev?.cleanup?.();
+        effects[i] = { deps, cleanup: effect() };
+      });
+      queued = [];
+    };
+    const render = () => {
+      const tree = ui.renderSubagentWorkspace({ initialSessionId: getSession().sessionId });
+      flushEffects();
+      return tree;
+    };
+    const syncAndRender = async () => {
+      await tick();
+      for (const fn of [...intervals.values()]) fn();
+      await tick();
+      await tick();
+      return render();
+    };
+    const cleanup = () => {
+      effects.forEach(entry => entry?.cleanup?.());
+      intervals.clear();
+      ui.unmountComponent('subagent-workspace');
+    };
+    return { ui, render, syncAndRender, cleanup };
+  };
+
+  for (const native of [true, false]) {
+    const mode = native ? 'NativeK0' : 'details';
+
+    // (a1) Active tool group (探索文件 / 运行命令) starts expanded while live, isolates live manual toggles, auto-collapses when tools finish + answering starts, and can be manually expanded afterward
+    {
+      let session = {
+        sessionId: 'sub_tg_answer_finish',
+        role: 'Tool Group Answer Worker',
+        status: 'running',
+        phase: 'tool',
+        turns: [{
+          id: 't-tg-ans',
+          status: 'running',
+          steps: [{
+            startedAt: 1000,
+            toolCalls: [
+              { name: 'read_file', path: 'lib/native-panels.js', status: 'running', ok: null },
+              { name: 'run_command', args: { command: 'npm test' }, status: 'running', ok: null }
+            ]
+          }]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      let groupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+      assert.equal(groupToggle.props['aria-expanded'], true, `live tool group starts expanded (${mode})`);
+      assert.ok(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'), `live tool group list visible (${mode})`);
+
+      // Toggle off then back on while live to ensure live manual state does not leak into done state
+      click(groupToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0').props['aria-expanded'], false, `manual collapse works while live (${mode})`);
+      click(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0'));
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0').props['aria-expanded'], true, `re-expanded while live (${mode})`);
+
+      // Tools complete + answer text starts -> tool group auto-collapses
+      session = {
+        ...session,
+        phase: 'answering',
+        turns: [{
+          id: 't-tg-ans',
+          status: 'running',
+          finalText: 'All checks passed, summarizing results...',
+          steps: [{
+            startedAt: 1000,
+            toolCalls: [
+              { name: 'read_file', path: 'lib/native-panels.js', status: 'completed', ok: true },
+              { name: 'run_command', args: { command: 'npm test' }, status: 'completed', ok: true }
+            ]
+          }]
+        }]
+      };
+      tree = await syncAndRender();
+      groupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+      assert.equal(groupToggle.props['aria-expanded'], false, `tool group auto-collapses when answering starts (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'), null, `tool group list hidden when answering starts (${mode})`);
+
+      // Manual expand works after collapsing into done phase
+      click(groupToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0').props['aria-expanded'], true, `manual expand works after answering starts (${mode})`);
+      assert.ok(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'));
+      cleanup();
+    }
+
+    // (a2) Active tool group auto-collapses directly on turn completion and can be manually expanded afterward
+    {
+      let session = {
+        sessionId: 'sub_tg_turn_complete',
+        role: 'Tool Group Complete Worker',
+        status: 'running',
+        phase: 'tool',
+        turns: [{
+          id: 't-tg-done',
+          status: 'running',
+          steps: [{
+            startedAt: 1000,
+            toolCalls: [{ name: 'read_file', path: 'README.md', status: 'running', ok: null }]
+          }]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0').props['aria-expanded'], true, `starts expanded before turn completion (${mode})`);
+
+      session = {
+        ...session,
+        status: 'completed',
+        phase: 'completed',
+        turns: [{
+          id: 't-tg-done',
+          status: 'completed',
+          steps: [{
+            startedAt: 1000,
+            toolCalls: [{ name: 'read_file', path: 'README.md', status: 'completed', ok: true }]
+          }]
+        }]
+      };
+      tree = await syncAndRender();
+      const doneToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+      assert.equal(doneToggle.props['aria-expanded'], false, `tool group auto-collapses on turn completion (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'), null);
+
+      click(doneToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0').props['aria-expanded'], true, `manual expand works after turn completion (${mode})`);
+      assert.ok(ui.find(tree, 'agy-subws-tool-group-list-0-tg-0'));
+      cleanup();
+    }
+
+    // (b) Running individual tool call with args/output starts expanded and auto-collapses as soon as it completes even while the turn is still running
+    {
+      let session = {
+        sessionId: 'sub_tc_live_to_done',
+        role: 'Tool Call Lifecycle Worker',
+        status: 'running',
+        phase: 'tool',
+        turns: [{
+          id: 't-tc',
+          status: 'running',
+          steps: [{
+            startedAt: 1000,
+            toolCalls: [
+              { name: 'run_command', args: { command: 'node --test' }, output: 'running suite...', status: 'running', ok: null }
+            ]
+          }]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      let toolToggle = ui.find(tree, 'agy-subws-tool-toggle-0-0-0');
+      const liveToolKey = toolToggle.props['data-k0-key'];
+      assert.equal(toolToggle.props['aria-expanded'], true, `running tool call starts expanded (${mode})`);
+      assert.ok(ui.collectText(ui.find(tree, 'agy-subws-tool-detail-0-0-0')).includes('running suite...'), `running tool detail visible (${mode})`);
+
+      // Toggle off then back on while live to verify live toggle does not leak into done phase
+      click(toolToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-toggle-0-0-0').props['aria-expanded'], false, `running tool call can be manually collapsed (${mode})`);
+      click(ui.find(tree, 'agy-subws-tool-toggle-0-0-0'));
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-toggle-0-0-0').props['aria-expanded'], true, `running tool call re-expanded while live (${mode})`);
+
+      // First tool call completes while a second tool call starts running -> first auto-collapses while turn & group remain running
+      session = {
+        ...session,
+        turns: [{
+          id: 't-tc',
+          status: 'running',
+          steps: [{
+            startedAt: 1000,
+            toolCalls: [
+              { name: 'run_command', args: { command: 'node --test' }, output: 'all tests passed', status: 'completed', ok: true },
+              { name: 'read_file', args: { path: 'lib/native-panels.js' }, status: 'running', ok: null }
+            ]
+          }]
+        }]
+      };
+      tree = await syncAndRender();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0').props['aria-expanded'], true, `tool group stays expanded while next tool runs (${mode})`);
+      const doneToolToggle = ui.find(tree, 'agy-subws-tool-toggle-0-0-0');
+      assert.equal(doneToolToggle.props['aria-expanded'], false, `completed tool call auto-collapses while turn is still running (${mode})`);
+      if (native) {
+        assert.equal(doneToolToggle.props['data-k0-key'], liveToolKey, 'NativeK0 tool call key stays stable across live->done');
+        assert.equal(doneToolToggle.props['data-k0-mounts'], 1, 'NativeK0 tool call does not remount on completion');
+      }
+      assert.equal(ui.find(tree, 'agy-subws-tool-detail-0-0-0'), null, `completed tool detail hidden after auto-collapse (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-tool-toggle-0-0-1').props['aria-expanded'], true, `next running tool call starts expanded (${mode})`);
+      assert.ok(ui.collectText(ui.find(tree, 'agy-subws-tool-detail-0-0-1')).includes('lib/native-panels.js'));
+
+      // Manual expand still works on the completed tool call
+      click(doneToolToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-toggle-0-0-0').props['aria-expanded'], true, `completed tool call can be manually expanded (${mode})`);
+      assert.ok(ui.collectText(ui.find(tree, 'agy-subws-tool-detail-0-0-0')).includes('all tests passed'));
+      cleanup();
+    }
+
+    // (c) Multi-step turn with pre-existing finalText keeps trailing running tool group expanded during phase:'tool' / running tool calls and auto-collapses once finished
+    {
+      let session = {
+        sessionId: 'sub_tg_multi_final',
+        role: 'Multi Step Tool Worker',
+        status: 'running',
+        phase: 'tool',
+        turns: [{
+          id: 't-tg-multi',
+          status: 'running',
+          finalText: 'Earlier intermediate summary text',
+          steps: [
+            { startedAt: 1000, text: 'Initial note' },
+            { startedAt: 1200, toolCalls: [{ name: 'run_command', args: { command: 'git status' }, status: 'running', ok: null }] }
+          ]
+        }]
+      };
+      const { ui, render, syncAndRender, cleanup } = createStatefulHarness(native, () => session);
+
+      let tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-1').props['aria-expanded'], true, `trailing tool group stays expanded during phase:tool despite earlier finalText (${mode})`);
+      assert.ok(ui.find(tree, 'agy-subws-tool-group-list-0-tg-1'));
+
+      // Even if phase shifts before tool finishes, a still-running tool call keeps the trailing tool group expanded
+      session = {
+        ...session,
+        phase: 'running'
+      };
+      tree = await syncAndRender();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-1').props['aria-expanded'], true, `trailing tool group stays expanded while tool call is running despite earlier finalText (${mode})`);
+
+      // Once tool finishes and phase moves to answering, trailing tool group auto-collapses
+      session = {
+        ...session,
+        phase: 'answering',
+        turns: [{
+          ...session.turns[0],
+          finalText: 'Earlier intermediate summary text\nFinal verified answer',
+          steps: [
+            { startedAt: 1000, text: 'Initial note' },
+            { startedAt: 1200, toolCalls: [{ name: 'run_command', args: { command: 'git status' }, output: 'clean', status: 'completed', ok: true }] }
+          ]
+        }]
+      };
+      tree = await syncAndRender();
+      const doneToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-1');
+      assert.equal(doneToggle.props['aria-expanded'], false, `trailing tool group auto-collapses once finished (${mode})`);
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-list-0-tg-1'), null);
+
+      click(doneToggle);
+      tree = render();
+      assert.equal(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-1').props['aria-expanded'], true, `trailing tool group can be manually expanded after auto-collapse (${mode})`);
+      assert.ok(ui.find(tree, 'agy-subws-tool-group-list-0-tg-1'));
+      cleanup();
+    }
+  }
+});
+
+test('Subagent workspace consolidates continuous thinking and tool workflow into one collapsible group and splits around assistant text', async () => {
+  const click = node => node.props.onClick({ preventDefault() {} });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const listGroupToggles = (ui, root) => ui.findAll(
+    root,
+    n => String(n?.props?.['data-testid'] || '').startsWith('agy-subws-tool-group-toggle-')
+  );
+  const listThinkingToggles = (ui, root) => ui.findAll(
+    root,
+    n => String(n?.props?.['data-testid'] || '').startsWith('agy-subws-thinking-toggle-')
+  );
+
+  // 1. Live intermediate thinking after tools + final completed workflow consolidation
+  {
+    let session = {
+      sessionId: 'sub_unified_workflow',
+      role: 'Unified Workflow Worker',
+      status: 'running',
+      phase: 'thinking',
+      turns: [{
+        id: 't-unified',
+        status: 'running',
+        steps: [
+          { startedAt: 1000, thinking: 'Thinking 1: inspect files' },
+          { startedAt: 1100, toolCalls: [{ name: 'read_file', path: 'lib/native-panels.js', ok: true, args: { path: 'lib/native-panels.js' }, output: 'ok' }] },
+          { startedAt: 1200, thinking: 'Thinking 2: prepare test run' },
+          { startedAt: 1300, toolCalls: [{ name: 'run_command', args: { command: 'npm test' }, ok: true, output: 'pass' }] },
+          { startedAt: 1400, thinking: 'Thinking 3: analyze test output' }
+        ]
+      }]
+    };
+    const effects = [];
+    let queued = [];
+    const intervals = new Map();
+    let nextTimerId = 1;
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      useEffect: (effect, deps) => queued.push({ effect, deps }),
+      setInterval: fn => {
+        const id = nextTimerId++;
+        intervals.set(id, fn);
+        return id;
+      },
+      clearInterval: id => intervals.delete(id),
+      externalWorkers: () => (session.status === 'running' ? { active: [session], recent: [] } : { active: [], recent: [session] }),
+      externalWorkerDetail: () => session,
+      getExternalWorkerStatus: async () => ({ ok: true, ...(session.status === 'running' ? { active: [session], recent: [] } : { active: [], recent: [session] }) }),
+      getExternalWorkerDetail: async () => ({ ok: true, session })
+    });
+    const flushEffects = () => {
+      queued.forEach(({ effect, deps }, i) => {
+        const prev = effects[i];
+        if (deps && prev?.deps?.length === deps.length && deps.every((dep, j) => Object.is(dep, prev.deps[j]))) return;
+        prev?.cleanup?.();
+        effects[i] = { deps, cleanup: effect() };
+      });
+      queued = [];
+    };
+    const render = () => {
+      const tree = ui.renderSubagentWorkspace({ initialSessionId: session.sessionId });
+      flushEffects();
+      return tree;
+    };
+    const syncAndRender = async () => {
+      await tick();
+      for (const fn of [...intervals.values()]) fn();
+      await tick();
+      await tick();
+      return render();
+    };
+
+    // (a) While running during intermediate thinking after tools
+    let tree = render();
+    const liveGroups = listGroupToggles(ui, tree);
+    assert.equal(liveGroups.length, 1, 'live workflow renders in a single toolGroup');
+    assert.equal(liveGroups[0].props['data-testid'], 'agy-subws-tool-group-toggle-0-tg-0');
+    assert.equal(liveGroups[0].props['aria-expanded'], true, 'live toolGroup starts expanded');
+    assert.ok(ui.collectText(liveGroups[0]).includes('正在思考'), `Expected 正在思考 outer label when trailing thinking is active, got: ${ui.collectText(liveGroups[0])}`);
+
+    const liveList = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+    assert.ok(liveList);
+    assert.equal(ui.find(liveList, 'agy-subws-thinking-toggle-0-0').props['aria-expanded'], false, 'earlier thinking1 is collapsed');
+    assert.equal(ui.find(liveList, 'agy-subws-thinking-toggle-0-2').props['aria-expanded'], false, 'earlier thinking2 is collapsed');
+    assert.equal(ui.find(liveList, 'agy-subws-thinking-toggle-0-4').props['aria-expanded'], true, 'trailing active thinking3 is expanded');
+    assert.equal(ui.collectText(ui.find(liveList, 'agy-subws-thinking-body-0-4')), 'Thinking 3: analyze test output');
+
+    // (b) Completed workflow collapses into 1 single top-level toolGroup row
+    session = {
+      ...session,
+      status: 'completed',
+      phase: 'completed',
+      turns: [{
+        id: 't-unified',
+        status: 'completed',
+        finalText: 'All done cleanly.',
+        steps: [
+          ...session.turns[0].steps,
+          { startedAt: 1500, toolCalls: [{ name: 'edit_file', path: 'lib/native-panels.js', ok: true, args: { path: 'lib/native-panels.js' }, output: 'edited' }] },
+          { startedAt: 1600, thinking: 'Thinking 4: final check' }
+        ]
+      }]
+    };
+    tree = await syncAndRender();
+    const doneGroups = listGroupToggles(ui, tree);
+    assert.equal(doneGroups.length, 1, 'completed workflow collapses into 1 top-level toolGroup');
+    assert.equal(doneGroups[0].props['aria-expanded'], false, 'completed toolGroup starts collapsed');
+    assert.ok(ui.collectText(doneGroups[0]).includes('已探索 1 个文件，运行 1 条命令，编辑 1 个文件'), `Unexpected completed summary: ${ui.collectText(doneGroups[0])}`);
+    assert.equal(listThinkingToggles(ui, tree).length, 0, 'zero stray top-level thinking rows when collapsed');
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-final-0')), 'All done cleanly.');
+
+    click(doneGroups[0]);
+    tree = render();
+    const expandedList = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+    assert.ok(expandedList);
+    const expectedOrder = [
+      'agy-subws-thinking-toggle-0-0',
+      'agy-subws-tool-0-1-0',
+      'agy-subws-thinking-toggle-0-2',
+      'agy-subws-tool-0-3-0',
+      'agy-subws-thinking-toggle-0-4',
+      'agy-subws-tool-0-5-0',
+      'agy-subws-thinking-toggle-0-6'
+    ];
+    const actualOrder = ui.findAll(
+      expandedList,
+      n => expectedOrder.includes(n?.props?.['data-testid'])
+    ).map(n => n.props['data-testid']);
+    assert.deepEqual(actualOrder, expectedOrder, 'all 4 thinking nodes and 3 tool calls appear in chronological order');
+
+    for (const [tid, expectedBody] of [
+      ['0-0', 'Thinking 1: inspect files'],
+      ['0-2', 'Thinking 2: prepare test run'],
+      ['0-4', 'Thinking 3: analyze test output'],
+      ['0-6', 'Thinking 4: final check']
+    ]) {
+      const thToggle = ui.find(tree, `agy-subws-thinking-toggle-${tid}`);
+      assert.equal(thToggle.props['aria-expanded'], false, `thinking ${tid} starts collapsed inside expanded group`);
+      click(thToggle);
+      tree = render();
+      assert.equal(ui.find(tree, `agy-subws-thinking-toggle-${tid}`).props['aria-expanded'], true);
+      assert.equal(ui.collectText(ui.find(tree, `agy-subws-thinking-body-${tid}`)), expectedBody);
+    }
+
+    effects.forEach(entry => entry?.cleanup?.());
+    intervals.clear();
+    ui.unmountComponent('subagent-workspace');
+  }
+
+  // 2. Intermediate assistant step.text cleanly splits workflow into two tool groups
+  {
+    const worker = { sessionId: 'sub_split_around_text', role: 'Split Around Text Worker', status: 'completed' };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [], recent: [worker] }),
+      externalWorkerDetail: () => ({
+        ...worker,
+        turns: [{
+          id: 't-split-text',
+          status: 'completed',
+          steps: [
+            { startedAt: 1000, thinking: 'First phase thinking' },
+            { startedAt: 1100, toolCalls: [{ name: 'read_file', path: 'a.js', ok: true }] },
+            { startedAt: 1200, text: 'Intermediate assistant update' },
+            { startedAt: 1300, thinking: 'Second phase thinking' },
+            { startedAt: 1400, toolCalls: [{ name: 'edit_file', path: 'a.js', ok: true }] },
+            { startedAt: 1500, text: 'Final assistant reply' }
+          ]
+        }]
+      })
+    });
+    const tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId });
+    const groups = listGroupToggles(ui, tree);
+    assert.deepEqual(
+      groups.map(g => g.props['data-testid']),
+      ['agy-subws-tool-group-toggle-0-tg-0', 'agy-subws-tool-group-toggle-0-tg-3'],
+      'intermediate assistant step.text splits workflow into two tool groups'
+    );
+    assert.ok(ui.collectText(groups[0]).includes('已探索 1 个文件'));
+    assert.ok(ui.collectText(groups[1]).includes('已编辑 1 个文件'));
+    assert.equal(listThinkingToggles(ui, tree).length, 0, 'both groups keep their thinking collapsed inside');
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-step-text-0-2')), 'Intermediate assistant update');
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-step-text-0-5')), 'Final assistant reply');
     ui.unmountComponent('subagent-workspace');
   }
 });
@@ -7751,7 +8754,7 @@ test('Issue #208 CLI source badges/filters/search & includeCliUsage toggle and h
   ui.find(ovTree, 'agy-overview-source-filter-cli').props.onClick();
   ovTree = ui.renderOverview(mixedDash);
   assert.ok(ui.collectText(ovTree).includes('claude-sonnet-4-6'));
-  assert.equal(ui.collectText(ovTree).includes('gemini-4-carbon'), false);
+  assert.equal(ui.collectText(ovTree).includes('gemini-carbon'), false);
 
   // 3. Settings -> Stats & Chat: includeCliUsage toggle
   let settingsTree = ui.renderSettings();
@@ -8012,7 +9015,7 @@ test('Issue #218 / PR #219: autoCollapseMcpTools renders subordinate autoCollaps
   }
 });
 
-test('macOS animation FPS is selectable from Motion & sidebar', () => {
+test('animation FPS is selectable from Motion & sidebar when motion controller is available', () => {
   const changes = [];
   const ui = createPanelHarness(null, { animationFps: 30 }, {
     platform: 'darwin',
@@ -8036,9 +9039,18 @@ test('macOS animation FPS is selectable from Motion & sidebar', () => {
   ui.find(tree, 'agy-setting-animationFps-0').props.onClick();
   assert.deepEqual(JSON.parse(JSON.stringify(changes)), [{ animationFps: 45 }, { animationFps: 0 }]);
 
-  const other = createPanelHarness(null, { animationFps: 30 }, { platform: 'win32' });
-  other.find(other.renderSettings(), 'agy-settings-cat-beams').props.onClick();
-  assert.equal(other.find(other.renderSettings(), 'agy-setting-row-animationFps'), null);
+  for (const platform of ['linux', 'win32']) {
+    const enabled = createPanelHarness(null, { animationFps: 30 }, {
+      platform,
+      motion: { fpsOptions: [15, 24, 30, 45, 60, 0] },
+    });
+    enabled.find(enabled.renderSettings(), 'agy-settings-cat-beams').props.onClick();
+    assert.ok(enabled.find(enabled.renderSettings(), 'agy-setting-row-animationFps'));
+  }
+
+  const unavailable = createPanelHarness(null, { animationFps: 30 }, { platform: 'win32' });
+  unavailable.find(unavailable.renderSettings(), 'agy-settings-cat-beams').props.onClick();
+  assert.equal(unavailable.find(unavailable.renderSettings(), 'agy-setting-row-animationFps'), null);
 });
 
 test('Issue #225: unified Settings typography keeps sub-settings and slider labels at 13px/400 (never heavier than native UP rows) with clean spacing and zero raw numeric font-weight', () => {
@@ -9457,11 +10469,11 @@ test('pricing and error tables apply fixed height styles to all of their data ro
   const ui = createPanelHarness(null, { language: 'en' }, {
     document: { createElement: () => ({ dataset: {}, remove() {} }), head: { append: item => styles.push(item.textContent) } },
     capabilities: { models: [
-      { modelId: 'gemini-4-neon-high' }, { modelId: 'gemini-4-neon-low' }, { modelId: 'gemini-4-argon' }, { modelId: 'Orchestrator (Neon)' }
+      { modelId: 'gemini-neon-high' }, { modelId: 'gemini-neon-low' }, { modelId: 'gemini-argon' }, { modelId: 'Orchestrator (Neon)' }
     ] }
   });
   const priceTree = ui.renderPricing({ pricing: { rates: [
-    { model: 'gemini-4-argon', input: 1, output: 2 },
+    { model: 'gemini-argon', input: 1, output: 2 },
     { model: 'gemini-3.6-flash', input: 0.5, output: 1 }
   ] } });
   const prices = ui.find(priceTree, 'agy-price-table');
@@ -10857,4 +11869,789 @@ test('accountSupportsModel and rankAutoSwitchCandidates allow paid accounts wher
     }).map(r => r.acct.id),
     ['pro-shared-argon']
   );
+});
+
+test('SubagentWorkspaceView aligns live and completed thinking, toolGroup, and bottom status durations with Antigravity native UI', () => {
+  const MockK0 = props => {
+    const trig = typeof props.trigger === 'function' ? props.trigger(Boolean(props.isActive)) : props.trigger;
+    return { type: 'native-k0', props: { 'data-testid': props.dataTestId, isActive: props.isActive }, children: [trig, ...(props.children || [])] };
+  };
+
+  // 1. Live thinking renders concise '正在思考' + thinking-elapsed in both NativeK0 and <details>
+  {
+    const nowTs = Date.now();
+    const liveWorker = {
+      sessionId: 'sub_live_think_dur',
+      role: 'Live Thinker',
+      status: 'running',
+      phase: 'thinking',
+      startedAt: nowTs - 13_500,
+      turns: [{
+        id: 't-live-think',
+        status: 'running',
+        startedAt: nowTs - 13_500,
+        steps: [{ index: 0, startedAt: nowTs - 13_500, thinking: 'Inspecting workspace state' }]
+      }]
+    };
+
+    const uiK0 = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      bindings: { k0: MockK0 },
+      k0: MockK0,
+      externalWorkers: () => ({ active: [liveWorker], recent: [] }),
+      externalWorkerDetail: () => liveWorker
+    });
+    const k0Tree = uiK0.renderSubagentWorkspace({ initialSessionId: liveWorker.sessionId, mode: 'docked' });
+    const k0Toggle = uiK0.find(k0Tree, 'agy-subws-thinking-toggle-0-0');
+    assert.ok(k0Toggle);
+    assert.ok(uiK0.collectText(k0Toggle).includes('正在思考'));
+    assert.equal(uiK0.collectText(k0Toggle).includes('正在思考…'), false);
+    const k0ThinkElapsed = uiK0.find(k0Toggle, 'thinking-elapsed');
+    assert.ok(k0ThinkElapsed, 'NativeK0 live thinking must render thinking-elapsed');
+    assert.match(uiK0.collectText(k0ThinkElapsed), /^1[34]s$/);
+
+    const uiDetails = createPanelHarness(null, { enabled: true, language: 'en', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [liveWorker], recent: [] }),
+      externalWorkerDetail: () => liveWorker
+    });
+    const detailsTree = uiDetails.renderSubagentWorkspace({ initialSessionId: liveWorker.sessionId });
+    const detailsToggle = uiDetails.find(detailsTree, 'agy-subws-thinking-toggle-0-0');
+    assert.ok(detailsToggle);
+    assert.ok(uiDetails.collectText(detailsToggle).includes('Thinking'));
+    assert.equal(uiDetails.collectText(detailsToggle).includes('Thinking…'), false);
+    const detailsThinkElapsed = uiDetails.find(detailsToggle, 'thinking-elapsed');
+    assert.ok(detailsThinkElapsed, '<details> live thinking must render thinking-elapsed');
+    assert.match(uiDetails.collectText(detailsThinkElapsed), /^1[34]s$/);
+
+    // Redundant bottom live status is suppressed when an active thinking node is already on the timeline
+    assert.equal(uiDetails.find(detailsTree, 'agy-subws-live-status'), null, 'Bottom live status must not duplicate active timeline thinking node');
+    assert.equal(uiK0.find(k0Tree, 'agy-subws-live-status'), null, 'NativeK0 bottom live status must not duplicate active timeline thinking node');
+    assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(uiDetails.collectText(detailsTree)), false);
+  }
+
+  // 2. Completed single-chunk thinking infers duration from next step / turn.finishedAt, supports >=60s format, and avoids inflating mixed thinking+toolCalls step
+  {
+    const doneThinkWorker = {
+      sessionId: 'sub_done_think_infer',
+      role: 'Completed Thinker',
+      status: 'completed',
+      phase: 'completed',
+      turns: [{
+        id: 't-done-think',
+        status: 'completed',
+        startedAt: 100_000,
+        finishedAt: 225_000,
+        steps: [
+          { startedAt: 100_000, thinking: 'Single chunk short think' },
+          { startedAt: 108_000, text: 'Intermediate reply' },
+          { startedAt: 110_000, thinking: 'Mixed step thinking', toolCalls: [{ name: 'read_file', path: 'a.js', ok: true }] },
+          { startedAt: 140_000, text: 'After tool reply' },
+          { startedAt: 150_000, thinking: 'Long final thinking' }
+        ]
+      }]
+    };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [], recent: [doneThinkWorker] }),
+      externalWorkerDetail: () => doneThinkWorker
+    });
+    let tree = ui.renderSubagentWorkspace({ initialSessionId: doneThinkWorker.sessionId });
+    assert.ok(ui.collectText(ui.find(tree, 'agy-subws-thinking-toggle-0-0')).includes('思考了 8 秒'), 'Single-chunk thinking infers 8s from next step startedAt');
+    assert.ok(ui.collectText(ui.find(tree, 'agy-subws-thinking-toggle-0-4')).includes('思考了 1m 15s'), 'Final single-chunk thinking >= 60s infers 1m 15s from turn.finishedAt');
+
+    const groupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-2');
+    assert.ok(groupToggle);
+    assert.equal(ui.collectText(ui.find(groupToggle, 'tool-group-elapsed')), '30s', 'Tool group flushed by subsequent step.text infers 30s');
+    groupToggle.props.onClick({ preventDefault() {} });
+    tree = ui.renderSubagentWorkspace({ initialSessionId: doneThinkWorker.sessionId });
+    const mixedThinkToggle = ui.find(tree, 'agy-subws-thinking-toggle-0-2');
+    assert.equal(ui.collectText(mixedThinkToggle).trim(), '思考过程', 'Mixed thinking+toolCalls step with thinkingDurationMs=0 must not inflate from next step');
+  }
+
+  // 3. Completed toolGroup shows total elapsed (1m 43s from span, and item duration sum fallback when timestamps absent)
+  {
+    const spanGroupWorker = {
+      sessionId: 'sub_done_tg_span',
+      role: 'Span Group Worker',
+      status: 'completed',
+      turns: [{
+        id: 't-tg-span',
+        status: 'completed',
+        startedAt: 100_000,
+        finishedAt: 203_000,
+        steps: [
+          { startedAt: 100_000, thinking: 'First phase' },
+          { startedAt: 120_000, toolCalls: [{ name: 'read_file', path: 'lib/native-panels.js', ok: true }] }
+        ]
+      }]
+    };
+    const uiSpan = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [], recent: [spanGroupWorker] }),
+      externalWorkerDetail: () => spanGroupWorker
+    });
+    const spanTree = uiSpan.renderSubagentWorkspace({ initialSessionId: spanGroupWorker.sessionId });
+    const spanGroup = uiSpan.find(spanTree, 'agy-subws-tool-group-toggle-0-tg-0');
+    assert.equal(uiSpan.collectText(uiSpan.find(spanGroup, 'tool-group-elapsed')), '1m 43s');
+    assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(uiSpan.collectText(spanGroup)), false);
+
+    const sumGroupWorker = {
+      sessionId: 'sub_done_tg_sum',
+      role: 'Sum Group Worker',
+      status: 'completed',
+      turns: [{
+        id: 't-tg-sum',
+        status: 'completed',
+        steps: [
+          { thinking: 'Think without timestamp', thinkingDurationMs: 2500 },
+          { toolCalls: [{ name: 'run_command', durationMs: 1800, ok: true }, { name: 'edit_file', path: 'a.js', durationMs: 1200, ok: true }] }
+        ]
+      }]
+    };
+    const uiSum = createPanelHarness(null, { enabled: true, language: 'en', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [], recent: [sumGroupWorker] }),
+      externalWorkerDetail: () => sumGroupWorker
+    });
+    const sumTree = uiSum.renderSubagentWorkspace({ initialSessionId: sumGroupWorker.sessionId });
+    const sumGroup = uiSum.find(sumTree, 'agy-subws-tool-group-toggle-0-tg-0');
+    assert.equal(uiSum.collectText(uiSum.find(sumGroup, 'tool-group-elapsed')), '5s');
+    assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(uiSum.collectText(sumGroup)), false);
+  }
+
+  // 4. Bottom live status omits agy-subws-live-elapsed when no startedAt is present, supports session.runStartedAt fallback, and hides when switching to a session with a live toolGroup
+  {
+    const nowTs = Date.now();
+    let liveWorker = {
+      sessionId: 'sub_live_status_fallback',
+      role: 'Status Worker',
+      status: 'running',
+      phase: 'tool',
+      turns: [{ prompt: 'No timestamps', steps: [] }]
+    };
+    const liveToolWorker = {
+      sessionId: 'sub_live_tool_step',
+      role: 'Live Tool Worker',
+      status: 'running',
+      phase: 'tool',
+      turns: [{
+        id: 't-live-tool',
+        prompt: 'Inspect file',
+        status: 'running',
+        steps: [{ startedAt: nowTs - 2000, toolCalls: [{ name: 'read_file', path: 'lib/native-panels.js', status: 'running', ok: null }] }]
+      }]
+    };
+    const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      externalWorkers: () => ({ active: [liveWorker, liveToolWorker], recent: [] }),
+      externalWorkerDetail: id => (id === liveToolWorker.sessionId ? liveToolWorker : liveWorker)
+    });
+    let tree = ui.renderSubagentWorkspace({ initialSessionId: liveWorker.sessionId });
+    assert.equal(ui.find(tree, 'agy-subws-live-elapsed'), null);
+    assert.equal(ui.collectText(ui.find(tree, 'agy-subws-live-status')).trim(), '正在执行工具…');
+
+    liveWorker = { ...liveWorker, runStartedAt: nowTs - 7_500 };
+    ui.unmountComponent('subagent-workspace');
+    tree = ui.renderSubagentWorkspace({ initialSessionId: liveWorker.sessionId });
+    const elapsedEl = ui.find(tree, 'agy-subws-live-elapsed');
+    assert.ok(elapsedEl);
+    assert.match(ui.collectText(elapsedEl), /^[78]s$/);
+    assert.ok(ui.find(tree, 'agy-subws-live-status'));
+
+    // Switching from a session with steps: [] (shows agy-subws-live-status) to a session with a live toolGroup hides agy-subws-live-status
+    ui.find(tree, 'agy-subws-side-row-sub_live_tool_step').props.onClick();
+    tree = ui.renderSubagentWorkspace({ initialSessionId: liveWorker.sessionId });
+    assert.ok(ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0'));
+    assert.equal(ui.find(tree, 'agy-subws-live-status'), null, 'Bottom live status hides once timeline shows an active toolGroup');
+  }
+});
+
+test('Subagent tool groups and rows replicate native main-UI counted summaries, natural-language verbs, Markdown badge, line ranges, exit codes, and running progressives', () => {
+  // 1. Completed session with OMP short names (read, glob, grep, bash, edit, write) + AGY read_file + failed command
+  const doneWorker = {
+    sessionId: 'sub_native_tool_rows_done',
+    role: 'Native Row Polish Worker',
+    status: 'completed',
+    turns: [{
+      id: 't-done-polish',
+      status: 'completed',
+      steps: [{
+        startedAt: 1000,
+        toolCalls: [
+          { name: 'read_file', args: { Path: 'docs/GEMINI.md', StartLine: 1, EndLine: 56 }, ok: true, durationMs: 120 },
+          { name: 'read', args: { path: 'src/app.js', offset: 10, limit: 21 }, ok: true, durationMs: 90 },
+          { name: 'glob', args: { pattern: '*.mjs', path: 'lib' }, ok: true, durationMs: 80 },
+          { name: 'grep', args: { query: 'renderToolCall', path: 'lib/native-panels.js' }, ok: true, durationMs: 110 },
+          { name: 'bash', args: { command: 'pwsh.exe -Command "npm test"' }, summary: 'exit 1', ok: false, durationMs: 1500 },
+          { name: 'edit', args: { file_path: 'src/app.js', start_line: 12, end_line: 20 }, added: 4, removed: 2, ok: true, durationMs: 60 },
+          { name: 'write', args: { target_file: 'notes/CHANGELOG.md' }, added: 15, removed: 0, ok: true, durationMs: 50 }
+        ]
+      }]
+    }]
+  };
+  const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    externalWorkers: () => ({ active: [], recent: [doneWorker] }),
+    externalWorkerDetail: () => doneWorker
+  });
+  let tree = ui.renderSubagentWorkspace({ initialSessionId: doneWorker.sessionId });
+  const groupToggle = ui.find(tree, 'agy-subws-tool-group-toggle-0-tg-0');
+  const groupText = ui.collectText(groupToggle);
+  assert.ok(groupText.includes('已探索 4 个文件，运行 1 条命令，编辑 2 个文件'), `Unexpected OMP counted group label: ${groupText}`);
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(groupText), false);
+
+  groupToggle.props.onClick({ preventDefault() {} });
+  tree = ui.renderSubagentWorkspace({ initialSessionId: doneWorker.sessionId });
+  const list = ui.find(tree, 'agy-subws-tool-group-list-0-tg-0');
+  assert.ok(list);
+
+  // read_file on GEMINI.md with StartLine/EndLine -> 已分析 + M↓ markdown SVG + GEMINI.md + #L1-56
+  const mdRow = ui.find(list, 'agy-subws-tool-0-0-0');
+  assert.equal(mdRow.props['data-tool-name'], 'read_file');
+  const mdRowText = ui.collectText(mdRow);
+  assert.ok(mdRowText.includes('已分析'));
+  assert.ok(mdRowText.includes('GEMINI.md'));
+  assert.ok(mdRowText.includes('#L1-56'));
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(mdRowText), false);
+  const mdSvg = ui.findAll(mdRow, n => n.type === 'svg' && n.props?.['data-icon'] === 'markdown');
+  assert.equal(mdSvg.length, 1, 'Markdown file renders compact M↓ SVG icon');
+
+  // OMP read with offset/limit -> 已分析 + app.js + #L10-30
+  const ompReadRow = ui.find(list, 'agy-subws-tool-0-0-1');
+  const ompReadText = ui.collectText(ompReadRow);
+  assert.ok(ompReadText.includes('已分析'));
+  assert.ok(ompReadText.includes('app.js'));
+  assert.ok(ompReadText.includes('#L10-30'));
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(ompReadText), false);
+
+  // glob & grep -> 已搜索
+  const globText = ui.collectText(ui.find(list, 'agy-subws-tool-0-0-2'));
+  assert.ok(globText.includes('已搜索'));
+  assert.ok(globText.includes('*.mjs in lib'));
+  const grepText = ui.collectText(ui.find(list, 'agy-subws-tool-0-0-3'));
+  assert.ok(grepText.includes('已搜索'));
+  assert.ok(grepText.includes('renderToolCall in native-panels.js'));
+
+  // Failed bash command -> 已运行 + npm test + Exited with code 1
+  const bashRow = ui.find(list, 'agy-subws-tool-0-0-4');
+  assert.equal(bashRow.props['data-ok'], 'false');
+  const bashText = ui.collectText(bashRow);
+  assert.ok(bashText.includes('已运行'));
+  assert.ok(bashText.includes('npm test'));
+  assert.ok(bashText.includes('Exited with code 1'));
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(bashText), false);
+
+  // edit & write -> 已编辑 + line range / Markdown icon
+  const editText = ui.collectText(ui.find(list, 'agy-subws-tool-0-0-5'));
+  assert.ok(editText.includes('已编辑'));
+  assert.ok(editText.includes('app.js'));
+  assert.ok(editText.includes('#L12-20'));
+  const writeRow = ui.find(list, 'agy-subws-tool-0-0-6');
+  const writeText = ui.collectText(writeRow);
+  assert.ok(writeText.includes('已编辑'));
+  assert.ok(writeText.includes('CHANGELOG.md'));
+  assert.equal(ui.findAll(writeRow, n => n.type === 'svg' && n.props?.['data-icon'] === 'markdown').length, 1);
+  ui.unmountComponent('subagent-workspace');
+
+  // 2. Running tool calls render progressive verbs (正在分析 / 正在运行 / 正在编辑)
+  const liveWorker = {
+    sessionId: 'sub_native_tool_rows_live',
+    role: 'Live Row Worker',
+    status: 'running',
+    phase: 'tool',
+    turns: [{
+      id: 't-live-polish',
+      status: 'running',
+      steps: [{
+        startedAt: Date.now() - 2000,
+        toolCalls: [
+          { name: 'read', args: { path: 'README.md' }, status: 'running', ok: null },
+          { name: 'bash', args: { command: 'npm run lint' }, status: 'running', ok: null },
+          { name: 'edit', args: { path: 'lib/native-panels.js' }, status: 'running', ok: null }
+        ]
+      }]
+    }]
+  };
+  const liveUi = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    externalWorkers: () => ({ active: [liveWorker], recent: [] }),
+    externalWorkerDetail: () => liveWorker
+  });
+  const liveTree = liveUi.renderSubagentWorkspace({ initialSessionId: liveWorker.sessionId });
+  const liveList = liveUi.find(liveTree, 'agy-subws-tool-group-list-0-tg-0');
+  assert.ok(liveUi.collectText(liveUi.find(liveList, 'agy-subws-tool-0-0-0')).includes('正在分析'));
+  assert.ok(liveUi.collectText(liveUi.find(liveList, 'agy-subws-tool-0-0-1')).includes('正在运行'));
+  assert.ok(liveUi.collectText(liveUi.find(liveList, 'agy-subws-tool-0-0-2')).includes('正在编辑'));
+  liveUi.unmountComponent('subagent-workspace');
+});
+
+test('sidebarQuotaPanel decouples read-only sidebar quota popover from multiAccount and autoSwitchAccount', async () => {
+  const now = Date.now();
+  const changes = [];
+  const refreshed = [];
+  const openedTabs = [];
+  let settingsOpened = 0;
+  let historyLoads = 0;
+  const snapshots = {
+    'alice@example.com': {
+      email: 'alice@example.com',
+      observedAt: now - 30_000,
+      groups: [
+        { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.85, resetTimeMs: now + 3600_000 }, { bucketId: 'g-w', window: 'weekly', remainingFraction: 0.62, resetTimeMs: now + 3 * 86400_000 }] }
+      ]
+    },
+    'bob@example.com': {
+      email: 'bob@example.com',
+      observedAt: now - 180_000,
+      groups: [
+        { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.9, resetTimeMs: now + 3600_000 }, { bucketId: 'g-w', window: 'weekly', remainingFraction: 0.44, resetTimeMs: now + 4 * 86400_000 }] }
+      ]
+    },
+    'carol@example.com': {
+      email: 'carol@example.com',
+      observedAt: now - 90_000,
+      groups: [
+        { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.5, resetTimeMs: now + 3600_000 }, { bucketId: 'g-w', window: 'weekly', remainingFraction: 0.78, resetTimeMs: now + 5 * 86400_000 }] }
+      ]
+    }
+  };
+  const liveAccount = {
+    groups: [
+      { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.91, resetTimeMs: now + 3600_000 }, { bucketId: 'g-w', window: 'weekly', remainingFraction: 0.66, resetTimeMs: now + 3 * 86400_000 }] }
+    ]
+  };
+
+  // 1. Both multiAccount and sidebarQuotaPanel OFF -> switcher hidden, Settings exposes sidebarQuotaPanel
+  const offUi = createPanelHarness(null, { multiAccount: false, sidebarQuotaPanel: false, language: 'zh-CN' }, { onChange: p => changes.push(p) });
+  assert.equal(offUi.renderSwitcher(), null);
+  let settingsTree = offUi.renderSettings();
+  offUi.find(settingsTree, 'agy-settings-cat-accounts').props.onClick();
+  settingsTree = offUi.renderSettings();
+  assert.ok(offUi.find(settingsTree, 'agy-setting-sidebarQuotaPanel'));
+  assert.equal(offUi.find(settingsTree, 'agy-setting-accountSwitcher'), null);
+  assert.equal(offUi.find(settingsTree, 'agy-setting-autoSwitchAccount'), null);
+  offUi.find(settingsTree, 'agy-setting-sidebarQuotaPanel').props.onCheckedChange(true);
+  assert.deepEqual({ ...changes.at(-1) }, { sidebarQuotaPanel: true });
+
+  // 2. multiAccount OFF + sidebarQuotaPanel ON -> read-only popover renders live + offline snapshots sorted by observedAt
+  const effects = [];
+  const roUi = createPanelHarness(
+    { activeId: 'ignored-when-readonly', accounts: [{ id: 'stale-acct', email: 'stale@example.com', alias: '旧账号' }] },
+    { multiAccount: false, sidebarQuotaPanel: true, accountQuotaWindow: 'weekly', language: 'zh-CN' },
+    {
+      useEffect: fn => effects.push(fn),
+      account: liveAccount,
+      accountFetchedAt: now - 5_000,
+      quotaSnapshots: snapshots,
+      onLoadQuotaHistory: () => { historyLoads++; },
+      onRefreshQuotas: id => { refreshed.push(id); },
+      onOpenManagementTab: tab => { openedTabs.push(tab); },
+      onOpenSettings: () => { settingsOpened++; },
+      onChange: p => changes.push(p)
+    }
+  );
+  let swTree = roUi.renderSwitcher();
+  const trigger = roUi.find(swTree, 'agy-account-switcher-trigger');
+  assert.ok(trigger);
+  assert.ok(roUi.collectText(trigger).includes('Alice Chen'));
+  trigger.props.onClick();
+  swTree = roUi.renderSwitcher();
+  effects.splice(0).forEach(fn => fn());
+  assert.ok(historyLoads >= 1);
+
+  const popover = roUi.find(swTree, 'agy-account-popover');
+  assert.ok(popover);
+  assert.equal(roUi.findAll(popover, n => n.props?.['data-readonly'] === 'true').length >= 1, true);
+  assert.equal(roUi.find(popover, 'agy-account-add-quick'), null);
+  assert.equal(roUi.find(swTree, 'agy-account-switch-dialog'), null);
+  assert.equal(roUi.find(swTree, 'agy-account-row-stale-acct'), null);
+
+  // Order: live current first, then carol (-90s), then bob (-180s)
+  const rows = roUi.findAll(popover, n => typeof n.props?.['data-testid'] === 'string' && n.props['data-testid'].startsWith('agy-account-row-'));
+  assert.deepEqual(rows.map(r => r.props['data-testid']), [
+    'agy-account-row-live-current',
+    'agy-account-row-offline:carol@example.com',
+    'agy-account-row-offline:bob@example.com'
+  ]);
+  for (const row of rows) {
+    assert.equal(row.type, 'div');
+    assert.equal(row.props['data-readonly'], 'true');
+    assert.equal(row.props.onClick, undefined);
+  }
+  const popText = roUi.collectText(popover);
+  assert.ok(popText.includes('66%'));
+  assert.ok(popText.includes('78%'));
+  assert.ok(popText.includes('44%'));
+  assert.ok(popText.includes('观测于 '));
+  assert.ok(popText.includes('查看额度详情'));
+
+  roUi.find(popover, 'agy-popover-refresh-quotas').props.onClick();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(refreshed, ['']);
+  roUi.find(popover, 'agy-account-open-manager').props.onClick();
+  roUi.find(popover, 'agy-account-open-settings').props.onClick();
+  assert.deepEqual(openedTabs, ['quota']);
+  assert.equal(settingsOpened, 1);
+
+  // 3. multiAccount ON still allows switching while keeping autoSwitchAccount OFF
+  const switchOnlyUi = createPanelHarness(
+    { activeId: 'a1', accounts: [{ id: 'a1', email: 'alice@example.com', name: 'Alice', hasCredential: true }] },
+    { multiAccount: true, accountSwitcher: true, autoSwitchAccount: false, language: 'zh-CN' }
+  );
+  let multiSettings = switchOnlyUi.renderSettings();
+  switchOnlyUi.find(multiSettings, 'agy-settings-cat-accounts').props.onClick();
+  multiSettings = switchOnlyUi.renderSettings();
+  assert.equal(switchOnlyUi.find(multiSettings, 'agy-setting-sidebarQuotaPanel'), null);
+  assert.ok(switchOnlyUi.find(multiSettings, 'agy-setting-accountSwitcher'));
+  assert.equal(switchOnlyUi.find(multiSettings, 'agy-setting-autoSwitchAccount').props.checked, false);
+});
+
+test('unconfigured AiModelRow pickers stay clickable and let users add or edit custom providers in place (including from search)', async () => {
+  const changes = [];
+  let providers = [];
+  const savedProviders = [];
+  const ui = createPanelHarness(
+    null,
+    {
+      enabled: true,
+      language: 'zh-CN',
+      betaComposerPredict: true,
+      betaPromptEnhance: true,
+      betaThinkingEngine: 'ai',
+      betaAiModel: '',
+      betaAiPredictModel: '',
+      betaAiEnhanceModel: '',
+      betaAiTranslateModel: ''
+    },
+    {
+      onChange: patch => changes.push(patch),
+      betaProviders: () => providers,
+      betaProvidersList: async () => ({ ok: true, providers }),
+      betaProviderSave: async payload => {
+        const saved = {
+          id: payload.id || `prov-${savedProviders.length + 1}`,
+          name: payload.name,
+          protocol: payload.protocol,
+          baseUrl: payload.baseUrl,
+          apiKey: payload.apiKey,
+          enableProviderWebSearch: payload.enableProviderWebSearch !== false,
+          models: payload.models || []
+        };
+        savedProviders.push(saved);
+        providers = providers.some(p => p.id === saved.id)
+          ? providers.map(p => p.id === saved.id ? saved : p)
+          : [...providers, saved];
+        return { ok: true, provider: saved, providers };
+      }
+    }
+  );
+
+  // 1. In Advanced tab with 0 providers: enhance/predict/translate/default triggers are all enabled
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = ui.renderSettings();
+  for (const slot of ['predict', 'enhance', 'translate', 'default']) {
+    const trigger = ui.find(tree, `agy-model-assign-trigger-${slot}`);
+    assert.ok(trigger, `Expected trigger for ${slot}`);
+    assert.equal(trigger.props.disabled, false, `${slot} trigger must not be disabled when unconfigured`);
+  }
+
+  // 2. Also works directly via Settings Search where BetaCustomAiSection is hidden
+  ui.find(tree, 'agy-settings-search').props.onChange({ target: { value: '提示词增强模型' } });
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-ai-providers-section'), null);
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  tree = ui.renderSettings();
+  const emptyPicker = ui.find(tree, 'agy-model-assign-picker-enhance');
+  assert.ok(emptyPicker);
+  assert.ok(ui.find(emptyPicker, 'agy-model-picker-no-providers'));
+  assert.equal(ui.find(emptyPicker, 'agy-model-assign-follow-enhance'), null);
+
+  // Clicking "添加供应商" opens AiProviderModal in place
+  ui.find(emptyPicker, 'agy-model-picker-add-provider').props.onClick();
+  tree = ui.renderSettings();
+  const modal = ui.find(tree, 'agy-ai-provider-modal');
+  assert.ok(modal);
+  ui.find(modal, 'agy-provider-name').props.onChange({ target: { value: 'Empty First' } });
+  ui.find(modal, 'agy-provider-base-url').props.onChange({ target: { value: 'https://api.example.com/v1' } });
+  ui.find(modal, 'agy-provider-api-key').props.onChange({ target: { value: 'sk-test-123' } });
+  // Save without models first to verify the "provider has 0 models -> Configure models" path
+  tree = ui.renderSettings();
+  await ui.findAll(ui.find(tree, 'agy-ai-provider-modal'), n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} });
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-ai-provider-modal'), null);
+
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  tree = ui.renderSettings();
+  const noModelsPicker = ui.find(tree, 'agy-model-assign-picker-enhance');
+  assert.ok(ui.find(noModelsPicker, 'agy-model-picker-no-models'));
+  ui.find(noModelsPicker, 'agy-model-picker-edit-provider').props.onClick();
+  tree = ui.renderSettings();
+  const editModal = ui.find(tree, 'agy-ai-provider-modal');
+  assert.ok(editModal);
+  assert.equal(ui.find(editModal, 'agy-provider-name').props.value, 'Empty First');
+  ui.find(editModal, 'agy-provider-models').props.onChange({ target: { value: 'gpt-4o-mini' } });
+  tree = ui.renderSettings();
+  await ui.findAll(ui.find(tree, 'agy-ai-provider-modal'), n => n.type === 'form')[0].props.onSubmit({ preventDefault() {} });
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-ai-provider-modal'), null);
+
+  // Now the enhance picker lists the newly configured model and selects it cleanly
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  tree = ui.renderSettings();
+  const readyPicker = ui.find(tree, 'agy-model-assign-picker-enhance');
+  assert.ok(ui.find(readyPicker, 'agy-model-picker-add-provider-btn'));
+  const opt = ui.find(readyPicker, 'agy-model-assign-option-enhance');
+  assert.equal(opt.props['data-model-ref'], 'prov-1::gpt-4o-mini');
+  opt.props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { betaAiEnhanceModel: 'prov-1::gpt-4o-mini' });
+});
+
+test('PR #738: read-only AccountSwitcher renders avatar, alias, name, and plan badge from enriched snapshots and capabilities', () => {
+  const now = Date.now();
+  const snapshots = {
+    'alice@example.com': {
+      email: 'alice@example.com',
+      name: 'Alice Snapshot',
+      alias: '主力号',
+      avatarUrl: 'https://lh3.googleusercontent.com/a/alice-snap',
+      tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' },
+      observedAt: now - 30_000,
+      groups: [
+        { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.88, resetTimeMs: now + 3600_000 }] }
+      ]
+    },
+    'bob@example.com': {
+      email: 'bob@example.com',
+      name: 'Bob Pro',
+      alias: '备用B',
+      avatarUrl: 'https://lh3.googleusercontent.com/a/bob-snap',
+      tier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+      observedAt: now - 90_000,
+      groups: [
+        { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.72, resetTimeMs: now + 3600_000 }] }
+      ]
+    }
+  };
+  let historyLoads = 0;
+  const effects = [];
+  const ui = createPanelHarness(
+    null,
+    { multiAccount: false, sidebarQuotaPanel: true, accountQuotaWindow: '5h', language: 'zh-CN' },
+    {
+      useEffect: fn => effects.push(fn),
+      capabilities: { email: 'alice@example.com', name: '', avatarUrl: '', plan: '', planId: '' },
+      quotaSnapshots: snapshots,
+      onLoadQuotaHistory: () => { historyLoads++; }
+    }
+  );
+  let tree = ui.renderSwitcher();
+  const trigger = ui.find(tree, 'agy-account-switcher-trigger');
+  assert.ok(ui.collectText(trigger).includes('Alice Snapshot'));
+  assert.ok(ui.collectText(trigger).includes('主力号'));
+  assert.ok(ui.collectText(trigger).includes('Ultra'));
+  const triggerImg = ui.findAll(trigger, n => n.type === 'img')[0];
+  assert.equal(triggerImg?.props?.src, 'https://lh3.googleusercontent.com/a/alice-snap');
+
+  trigger.props.onClick();
+  tree = ui.renderSwitcher();
+  const bobRow = ui.find(tree, 'agy-account-row-offline:bob@example.com');
+  assert.ok(bobRow);
+  assert.ok(ui.collectText(bobRow).includes('Bob Pro'));
+  assert.ok(ui.collectText(bobRow).includes('备用B'));
+  assert.ok(ui.collectText(bobRow).includes('Pro'));
+  const bobImg = ui.findAll(bobRow, n => n.type === 'img')[0];
+  assert.equal(bobImg?.props?.src, 'https://lh3.googleusercontent.com/a/bob-snap');
+  assert.equal(historyLoads, 0);
+});
+
+test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI provider detection, fill, and import', async () => {
+  const changes = [];
+  let providers = [];
+  let detectCalls = 0;
+  const savedPayloads = [];
+  const detectedList = [
+    {
+      id: 'magpie',
+      name: 'Magpie',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      models: ['workbuddy-ai/deepseek-v4.1-flash'],
+      modelMeta: { 'workbuddy-ai/deepseek-v4.1-flash': { contextWindow: 1000000 } },
+      needsAuth: false,
+      latencyMs: 5
+    },
+    {
+      id: 'lm-studio',
+      name: 'LM Studio',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      models: [],
+      modelMeta: {},
+      needsAuth: true,
+      latencyMs: 8
+    },
+    {
+      id: 'ollama',
+      name: 'Ollama',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      models: ['qwen2.5-coder:7b'],
+      modelMeta: {},
+      needsAuth: false,
+      latencyMs: 6
+    }
+  ];
+
+  const ui = createPanelHarness(
+    null,
+    { enabled: true, language: 'zh-CN', betaPromptEnhance: true, betaAiModel: '', betaAiEnhanceModel: '' },
+    {
+      onChange: patch => changes.push(patch),
+      betaProviders: () => providers,
+      betaProvidersList: async () => ({ ok: true, providers }),
+      betaDetectLocalProviders: async () => { detectCalls++; return { ok: true, providers: detectedList }; },
+      betaProviderSave: async payload => {
+        savedPayloads.push(payload);
+        const saved = {
+          id: `prov-local-${savedPayloads.length}`,
+          name: payload.name,
+          protocol: payload.protocol,
+          baseUrl: payload.baseUrl,
+          apiKey: payload.apiKey || '',
+          enableProviderWebSearch: payload.enableProviderWebSearch !== false,
+          models: payload.models || [],
+          ...(payload.modelMeta ? { modelMeta: payload.modelMeta } : {})
+        };
+        providers = [...providers, saved];
+        return { ok: true, provider: saved, providers };
+      }
+    }
+  );
+
+  // 1. UnifiedModelPicker empty state -> detect -> Import & select single-model Magpie
+  let tree = ui.renderSettings();
+  ui.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  tree = ui.renderSettings();
+  const emptyPicker = ui.find(tree, 'agy-model-assign-picker-enhance');
+  assert.ok(ui.find(emptyPicker, 'agy-model-picker-detect-local'));
+  await ui.find(emptyPicker, 'agy-model-picker-detect-local').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(detectCalls, 1);
+  assert.ok(ui.find(tree, 'agy-model-picker-detected-item-magpie'));
+  assert.ok(ui.find(tree, 'agy-model-picker-prefill-lm-studio'));
+
+  await ui.find(tree, 'agy-model-picker-import-magpie').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(savedPayloads.length, 1);
+  assert.equal(savedPayloads[0].baseUrl, 'http://127.0.0.1:3425/v1');
+  assert.deepEqual({ ...changes.at(-1) }, { betaAiEnhanceModel: 'prov-local-1::workbuddy-ai/deepseek-v4.1-flash' });
+
+  // 2. BetaCustomAiSection detect button -> opens modal and populates detected list on manual click
+  ui.find(tree, 'agy-ai-provider-detect').props.onClick();
+  tree = ui.renderSettings();
+  const modal = ui.find(tree, 'agy-ai-provider-modal');
+  assert.ok(modal);
+  await ui.find(modal, 'agy-provider-detect-local').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.ok(ui.find(tree, 'agy-provider-detected-list'));
+  ui.find(tree, 'agy-provider-detected-fill-lm-studio').props.onClick();
+  tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-provider-name').props.value, 'LM Studio');
+  assert.equal(ui.find(tree, 'agy-provider-base-url').props.value, 'http://127.0.0.1:1234/v1');
+  // Already-configured Magpie must NOT offer an active one-click import button that creates duplicates
+  assert.equal(ui.find(tree, 'agy-provider-detected-import-magpie'), null);
+  const configuredBtn = ui.find(tree, 'agy-provider-detected-configured-magpie');
+  assert.ok(configuredBtn);
+  assert.equal(configuredBtn.props.disabled, true);
+  assert.equal(ui.collectText(configuredBtn), '已配置');
+  // Unconfigured Ollama still offers one-click import
+  assert.ok(ui.find(tree, 'agy-provider-detected-import-ollama'));
+});
+
+test('SSH remote windows hide local AI provider detection controls and handle SSH_UNSUPPORTED responses cleanly', async () => {
+  const sshUi = createPanelHarness(
+    null,
+    { enabled: true, language: 'zh-CN', betaPromptEnhance: true, betaAiModel: '', betaAiEnhanceModel: '' },
+    {
+      isRemoteSsh: true,
+      betaProviders: () => [],
+      betaProvidersList: async () => ({ ok: true, providers: [] }),
+      betaDetectLocalProviders: async () => ({ ok: false, code: 'SSH_UNSUPPORTED', providers: [] })
+    }
+  );
+  let tree = sshUi.renderSettings();
+  sshUi.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = sshUi.renderSettings();
+  assert.equal(sshUi.find(tree, 'agy-ai-provider-detect'), null);
+
+  sshUi.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  tree = sshUi.renderSettings();
+  const picker = sshUi.find(tree, 'agy-model-assign-picker-enhance');
+  assert.equal(sshUi.find(picker, 'agy-model-picker-detect-local'), null);
+
+  sshUi.find(tree, 'agy-ai-provider-add').props.onClick();
+  tree = sshUi.renderSettings();
+  const modal = sshUi.find(tree, 'agy-ai-provider-modal');
+  assert.ok(modal);
+  assert.equal(sshUi.find(modal, 'agy-provider-detect-local'), null);
+
+  // Even if the renderer hasn't flagged SSH yet and receives SSH_UNSUPPORTED from host, feedback is clean and non-error
+  const fallbackUi = createPanelHarness(
+    null,
+    { enabled: true, language: 'en', betaPromptEnhance: true, betaAiModel: '', betaAiEnhanceModel: '' },
+    {
+      isRemoteSsh: false,
+      betaProviders: () => [],
+      betaProvidersList: async () => ({ ok: true, providers: [] }),
+      betaDetectLocalProviders: async () => ({ ok: false, code: 'SSH_UNSUPPORTED', providers: [] })
+    }
+  );
+  tree = fallbackUi.renderSettings();
+  fallbackUi.find(tree, 'agy-settings-cat-beta').props.onClick();
+  tree = fallbackUi.renderSettings();
+  fallbackUi.find(tree, 'agy-ai-provider-add').props.onClick();
+  tree = fallbackUi.renderSettings();
+  await fallbackUi.find(tree, 'agy-provider-detect-local').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = fallbackUi.renderSettings();
+  const fb = fallbackUi.find(tree, 'agy-provider-feedback');
+  assert.ok(fb);
+  assert.equal(fb.props['data-tone'], 'info');
+  assert.match(fallbackUi.collectText(fb), /unavailable in SSH remote windows/);
+});
+
+test('Issue #833: auto-switch matches orchestrators, ignores disabled models, and falls back to quota for external models', async () => {
+  const { accountSupportsModel, rankAutoSwitchCandidates, resolveModelQuotaGroup } = await import('../lib/account-helpers.mjs');
+  const groups = [
+    { displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.9 }] },
+    { displayName: 'Claude and GPT models', buckets: [{ bucketId: '3p-5h', window: '5h', remainingFraction: 0.9 }] }
+  ];
+  const account = (id, availableModels, tier = 'Google AI Pro') => ({ id, email: `${id}@example.com`, hasCredential: true, tier: { name: tier }, groups, availableModels });
+  const pro = account('pro', ['gemini-4-neon-high', 'gemini-4-carbon-high', 'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator', 'claude-opus-5-5-high']);
+  const trial = account('trial', ['gemini-4-hydrogen-high', 'gemini-4-neon-disabled', 'gemini-4-carbon-disabled', 'gemini-pro-orchestrator-neon-disabled', 'claude-opus-5-5-disabled']);
+  const carbonOnly = account('carbon', ['gemini-4-neon-high', 'gemini-4-carbon-high', 'gemini-pro-orchestrator']);
+  const free = account('free', undefined, 'Free');
+
+  for (const model of ['Orchestrator (Neon)', 'Orchestrator (Carbon)', 'Orchestrator']) {
+    assert.equal(resolveModelQuotaGroup(model), 'gemini', model);
+    assert.equal(accountSupportsModel(pro, model, 'gemini'), true, model);
+    assert.equal(accountSupportsModel(trial, model, 'gemini'), false, model);
+    assert.equal(accountSupportsModel(free, model, 'gemini'), false, model);
+  }
+  assert.equal(accountSupportsModel(carbonOnly, 'Orchestrator (Carbon)', 'gemini'), true);
+  assert.equal(accountSupportsModel(carbonOnly, 'Orchestrator (Neon)', 'gemini'), false);
+  for (const model of ['Gemini Neon (High)', 'Gemini 4 Carbon (High)', 'Claude Opus 5.5']) {
+    assert.equal(accountSupportsModel(pro, model), true, model);
+    assert.equal(accountSupportsModel(trial, model), false, model);
+  }
+  assert.equal(accountSupportsModel(trial, 'Gemini Hydrogen (High)', 'gemini'), true);
+  // A list with only disabled models supports none of them.
+  assert.equal(accountSupportsModel(account('none', ['gemini-4-neon-disabled']), 'Gemini Neon (High)', 'gemini'), false);
+
+  const rank = (activeModel, options = {}) => rankAutoSwitchCandidates([{ ...pro, id: 'active' }, pro, trial], 'active', 'gemini', Date.now(), 0.05, { activeModel, ...options }).map(row => row.acct.id);
+  assert.deepEqual(rank('Orchestrator (Neon)'), ['pro']);
+  assert.deepEqual(rank('Orchestrator (Neon)', { autoSwitchQuotaGroup: 'active' }), ['pro']);
+  assert.deepEqual(rank('Gemini Neon (High)'), ['pro']);
+  assert.deepEqual(rank('DeepSeek V4').sort(), ['pro', 'trial']);
 });
