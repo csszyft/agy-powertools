@@ -327,6 +327,16 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.21.0-beta.26
+
+**Correcciones**
+- **accounts** Se corrige que el cambio automático de cuenta no se activara cuando la cuota estaba agotada pero aún se mostraba un pequeño resto. Ahora se encuentran cuentas candidatas para Orchestrator (Neon / Carbon) y modelos de proveedores personalizados, y se omiten las cuentas sin el modelo actual (#833)
+- **auto-allow** Se corrige que la autorización automática de permisos no funcionara cuando Antigravity usa su propia interfaz en un idioma distinto del inglés (#840)
+- **providers** Se corrige el rechazo de las solicitudes a CommandCode por falta del identificador de sesión (#839)
+- **updates** Las actualizaciones automáticas se aplazan mientras haya subagentes externos en ejecución, para no interrumpir su trabajo (PR #844)
+- **install** Se corrigen los fallos de instalación y actualización cuando `.gemini` está en una unidad exFAT (#843)
+- **git** Se corrige que las ramas con el mismo nombre que una etiqueta aparecieran mal en la lista del cuadro de entrada y no se pudiera cambiar a ellas (PR #834)
+
 ### v2.21.0-beta.25
 
 **Correcciones**
@@ -347,15 +357,15 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **remote-control** Se corrige la falta de contexto, velocidad y uso en conversaciones largas de Remote Control. En conversaciones extremadamente largas aún pueden no mostrarse (PR #810)
 - **quota** Se corrige que los registros de cuota semanal de distintas cuentas se afectaran entre sí cuando el modo multicuenta está desactivado y no se puede leer el correo de la cuenta (#814)
 
+<details>
+<summary>v2.21.0-beta.23 / v2.20.0</summary>
+
 ### v2.21.0-beta.23
 
 **Correcciones**
 - **compat** Adaptación a la nueva estructura de filas de ajustes en Antigravity 2.43.0 para corregir el bloqueo por compatibilidad al iniciar el plugin tras actualizar (#817, #819, PR #812)
 - **i18n** Compatibilidad con la interfaz multilingüe oficial de Antigravity 2.42+ / 2.43.0 para estilos de grupos laterales, menú contextual, copiar solo la respuesta final, estado en vivo y etiquetas de duración en turco (PR #821)
 - **subagents** Corrección de la validación de rutas relativas de imágenes en macOS cuando el espacio de trabajo está en un directorio con enlace simbólico
-
-<details>
-<summary>v2.21.0-beta.22 / v2.20.0</summary>
 
 ### v2.21.0-beta.22
 

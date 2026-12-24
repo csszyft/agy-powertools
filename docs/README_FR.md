@@ -327,6 +327,16 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.21.0-beta.26
+
+**Corrections**
+- **accounts** Correction du changement automatique de compte qui ne se déclenchait pas lorsque le quota était épuisé mais qu'un faible reste s'affichait encore. Les comptes candidats sont désormais trouvés pour Orchestrator (Neon / Carbon) et les modèles de fournisseurs personnalisés, et les comptes sans le modèle actuel sont ignorés (#833)
+- **auto-allow** Correction de l'autorisation automatique des demandes de permission, inactive lorsque Antigravity utilise sa propre interface dans une autre langue que l'anglais (#840)
+- **providers** Correction du rejet des requêtes CommandCode dû à l'absence d'identifiant de session (#839)
+- **updates** Report des mises à jour automatiques tant que des sous-agents externes sont en cours, afin de ne plus interrompre leur travail (PR #844)
+- **install** Correction de l'échec des installations et mises à jour lorsque `.gemini` se trouve sur un disque exFAT (#843)
+- **git** Correction de l'affichage et du changement de branche dans la zone de saisie lorsqu'une branche porte le même nom qu'une étiquette (PR #834)
+
 ### v2.21.0-beta.25
 
 **Corrections**
@@ -347,15 +357,15 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **remote-control** Correction de l'absence du contexte, de la vitesse et de l'utilisation dans les longues conversations Remote Control. Ils peuvent encore manquer dans les conversations extrêmement longues (PR #810)
 - **quota** Correction des enregistrements de quota hebdomadaire de comptes différents qui s'influençaient lorsque le mode multicompte est désactivé et que l'e-mail du compte est indisponible (#814)
 
+<details>
+<summary>v2.21.0-beta.23 / v2.20.0</summary>
+
 ### v2.21.0-beta.23
 
 **Corrections**
 - **compat** Prise en charge de la nouvelle structure des lignes de paramètres dans Antigravity 2.43.0, corrigeant le blocage de compatibilité qui empêchait le chargement du plugin après la mise à jour (#817, #819, PR #812)
 - **i18n** Compatibilité avec l'interface multilingue officielle d'Antigravity 2.42+ / 2.43.0 pour le style des groupes de la barre latérale, le menu contextuel, la copie de la réponse finale seule, l'état en direct et les libellés de durée en turc (PR #821)
 - **subagents** Correction de la validation des chemins relatifs d'images sous macOS lorsque l'espace de travail se trouve dans un répertoire lié par lien symbolique
-
-<details>
-<summary>v2.21.0-beta.22 / v2.20.0</summary>
 
 ### v2.21.0-beta.22
 

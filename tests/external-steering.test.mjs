@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1230,4 +1231,22 @@ test('steering module and helper surfaces never use forbidden middle dots or per
     assert.equal(FORBIDDEN_DOT_RE.test(content), false, `Forbidden middle dot found in ${relative}`);
     assert.equal(new RegExp('node' + ':sqlite').test(content), false, `SQLite usage is forbidden in ${relative}`);
   }
+});
+
+test('steering works on file systems without hard links and still respects a held lock (#843)', t => {
+  const tmp = makeTempDir();
+  t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('EISDIR: illegal operation on a directory, link'), { code: 'EISDIR' }); });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); tmp.clean(); });
+  const dataDir = join(tmp.dir, 'data');
+  const target = { dataDir, sessionId: 'ext_exfat1' };
+  assert.equal(enqueueSteeringMessage({ ...target, body: 'first' }).ok, true);
+
+  const comms = join(dataDir, 'external-workers', 'comms');
+  assert.deepEqual(readdirSync(comms), ['ext_exfat1.json']);
+  const lock = join(comms, 'ext_exfat1.lock');
+  writeFileSync(lock, `${process.pid}.${'a'.repeat(8)}-${'b'.repeat(27)}`);
+  assert.equal(enqueueSteeringMessage({ ...target, body: 'blocked' }).code, 'steer-lock-busy');
+  rmSync(lock);
+  assert.deepEqual(consumePendingSteeringMessages(target).messages.map(message => message.body), ['first']);
 });
