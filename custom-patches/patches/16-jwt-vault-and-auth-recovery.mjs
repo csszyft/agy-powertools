@@ -572,7 +572,7 @@ function nativeUi(text) {
       (_m, extra = '') => `        const mount = document.createElement(['ext-aux-pane', 'composer-git'${extra}, 'auth-screen-switcher'].includes(kind) ? 'div' : 'span');`],
     ['ui-root-class-auth', "        mount.className = kind === 'outline' ? 'contents' :",
       "        mount.className = kind === 'outline' ? 'contents' : kind === 'auth-screen-switcher' ? 'pt-auth-root' :"],
-    ['ui-mount-auth-bar', /      const settingsBtn = document\.querySelector\('\[data-testid="settings-button"\]'\);\r?\n      if \(settingsBtn\?\.parentElement && panels\?\.AccountSwitcher && switcherActive\) \{\r?\n        renderRoot\(settingsBtn, settingsBtn\.parentElement, settingsBtn, settingsBtn, (?:\(\)=>)?h\(panels\.AccountSwitcher\), 'account-switcher', 'mounted'\);\r?\n      \}/,
+    ['ui-mount-auth-bar', /      if \(settingsBtn\?\.parentElement && panels\?\.AccountSwitcher && switcherActive\) \{\r?\n        renderRoot\(settingsBtn, settingsBtn\.parentElement, settingsBtn, settingsBtn, (?:\(\)=>)?h\(panels\.AccountSwitcher\), 'account-switcher', 'mounted'\);\r?\n      \}/,
       match => `${match}
       const authScreenCandidate = Boolean(
         options.enabled
@@ -877,8 +877,8 @@ function nativePanels(text) {
         }));
     }
     function Quotas(){`],
-    ['panels-export-auth-bar', /return\{Page,Overview,EventTable,Sidebar,AccountSwitcher,(PreviousAccountRecovery,)?QuickPopover,/,
-      (_m, prev) => `return{Page,Overview,EventTable,Sidebar,AccountSwitcher,${prev || ''}AuthScreenAccountBar,QuickPopover,`]
+    ['panels-export-auth-bar', /return\{Page,Overview,EventTable,Sidebar,(SidebarMachineSwitcher,)?AccountSwitcher,(PreviousAccountRecovery,)?QuickPopover,/,
+      (_m, machine = '', prev = '') => `return{Page,Overview,EventTable,Sidebar,${machine}AccountSwitcher,${prev}AuthScreenAccountBar,QuickPopover,`]
   ]);
 }
 

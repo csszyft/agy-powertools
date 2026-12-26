@@ -2,8 +2,8 @@ import { applyAnchorEdits, applyModule } from '../lib/patch-utils.mjs';
 import { superseded } from '../support/patch-scopes.mjs';
 
 const marker = '/* __AGY_PLAN_CONTEXT_V1__ */';
-const anchor = '  function domTranslation(source, language, element, attribute) {';
-const subscriptionContext = String.raw`  ${marker}
+const domAnchor = /  function domTranslation\(source, language, element, attribute\) \{(?:\r?\n    if \(officialHandles\(source, language\)\) return null;)?/;
+const subscriptionHelpers = String.raw`  ${marker}
   function isSubscriptionPlan(element) {
     // Stop at the nearest relevant scope. A conversation can sit behind an account dialog.
     const development = '[data-testid="conversation-view"],[data-testid*="artifact"],[data-testid*="file-card"],[data-testid*="plan-mode"],[data-testid*="mode-picker"],[data-testid="agent-input-box"],.surface-composer-card';
@@ -28,9 +28,8 @@ const subscriptionContext = String.raw`  ${marker}
   function isPlanUiContext(element) {
     return isSubscriptionPlan(element)
       || Boolean(element?.closest?.('[data-testid*="plan-mode"],[data-testid*="mode-picker"],[data-testid*="artifact"],[data-testid*="file-card"]'));
-  }
-${anchor}
-    // DOM context must stay outside the source-only translation cache.
+  }`
+const subscriptionGuard = String.raw`    // DOM context must stay outside the source-only translation cache.
     if (source === 'Plan' && (language === 'zh-CN' || language === 'zh-TW')
         && attribute !== 'aria-label' && customText(source) === undefined && isSubscriptionPlan(element)) {
       return language === 'zh-TW' ? tw('套餐') : '套餐';
@@ -46,7 +45,7 @@ function patchI18n(text) {
   return applyAnchorEdits(text, { marker, edits: [
     ['plan-default', "['Plan','套餐']", "['Plan','计划']"],
     ...(text.includes('zhControlOnlyLabels') ? [['plan-zh-scope', scopeAnchor, scopeReplacement]] : []),
-    ['plan-dom-context', anchor, subscriptionContext]
+    ['plan-dom-context', domAnchor, match => `${subscriptionHelpers}\n${match}\n${subscriptionGuard}`]
   ] });
 }
 
