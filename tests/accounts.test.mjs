@@ -3277,7 +3277,19 @@ test('Custom Providers saves selected catalog metadata and keeps saved overrides
   change('agy-provider-base-url', 'https://relay.example/v1');
   await fetch();
   change('agy-provider-models', 'deepseek-relay, manual-only');
+  click('agy-provider-context-toggle');
+  const contextField = (id, model) => ui.findAll(ui.renderSettings(), node => node.props?.['data-testid'] === id)[model === 'manual-only' ? 1 : 0];
+  const typeContext = value => contextField('agy-provider-context-input', 'manual-only').props.onChange({ target: { value } });
+  // The hint explains what was typed, in the other notation.
+  for (const [typed, hint] of [['100000', '= 100K'], ['100,000', '= 100,000'], ['100K', '= 100,000'], ['0.5m', '= 500,000'], ['1048576', '= 1,048,576'], ['20万', '= 200,000'], ['500', 'error'], ['abc', 'error'], ['', '']]) {
+    typeContext(typed);
+    const node = contextField('agy-provider-context-hint', 'manual-only');
+    if (hint === 'error') assert.equal(node.props['data-tone'], 'error', typed);
+    else assert.equal(ui.collectText(node), hint, typed);
+  }
+  typeContext('100000');
   await save();
+  assert.deepEqual(payloads.at(-1).contextWindows, { 'manual-only': 100000 });
   assert.deepEqual(payloads.at(-1).modelMeta, { 'deepseek-relay': { contextWindow: 1_048_576 } });
   const [created] = store.list();
   assert.equal(created.modelMeta['deepseek-relay'].contextWindow, 1_048_576);
@@ -4728,6 +4740,45 @@ test('v2.18.0 UI: 4-protocol Providers, minimal 3-control Subagents Settings, na
   assert.equal(panelsSrc.includes('.pt-siwc-'), false);
   assert.equal(panelsSrc.includes('chatgpt-siwc'), false);
   assert.match(panelsSrc, /\.pt-provider-modal\{max-width:520px/);
+});
+
+test('Issue #871: a subagent without a measured context size shows neither 0% nor 100%', () => {
+  const worker = (sessionId, usage) => ({
+    sessionId,
+    role: 'Codex run',
+    status: 'completed',
+    backend: 'codex',
+    model: 'gpt-6.3-astra',
+    permission: 'read-only',
+    contextWindow: { usedTokens: 0, maxTokens: 1_000_000, usedPercent: 0, cachedTokens: 0, newInputTokens: 0, cacheHitPercent: 0, usageSource: 'unavailable' },
+    usage,
+    turns: []
+  });
+  const finished = worker('sub_unknown_1', { inputTokens: 4_220_000, cachedInputTokens: 3_970_000, outputTokens: 0, totalTokens: 4_220_000 });
+  const fresh = worker('sub_fresh_1', { inputTokens: 0, outputTokens: 0, totalTokens: 0 });
+  const status = { ok: true, active: [], recent: [finished, fresh] };
+  const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    externalWorkers: () => status,
+    externalWorkerDetail: id => status.recent.find(item => item.sessionId === id) || null,
+    getExternalWorkerStatus: async () => status
+  });
+
+  const overview = ui.renderOverviewExternalWorkers();
+  assert.equal(ui.find(overview, 'agy-external-worker-row-ctx-sub_unknown_1'), null);
+  assert.equal(ui.collectText(ui.find(overview, 'agy-external-worker-row-tok-sub_unknown_1')).trim(), '4.22M');
+  assert.equal(ui.collectText(ui.find(overview, 'agy-external-worker-row-ctx-sub_fresh_1')).trim(), '0%');
+
+  let tree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_unknown_1' });
+  const trigger = ui.find(tree, 'agy-ext-subagent-ctx-trigger');
+  assert.equal(ui.collectText(trigger).trim(), '4.22M');
+  assert.equal(trigger.props.style.color, 'var(--muted-foreground)');
+  trigger.props.onClick();
+  tree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_unknown_1' });
+  const popover = ui.collectText(ui.find(tree, 'agy-ext-subagent-ctx-popover'));
+  assert.ok(popover.includes('- / 1M'), popover);
+  assert.ok(popover.includes('累计输入'));
+  assert.equal(popover.includes('%'), false, popover);
+  assert.equal(popover.includes('剩余空间'), false);
 });
 
 test('Powertools Subagents Context Ring, Context/Speed popovers, Codex terminal resume copy, and dynamic Codex catalog + per-model effort UI', async () => {
@@ -11144,6 +11195,37 @@ test('PR #433 audit edge cases: partial syncActive preserves enrichment, 5x->20x
     assert.equal(ui.collectText(reqAllPrivate).includes('other@example.com'), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #836: Settings renders the forced permission switch, saves it, resets it, and warns with full access', () => {
+  const defaults = { enabled: true, language: 'zh-CN', externalSubagents: false, externalWorkerTarget: '', externalPermission: 'read-only', externalForcePermission: false, externalAllowModelOverride: false };
+  const changes = [];
+  const ui = createPanelHarness(null, { ...defaults, externalSubagents: true, externalPermission: 'full-access' }, { defaults, onChange: patch => changes.push(patch) });
+  ui.find(ui.renderSettings(), 'agy-settings-cat-beta').props.onClick();
+  const sw = ui.find(ui.renderSettings(), 'agy-setting-externalForcePermission');
+  assert.equal(sw.props.checked, false);
+  assert.ok(ui.find(ui.renderSettings(), 'agy-setting-externalPermission-warning'));
+  sw.props.onCheckedChange(true);
+  assert.deepEqual({ ...changes.at(-1) }, { externalForcePermission: true });
+  const tree = ui.renderSettings();
+  assert.equal(ui.find(tree, 'agy-setting-externalForcePermission').props.checked, true);
+  assert.equal(ui.find(tree, 'agy-setting-externalPermission-warning'), null, 'the old note about explicit requests no longer applies');
+  const row = ui.find(tree, 'agy-setting-row-externalForcePermission');
+  assert.ok(ui.collectText(row).includes('始终使用上方权限'));
+  assert.ok(ui.collectText(row).includes('访问本机文件和网络并运行命令'));
+
+  ui.setOptions({ externalSubagents: false, externalPermission: 'read-only' });
+  changes.length = 0;
+  ui.find(ui.renderSettings(), 'agy-section-reset-beta-assist').props.onClick();
+  assert.deepEqual(changes.map(c => ({ ...c })), [{ externalForcePermission: false }]);
+
+  const panels = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  const keys = [/forceLabel=text\('[^']+','([^']+)'\)/, /forceDesc=text\('[^']+','([^']+)'\)/].map(re => re.exec(panels)[1]).concat('Remove this local record');
+  for (const lang of SUPPORTED_LANGUAGES.filter(item => !['en', 'zh-CN', 'zh-TW'].includes(item))) for (const key of keys) {
+    const value = getLocalePack(lang).uiEntries[key];
+    assert.ok(value && value !== key, `${lang}: ${key}`);
+    assert.doesNotMatch(value, /[\u00b7\u2022\u2027\u30fb]/);
   }
 });
 

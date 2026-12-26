@@ -5531,3 +5531,54 @@ test('PR #749: subagent workgroup tool action and status labels localize across 
     }
   }
 });
+
+test('Issue #859: official translations win and only missing text is filled in', async () => {
+  const { JSDOM } = await import('jsdom');
+  const source = readFileSync('lib/native-i18n.js', 'utf8');
+  const catalogs = {
+    en: { 1: { message: 'Conversations' }, 2: { message: 'Archived conversations' }, 3: { message: 'Search projects' }, 4: { message: 'Search projects' } },
+    'zh-CN': { 1: { message: '对话' }, 2: { message: 'Archived conversations' }, 3: { message: '搜索项目' }, 4: { message: 'Search projects' } }
+  };
+  const boot = ({ locale = 'en', language = 'zh-CN', fail = false } = {}) => {
+    const dom = new JSDOM('<body><p>Conversations</p><p>Archived conversations</p><p>Search projects</p></body>');
+    const requests = [];
+    const state = { locale };
+    const ctx = vm.createContext({
+      document: dom.window.document, NodeFilter: dom.window.NodeFilter, MutationObserver: dom.window.MutationObserver,
+      __agyToZhTw: toZhTw, __agyInitialSettings: { language }, chrome: { i18n: { getUILanguage: () => state.locale } },
+      fetch: async url => { requests.push(url); return { ok: !fail, status: fail ? 404 : 200, json: async () => catalogs[/i18n\/(.+)\.json/.exec(url)[1]] }; }
+    });
+    vm.runInContext(source, ctx);
+    return { ctx, state, requests, texts: () => [...dom.window.document.querySelectorAll('p')].map(p => p.textContent), add: text => { const p = dom.window.document.createElement('p'); p.textContent = text; dom.window.document.body.append(p); } };
+  };
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+
+  // Antigravity in English: everything is translated as before and no catalog is read.
+  const english = boot();
+  await settle();
+  const ours = english.texts();
+  assert.ok(ours.every(text => /[\u4e00-\u9fff]/.test(text)));
+  assert.deepEqual(english.requests, []);
+
+  // Same language: covered text is left to Antigravity, text it left in English is filled in.
+  const chinese = boot({ locale: 'zh-CN' });
+  assert.deepEqual(chinese.texts(), ['Conversations', 'Archived conversations', 'Search projects']);
+  await settle();
+  assert.deepEqual(chinese.texts(), ['Conversations', ours[1], ours[2]]);
+  assert.deepEqual(chinese.requests, ['/i18n/en.json', '/i18n/zh-CN.json']);
+
+  // Antigravity switches while running: our earlier text is taken back.
+  english.state.locale = 'zh-CN';
+  english.add('Conversations');
+  await settle();
+  assert.deepEqual(english.texts(), ['Conversations', ours[1], ours[2], 'Conversations']);
+
+  // Another official language is never mixed with ours, and an unreadable catalog keeps the old behaviour.
+  const french = boot({ locale: 'fr' });
+  await settle();
+  assert.deepEqual(french.texts(), ['Conversations', 'Archived conversations', 'Search projects']);
+  const broken = boot({ locale: 'zh-CN', fail: true });
+  await settle();
+  assert.deepEqual(broken.texts(), ours);
+  for (const item of [english, chinese, french, broken]) item.ctx.__agyLocalization.dispose();
+});

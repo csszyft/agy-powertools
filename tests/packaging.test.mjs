@@ -49,6 +49,14 @@ test('collectPackage includes non-VBS Windows relaunch/launcher runtime files, c
   assert.equal(existsSync(join(repoRoot, 'scripts', 'relaunch-antigravity.vbs')), false);
 });
 
+test('release packages require both sidebar machine switcher modules', () => {
+  for (const path of ['lib/native-sidebar-machine.mjs', 'lib/locales/sidebar-machine-switcher.mjs']) {
+    assert.ok(bundle.files.some(file => file.path === path));
+    const files = bundle.files.filter(file => file.path !== path);
+    assert.throws(() => validatePackage({ ...bundle, files }), error => error.message.endsWith(path));
+  }
+});
+
 test('release packages require the dashboard and SQLite cache store', () => {
   for (const path of ['lib/analytics.mjs', 'lib/analytics-cache-store.mjs']) {
     const files = bundle.files.filter(file => file.path !== path);

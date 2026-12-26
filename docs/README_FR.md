@@ -327,6 +327,43 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.21.0-beta.29
+
+**Nouveautés**
+- **language** Quand Antigravity utilise déjà la même langue, sa propre traduction est conservée et le plugin complète seulement les textes manquants (#859)
+- **subagents** La longueur de contexte de chaque modèle de fournisseur personnalisé peut être définie pour les sous-agents externes
+- **files** Maintenez Option / Alt et cliquez sur un fichier pour l'ouvrir avec l'application par défaut (PR #869)
+- **mods** La page des plugins compagnons peut vérifier les mises à jour des plugins sélectionnés installés. Les nouvelles versions sont signalées, jamais installées automatiquement (#856, PR #866)
+- **remote-control** Ajout d'une option pour l'utilisation des conversations d'autres appareils, à désactiver si elles se chargent lentement ; activée par défaut (#845)
+
+**Corrections**
+- **quota** Correction des estimations de quota très surévaluées ou affichées `-` après une restauration du quota en cours de cycle, comme la réinitialisation de Noël (#862, #865)
+- **quota** Correction des estimations trop élevées lorsque le quota est débité avec quelques minutes de retard, ce qui était pris pour l'utilisation d'un autre appareil (#857)
+- **compatibility** Correction du plugin absent et d'une fausse incompatibilité signalée au démarrage sur les ordinateurs moins puissants (#858)
+- **fonts** Correction d'un blocage possible en faisant glisser la barre de défilement de la liste des polices (#838)
+- **remote-control** Réduction des blocages lors du chargement d'anciens messages dans les conversations d'autres appareils (#845)
+- **progress** Correction d'une ancienne liste de tâches inachevée qui restait affichée après la fin des échanges suivants (#864)
+- **sync** Réduction du trafic vers le dossier de synchronisation ; les historiques volumineux sont synchronisés moins souvent (#850)
+
+### v2.21.0-beta.28
+
+**Nouveautés**
+- **quota** La courbe de consommation hebdomadaire conserve désormais toute la semaine, affiche une échelle et des dates, et indique le quota restant à chaque point au survol (#854, PR #855)
+
+**Corrections**
+- **fonts** Correction du blocage de l'application à l'ouverture de la liste des polices lorsque de nombreuses polices sont installées (#838, PR #848)
+- **remote-control** Correction des conversations d'autres appareils qui restaient en chargement et des anciens messages qui échouaient souvent à se charger (#845, PR #849)
+
+### v2.21.0-beta.27
+
+**Nouveautés**
+- **sidebar** Ajout d'un sélecteur d'appareil dans la barre latérale pour filtrer par appareil les projets, les conversations, les éléments épinglés et en cours ; désactivé par défaut (#805, PR #846)
+- **quota** Chaque instantané local hors ligne des quotas peut être supprimé séparément. Seul l'enregistrement local est effacé et il réapparaît après une nouvelle connexion à ce compte (#842)
+- **subagents** Ajout de l'option « Toujours utiliser l’autorisation ci-dessus », qui maintient les sous-agents sur l'autorisation choisie dans les paramètres sans que la conversation principale puisse la réduire ; désactivée par défaut (#836)
+
+<details>
+<summary>v2.21.0-beta.26 / v2.20.0</summary>
+
 ### v2.21.0-beta.26
 
 **Corrections**
@@ -356,9 +393,6 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **translate** Correction de la retraduction complète des blocs de réflexion une fois la réflexion terminée. Les paragraphes déjà traduits sont conservés et seuls les manquants sont traduits (#822)
 - **remote-control** Correction de l'absence du contexte, de la vitesse et de l'utilisation dans les longues conversations Remote Control. Ils peuvent encore manquer dans les conversations extrêmement longues (PR #810)
 - **quota** Correction des enregistrements de quota hebdomadaire de comptes différents qui s'influençaient lorsque le mode multicompte est désactivé et que l'e-mail du compte est indisponible (#814)
-
-<details>
-<summary>v2.21.0-beta.23 / v2.20.0</summary>
 
 ### v2.21.0-beta.23
 

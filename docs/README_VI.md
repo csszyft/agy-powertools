@@ -327,6 +327,43 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.29
+
+**Tính năng mới**
+- **language** Khi Antigravity đã hiển thị cùng ngôn ngữ, bản dịch chính thức được ưu tiên và plugin chỉ bổ sung phần còn thiếu (#859)
+- **subagents** Có thể đặt độ dài ngữ cảnh cho từng mô hình của nhà cung cấp tùy chỉnh, dùng cho tác nhân phụ bên ngoài
+- **files** Giữ Option / Alt và nhấp vào tệp để mở bằng ứng dụng mặc định (PR #869)
+- **mods** Trang plugin đồng hành có thể kiểm tra bản cập nhật của các plugin chọn lọc đã cài. Chỉ thông báo phiên bản mới, không tự động cài đặt (#856, PR #866)
+- **remote-control** Thêm công tắc xem mức dùng của cuộc trò chuyện trên thiết bị khác, có thể tắt khi chúng tải chậm; mặc định bật (#845)
+
+**Sửa lỗi**
+- **quota** Sửa lỗi ước tính hạn mức quá cao hoặc hiển thị `-` sau khi hạn mức được khôi phục giữa chu kỳ, chẳng hạn đợt đặt lại Giáng sinh (#862, #865)
+- **quota** Sửa lỗi ước tính quá cao khi hạn mức bị trừ trễ vài phút và bị nhầm là mức dùng của thiết bị khác (#857)
+- **compatibility** Sửa lỗi plugin không hiển thị và báo sai là không tương thích sau khi khởi động trên máy cấu hình thấp (#858)
+- **fonts** Sửa lỗi có thể bị treo khi kéo thanh cuộn của danh sách phông chữ (#838)
+- **remote-control** Giảm tình trạng bị treo khi tải tin nhắn cũ trong cuộc trò chuyện trên thiết bị khác (#845)
+- **progress** Sửa lỗi danh sách việc cũ chưa xong vẫn hiển thị sau khi các lượt trò chuyện sau đã kết thúc (#864)
+- **sync** Giảm lưu lượng của thư mục đồng bộ; lịch sử lớn được đồng bộ thưa hơn (#850)
+
+### v2.21.0-beta.28
+
+**Tính năng mới**
+- **quota** Đường tiêu hao hạn mức tuần nay lưu trọn cả tuần, có thang đo và ngày, di chuột để xem hạn mức còn lại tại từng thời điểm (#854, PR #855)
+
+**Sửa lỗi**
+- **fonts** Sửa lỗi ứng dụng bị treo khi mở danh sách phông chữ trên máy cài nhiều phông chữ (#838, PR #848)
+- **remote-control** Sửa lỗi cuộc trò chuyện trên thiết bị khác cứ hiển thị đang tải và tin nhắn cũ thường không tải được (#845, PR #849)
+
+### v2.21.0-beta.27
+
+**Tính năng mới**
+- **sidebar** Thêm bộ chuyển thiết bị ở thanh bên để lọc dự án, cuộc trò chuyện, mục đã ghim và đang chạy theo thiết bị; mặc định tắt (#805, PR #846)
+- **quota** Có thể xóa từng bản ghi hạn mức ngoại tuyến cục bộ. Chỉ bản ghi trên máy này bị xóa và sẽ xuất hiện lại khi đăng nhập lại tài khoản đó (#842)
+- **subagents** Thêm công tắc “Luôn dùng quyền ở trên”, giữ tác nhân phụ ở quyền đã chọn trong Cài đặt và cuộc trò chuyện chính không thể hạ quyền; mặc định tắt (#836)
+
+<details>
+<summary>v2.21.0-beta.26 / v2.20.0</summary>
+
 ### v2.21.0-beta.26
 
 **Sửa lỗi**
@@ -356,9 +393,6 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **translate** Sửa lỗi toàn bộ khối suy nghĩ bị dịch lại sau khi suy nghĩ kết thúc. Các đoạn đã dịch được giữ lại và chỉ dịch phần còn thiếu (#822)
 - **remote-control** Sửa lỗi cuộc trò chuyện Remote Control dài không hiển thị ngữ cảnh, tốc độ và mức sử dụng. Cuộc trò chuyện cực dài vẫn có thể không hiển thị (PR #810)
 - **quota** Sửa lỗi bản ghi hạn mức tuần của các tài khoản khác nhau ảnh hưởng lẫn nhau khi tắt chế độ nhiều tài khoản và không đọc được email tài khoản (#814)
-
-<details>
-<summary>v2.21.0-beta.23 / v2.20.0</summary>
 
 ### v2.21.0-beta.23
 

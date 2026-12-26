@@ -996,3 +996,131 @@ test('Issue #814: readings without an email never pin or join another account\'s
     assert.deepEqual(read(legacyDir).map(row => row.id), expected);
   }
 });
+
+test('removing an offline quota record is saved, keeps other accounts, and the record returns on the next reading (#842)', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-remove-snapshot-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const groups = [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.5, resetTimeMs: BASE + 86_400_000 }] }];
+  const tracker = createQuotaTracker(dir);
+  tracker.recordSnapshot('old@example.com', groups, BASE);
+  tracker.recordSnapshot('keep@example.com', groups, BASE);
+  assert.equal(tracker.removeSnapshot('missing@example.com'), false);
+  assert.equal(tracker.removeSnapshot(undefined), false);
+  assert.equal(tracker.removeSnapshot('__proto__'), false);
+  assert.equal(tracker.removeSnapshot(' OLD@example.com '), true);
+  assert.deepEqual(Object.keys(tracker.snapshots(BASE)), ['keep@example.com']);
+
+  const reopened = createQuotaTracker(dir);
+  assert.deepEqual(Object.keys(reopened.snapshots(BASE)), ['keep@example.com']);
+  reopened.recordSnapshot('old@example.com', groups, BASE + 1000);
+  assert.deepEqual(Object.keys(createQuotaTracker(dir).snapshots(BASE)).sort(), ['keep@example.com', 'old@example.com']);
+});
+
+// Each request below costs 1% of the quota, so every correct estimate is 100 requests' worth.
+const FULL_USD = 100 * 2.6;
+const closeTo = (actual, expected, share, label) => assert.ok(actual != null && Math.abs(actual - expected) <= expected * share, `${label}: ${actual} should be near ${expected}`);
+function restoreTracker(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-restore-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const start = BASE, reset = BASE + 7 * 86_400_000, requests = [];
+  let tracker = createQuotaTracker(dir), now = start + 60 * MINUTE, fraction = 1;
+  const read = (value = fraction) => tracker.observe(
+    [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: Number(value.toFixed(6)), resetTimeMs: reset }] }],
+    requests.slice(), RATES, now, EMAIL).estimates[0];
+  return {
+    read, requests, dir,
+    get now() { return now; },
+    wait(ms) { now += ms; },
+    set(value) { fraction = value; },
+    use(count = 1) { let last; for (let i = 0; i < count; i++) { requests.push(request(now)); now += 10 * MINUTE; fraction -= 0.01; last = read(); } return last; },
+    reload() { tracker.flush(now); tracker = createQuotaTracker(dir); }
+  };
+}
+
+test('a mid-cycle quota restore starts a new baseline when the reset time stays the same (#862)', t => {
+  const q = restoreTracker(t);
+  closeTo(q.use(40).estimateUsd, FULL_USD, 0.01, 'before the restore');
+  q.set(1);
+  q.wait(8 * 3_600_000);
+  for (let used = 1; used <= 40; used++) {
+    const estimate = q.use();
+    if (used >= 3) closeTo(estimate.estimateUsd, FULL_USD, 0.01, `${used}% after the restore`);
+    else assert.ok(estimate.estimateUsd == null || estimate.estimateUsd < FULL_USD * 1.01);
+    if (used === 20) q.reload();
+  }
+});
+
+test('a restore clears an old remote gap instead of hiding the estimate for the rest of the week (#865)', t => {
+  const q = restoreTracker(t);
+  q.use(10);
+  q.set(0.9 - 0.06);
+  q.wait(20 * MINUTE);
+  q.read();
+  q.use(24);
+  assert.equal(JSON.parse(readFileSync(join(q.dir, 'quota-samples.json'), 'utf8')).some(row => row.hasRemoteGap), true);
+  q.set(0.9966);
+  q.wait(3_600_000);
+  q.read();
+  const estimate = q.use(8);
+  closeTo(estimate.estimateUsd, 8 * 2.6 / 0.0834, 0.02, 'after the restore');
+});
+
+test('records already affected by a restore recover on the next reading (#862, #865)', t => {
+  const q = restoreTracker(t);
+  q.use(30);
+  q.set(1);
+  q.wait(3_600_000);
+  q.use(10);
+  q.reload();
+  // Rebuild what an older version saved: one record whose curve contains the rise, without a restore marker.
+  const file = join(q.dir, 'quota-samples.json');
+  const rows = JSON.parse(readFileSync(file, 'utf8'));
+  const active = rows.filter(row => !row.fullMarker);
+  const curve = active.flatMap(row => row.curve).sort((a, b) => a.atMs - b.atMs);
+  const oldest = active.reduce((a, b) => (a.lastAt < b.lastAt ? a : b)), newest = active.find(row => row !== oldest) || oldest;
+  const { clampedLastFullAt, ...row } = newest;
+  writeFileSync(file, JSON.stringify([{ ...row, curve, checkpoints: oldest.checkpoints, hasRemoteGap: true, remoteGapLocked: true }]));
+  const affected = createQuotaTracker(q.dir);
+  q.requests.push(request(q.now));
+  const estimate = affected.observe(
+    [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.89, resetTimeMs: BASE + 7 * 86_400_000 }] }],
+    q.requests, RATES, q.now + 10 * MINUTE, EMAIL).estimates[0];
+  closeTo(estimate.estimateUsd, FULL_USD, 0.02, 'recovered');
+});
+
+test('one wrong high reading does not start a new baseline', t => {
+  const q = restoreTracker(t);
+  q.use(40);
+  q.wait(5 * MINUTE);
+  q.read(0.97);
+  q.wait(5 * MINUTE);
+  q.read();
+  for (let i = 0; i < 25; i++) closeTo(q.use().estimateUsd, FULL_USD, 0.01, `${i + 1} requests after the wrong reading`);
+});
+
+test('quota charged a few minutes late on one device is not treated as another device (#857)', t => {
+  const q = restoreTracker(t);
+  q.use(20);
+  let level = 0.8, estimate;
+  // Five requests finish together. Two percent is charged with them, three more percent four minutes later.
+  for (let round = 0; round < 12; round++) {
+    for (let i = 0; i < 5; i++) q.requests.push(request(q.now + i * 1_000));
+    q.wait(MINUTE);
+    q.set(level - 0.02);
+    q.read();
+    q.wait(4 * MINUTE);
+    level -= 0.05;
+    q.set(level);
+    estimate = q.read();
+    closeTo(estimate.estimateUsd, FULL_USD, 0.01, `round ${round + 1}`);
+    q.wait(20 * MINUTE);
+  }
+  assert.equal(JSON.parse(readFileSync(join(q.dir, 'quota-samples.json'), 'utf8')).some(row => row.hasRemoteGap || row.remoteGapLocked), false);
+  // The same drop without recent local usage still counts as another device.
+  q.wait(3_600_000);
+  q.read();
+  q.wait(4 * MINUTE);
+  q.set(level - 0.03);
+  q.read();
+  assert.equal(JSON.parse(readFileSync(join(q.dir, 'quota-samples.json'), 'utf8')).some(row => row.hasRemoteGap), true);
+});

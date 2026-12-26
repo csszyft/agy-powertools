@@ -976,6 +976,7 @@ test('Direct-API worker gates disabled setting, executes parallel read-only tool
       externalWorkerTarget: '',
       externalAllowModelOverride: false,
       externalPermission: 'read-only',
+      externalForcePermission: false,
       externalWorkerEffort: '',
       externalCodexEffort: '',
       externalClaudeEffort: '',
@@ -2239,14 +2240,14 @@ test('Codex worker and ask use live rollout contextWindow (overriding 500k defau
         defaultContextWindow: 500000,
         models: []
       }),
-      runCodexExecFn: async () => ({
+      runCodexExecFn: async ({ prompt }) => ({
         ok: true,
         threadId: 'thr_norollout_1',
         resumeCommand: 'codex resume thr_norollout_1',
         text: 'Done',
         steps: [],
         usage: { inputTokens: 300000, cachedInputTokens: 200000, outputTokens: 100, totalTokens: 300100 },
-        lastInputTokens: 50000,
+        lastInputTokens: prompt === 'Several steps' ? 0 : 50000,
         lastCachedTokens: 0,
         contextWindow: null,
         codexContextWindow: null,
@@ -2274,6 +2275,11 @@ test('Codex worker and ask use live rollout contextWindow (overriding 500k defau
       limitKind: 'total',
       usageSource: 'measured'
     });
+
+    const askSeveralSteps = await noRolloutService.ask({ target: 'codex::cpa/GPT-6.2-Astra', prompt: 'Several steps' });
+    assert.equal(askSeveralSteps.usage.inputTokens, 300000);
+    assert.equal(askSeveralSteps.contextWindow.usedTokens, 0);
+    assert.equal(askSeveralSteps.contextWindow.usageSource, 'unavailable');
   } finally {
     tmp.clean();
   }
@@ -5006,6 +5012,21 @@ test('Codex grants full access only with opt-in, rechecks the resume ceiling, an
     assert.equal(recordedExecCalls.length, callsBefore);
   }
   assert.equal(readFileSync(settingsPath, 'utf8'), settingsBeforeOverride);
+
+  // #836: the forced setting always applies the configured tier, except for a tier the user picks in the panel.
+  assert.equal((await service.listWorkers()).configured.permissionLocked, false);
+  for (const configured of ['full-access', 'workspace-write', 'read-only']) {
+    writeFileSync(settingsPath, JSON.stringify({ ...settings, externalPermission: configured, externalForcePermission: true }), 'utf8');
+    assert.equal((await service.listWorkers()).configured.permissionLocked, true);
+    for (const args of [{}, { permission: 'read-only' }, { permission: 'full-access' }, { sessionId: readOnly.sessionId }, { sessionId: readOnly.sessionId, permission: 'read-only' }]) {
+      assert.equal((await runThroughMcp(args)).effectivePermission, configured, `${configured} ${JSON.stringify(args)}`);
+      assert.equal(recordedExecCalls.at(-1).permission, configured);
+    }
+    const picked = await service.continueWorker({ sessionId: readOnly.sessionId, prompt: 'Panel follow-up', permission: 'read-only', permissionFromUser: true });
+    assert.equal(picked.effectivePermission, 'read-only');
+    const above = await service.continueWorker({ sessionId: readOnly.sessionId, prompt: 'Panel follow-up', permission: 'full-access', permissionFromUser: true });
+    assert.equal(above.effectivePermission, configured, 'a panel choice cannot exceed Settings');
+  }
   writeFileSync(settingsPath, JSON.stringify({ ...settings, externalAllowModelOverride: true }), 'utf8');
   assert.equal((await runThroughMcp({ target: 'provider1::gpt-test', permission: 'full-access' })).code, 'unsupported-permission');
   writeFileSync(settingsPath, JSON.stringify(settings), 'utf8');
@@ -6632,4 +6653,25 @@ test('runCompanionWorker resume preserves prior contextWindow across zero-usage 
   assert.equal(okResumeRes.contextWindow.cacheHitPercent, 75);
   assert.equal(okResumeRes.contextWindow.maxTokens, 256000);
   assert.equal(okResumeRes.contextWindow.usedPercent, 25);
+});
+
+test('Forced permission gives Direct API workers the highest tier they support, on launch and resume (#836)', async t => {
+  const { cwd, dataDir, service, readSession } = makeDirectWorkerFixture(t, {
+    permission: 'full-access',
+    completeAgentTurnFn: async () => ({ text: 'Done', toolCalls: [], stopReason: 'stop' })
+  });
+  const settingsPath = join(dataDir, 'settings.json');
+  const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+  const run = args => service.runWorker({ prompt: 'Work', cwd, enableProviderWebSearch: false, ...args });
+  assert.equal((await run({ permission: 'full-access' })).code, 'unsupported-permission');
+  const before = await run({});
+  assert.equal(before.effectivePermission, 'workspace-write');
+
+  writeFileSync(settingsPath, JSON.stringify({ ...settings, externalForcePermission: true }));
+  for (const args of [{}, { permission: 'read-only' }, { permission: 'full-access' }, { sessionId: before.sessionId }, { sessionId: before.sessionId, permission: 'full-access' }]) {
+    const result = await run(args);
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.effectivePermission, 'workspace-exec', JSON.stringify(args));
+    assert.equal(readSession(result.sessionId).permission, 'workspace-exec');
+  }
 });

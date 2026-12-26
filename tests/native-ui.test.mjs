@@ -400,6 +400,60 @@ test('异步字体检测完成后不覆盖已关闭的插件，也不会在卸�
   assert.equal(p.document.documentElement.hasAttribute('data-agy-custom-font'), false);
 });
 
+test('Issue #838: 本地字体加载不主动全量读 blob，本地化串行受控、命中内置别名跳过读盘且支持即时暂停', async () => {
+  const p = fontPage();
+  await new Promise(resolve => setImmediate(resolve));
+  p.context.requestIdleCallback = cb => { setImmediate(cb); return 1; };
+  const readLog = [];
+  let active = 0, maxActive = 0;
+  let releaseSecond = null;
+  const makeFace = (family, hold = false) => ({
+    family,
+    style: 'Regular',
+    postscriptName: `${family}-Regular`,
+    blob: async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      readLog.push(family);
+      if (hold) await new Promise(resolve => { releaseSecond = resolve; });
+      else await new Promise(resolve => setImmediate(resolve));
+      active--;
+      return new Blob(['invalid']);
+    }
+  });
+  p.context.queryLocalFonts = async () => [
+    makeFace('Microsoft JhengHei'),
+    makeFace('MingLiU-ExtB'),
+    makeFace('SimSun-ExtB'),
+    makeFace('Custom A'),
+    makeFace('Custom B', true),
+    makeFace('Custom C'),
+    makeFace('Custom D')
+  ];
+  p.context.navigator = { permissions: { query: async () => ({ state: 'granted' }) } };
+
+  // 1. 仅加载字体列表时不读取任何 blob；内置 Windows CJK 别名直接生效
+  const families = await p.env.loadLocalFonts({ reuse: true, localize: false });
+  assert.equal(families.length, 7);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(readLog, []);
+  assert.equal(p.env.fontInfo('Microsoft JhengHei').cn, '微软正黑体');
+  assert.equal(p.env.fontInfo('MingLiU-ExtB').cn, '细明体-ExtB');
+  assert.equal(p.env.fontInfo('SimSun-ExtB').cn, '宋体-ExtB');
+
+  // 2. 指定可见字体本地化时跳过内置别名、单并发串行读取，且 pauseFontLocalization 可中止剩余队列
+  p.env.localizeFonts(['Microsoft JhengHei', 'Custom A', 'Custom B', 'Custom C'], { all: true });
+  for (let i = 0; i < 10 && !releaseSecond; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(maxActive, 1);
+  assert.deepEqual(readLog, ['Custom A', 'Custom B']);
+  p.env.pauseFontLocalization();
+  releaseSecond();
+  for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(readLog, ['Custom A', 'Custom B']);
+
+  p.context.__agyPowertools.dispose();
+});
+
 test('multi-pane conversations with multiple composers stay healthy without triggering reload loops', () => {
   const p = page(true);
   p.context.location.pathname = '/c/conv-1';
@@ -10921,7 +10975,7 @@ test('v2.18.0 native-host RPCs wire 4-protocol providers and full External Subag
     const workerSendFast = await rpc('external.workers.send', { sessionId: 'sub_1', prompt: 'quick check', permission: 'workspace-write' });
     assert.equal(workerSendFast.ok, true);
     assert.equal(workerSendFast.started, true);
-    assert.deepEqual(extCalls.at(-1).opts, { sessionId: 'sub_1', prompt: 'quick check', permission: 'workspace-write' });
+    assert.deepEqual(extCalls.at(-1).opts, { sessionId: 'sub_1', prompt: 'quick check', permission: 'workspace-write', permissionFromUser: true });
     const workerSendLong = await rpc('external.workers.send', { sessionId: 'sub_1', prompt: 'long-turn' });
     assert.equal(workerSendLong.ok, true);
     assert.equal(workerSendLong.started, true);
@@ -24873,4 +24927,178 @@ test('syncOverviewVisibility handles large-mode parent freeze with pinOverview=f
   } finally {
     p.context.__agyPowertools?.dispose?.();
   }
+});
+
+test('Option/Alt+click on chat file links or file tree files opens with default app when fileContextMenu is enabled', async () => {
+  const flush = async () => {
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+  };
+  const p = page(true);
+  const hostCalls = [];
+  const toasts = [];
+  let fileOpenError = '';
+  let treeMatch = null;
+  let selection = { type: 'Caret', toString: () => '' };
+  p.context.getSelection = () => selection;
+  p.context.__agyInitialSettings = { enabled: true, fileContextMenu: true, language: 'en' };
+  p.context.__agyNativeAdapter = {
+    wrap: el => el,
+    installPage: () => true,
+    capabilities: () => ({}),
+    fileTreeEntry: () => treeMatch,
+    dispose() {}
+  };
+  const makeEl = () => ({
+    dataset: {},
+    children: [],
+    style: {},
+    isConnected: true,
+    append(...items) { for (const item of items) if (item && typeof item === 'object') { item.isConnected = true; this.children.push(item); } },
+    appendChild(child) { child.isConnected = true; this.children.push(child); return child; },
+    setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {},
+    remove() { this.isConnected = false; }
+  });
+  p.document.createElement = () => makeEl();
+  p.document.body = makeEl();
+  p.document.head = makeEl();
+  const sidebarNav = { isConnected: true, insertBefore(node) { node.isConnected = true; } };
+  p.document.querySelector = sel => (sel === '[data-testid="sidebar-navigation-items"]' ? sidebarNav : null);
+  p.context.um = () => payload => { toasts.push(payload); };
+  p.context.React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+    Fragment: 'fragment',
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: fn => { try { fn(); } catch {} },
+    useLayoutEffect: fn => { try { fn(); } catch {} },
+    useRef: init => ({ current: init }),
+    useSyncExternalStore: (_, getSnap) => getSnap()
+  };
+  p.context.ReactDOM = {
+    createRoot: () => ({
+      render(tree) {
+        if (tree && typeof tree.type === 'function') {
+          try { tree.type({ ...(tree.props || {}), children: tree.children }); } catch {}
+        }
+      },
+      unmount() {}
+    })
+  };
+  p.context.__agyPanels = () => ({
+    Page: () => null,
+    Sidebar: () => null,
+    notify: payload => { toasts.push(payload); },
+    dispose() {}
+  });
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    hostCalls.push(req);
+    queueMicrotask(() => {
+      if (req.method === 'file.open') {
+        p.context.__agyPowertoolsReceive?.(req.id, fileOpenError ? { error: fileOpenError } : { ok: true, path: '/tmp/demo.md' });
+      } else {
+        p.context.__agyPowertoolsReceive?.(req.id, { enabled: true, fileContextMenu: true, language: 'en' });
+      }
+    });
+  };
+  vm.runInContext(source, p.context);
+  await flush();
+
+  const makeEvent = (target, overrides = {}) => {
+    let prevented = false;
+    let stopped = false;
+    let immediateStopped = false;
+    const ev = {
+      target,
+      button: 0,
+      altKey: true,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; },
+      stopImmediatePropagation() { immediateStopped = true; },
+      ...overrides
+    };
+    return { ev, state: () => ({ prevented, stopped, immediateStopped }) };
+  };
+  const dispatchClick = ev => {
+    for (const fn of p.callbacks.get('click') || []) fn(ev);
+  };
+  const makeChatLink = uri => {
+    const node = {
+      getAttribute: attr => (attr === 'href' ? uri : null),
+      closest: sel => (sel && sel.includes('a[href^="file://"]') ? node : null)
+    };
+    return node;
+  };
+
+  // 1. Alt+click on chat file link intercepts navigation and invokes file.open
+  const link1 = makeChatLink('file:///Users/demo/notes.md#L10');
+  const click1 = makeEvent(link1);
+  dispatchClick(click1.ev);
+  await flush();
+  assert.deepEqual(click1.state(), { prevented: true, stopped: true, immediateStopped: true });
+  assert.deepEqual(hostCalls.filter(c => c.method === 'file.open').map(c => c.uri), ['file:///Users/demo/notes.md#L10']);
+
+  // 2. Plain click (no altKey) and multi-modifier click do not intercept
+  const clickPlain = makeEvent(link1, { altKey: false });
+  dispatchClick(clickPlain.ev);
+  const clickCmdAlt = makeEvent(link1, { metaKey: true });
+  dispatchClick(clickCmdAlt.ev);
+  await flush();
+  assert.deepEqual(clickPlain.state(), { prevented: false, stopped: false, immediateStopped: false });
+  assert.deepEqual(clickCmdAlt.state(), { prevented: false, stopped: false, immediateStopped: false });
+  assert.equal(hostCalls.filter(c => c.method === 'file.open').length, 1);
+
+  // 3. Active Range text selection skips interception
+  selection = { type: 'Range', toString: () => 'notes.md' };
+  const clickSel = makeEvent(link1);
+  dispatchClick(clickSel.ev);
+  await flush();
+  assert.deepEqual(clickSel.state(), { prevented: false, stopped: false, immediateStopped: false });
+  selection = { type: 'Caret', toString: () => '' };
+
+  // 4. File tree file opens via file.open; directory is left to native expand/collapse
+  const plainEl = { getAttribute: () => null, closest: () => null };
+  treeMatch = { uri: 'file:///Users/demo/app.ts', isDirectory: false };
+  const clickTreeFile = makeEvent(plainEl);
+  dispatchClick(clickTreeFile.ev);
+  await flush();
+  assert.deepEqual(clickTreeFile.state(), { prevented: true, stopped: true, immediateStopped: true });
+  assert.equal(hostCalls.filter(c => c.method === 'file.open').length, 2);
+
+  treeMatch = { uri: 'file:///Users/demo/src', isDirectory: true };
+  const clickTreeDir = makeEvent(plainEl);
+  dispatchClick(clickTreeDir.ev);
+  await flush();
+  assert.deepEqual(clickTreeDir.state(), { prevented: false, stopped: false, immediateStopped: false });
+  assert.equal(hostCalls.filter(c => c.method === 'file.open').length, 2);
+  treeMatch = null;
+
+  // 5. Failed file.open surfaces error toast
+  fileOpenError = '文件或文件夹不存在';
+  const clickErr = makeEvent(link1);
+  dispatchClick(clickErr.ev);
+  await flush();
+  assert.ok(toasts.some(t => t.tag === 'agy-file-action-error' && /文件或文件夹不存在/.test(t.message)));
+  fileOpenError = '';
+
+  // When the user assigned Alt to "reveal folder", that choice wins and nothing is opened.
+  const opened = hostCalls.filter(c => c.method === 'file.open').length;
+  await p.context.__agyPowertools.syncSettings({ fileRevealClickModifier: 'alt' });
+  dispatchClick(makeEvent(link1).ev);
+  await flush();
+  assert.equal(hostCalls.filter(c => c.method === 'file.open').length, opened);
+  await p.context.__agyPowertools.syncSettings({ fileRevealClickModifier: 'off' });
+
+  // 6. Disabling fileContextMenu disables Alt+click open
+  await p.context.__agyPowertools.syncSettings({ fileContextMenu: false });
+  const clickDisabled = makeEvent(link1);
+  dispatchClick(clickDisabled.ev);
+  await flush();
+  assert.deepEqual(clickDisabled.state(), { prevented: false, stopped: false, immediateStopped: false });
+  assert.equal(hostCalls.filter(c => c.method === 'file.open').length, 3);
+
+  p.context.__agyPowertools.dispose();
 });

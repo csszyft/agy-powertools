@@ -327,6 +327,43 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.21.0-beta.29
+
+**Yeni Özellikler**
+- **language** Antigravity zaten aynı dilde gösteriliyorsa resmi çeviri korunur, eklenti yalnızca eksik metinleri tamamlar (#859)
+- **subagents** Özel sağlayıcıların her modeli için harici alt ajanların kullanacağı bağlam uzunluğu ayarlanabilir
+- **files** Option / Alt tuşunu basılı tutup bir dosyaya tıklayarak varsayılan uygulamada açabilirsiniz (PR #869)
+- **mods** Yardımcı eklentiler sayfasında kurulu seçilmiş eklentilerin güncellemeleri denetlenebilir. Yeni sürümler yalnızca bildirilir, otomatik kurulmaz (#856, PR #866)
+- **remote-control** Diğer cihazlardaki sohbetlerin kullanımı için bir anahtar eklendi; bu sohbetler yavaş yükleniyorsa kapatılabilir, varsayılan olarak açık (#845)
+
+**Hata Düzeltmeleri**
+- **quota** Noel sıfırlaması gibi kota döngü ortasında geri yüklendikten sonra tahminlerin aşırı yüksek çıkması veya `-` görünmesi düzeltildi (#862, #865)
+- **quota** Kota birkaç dakika geç düşüldüğünde bunun başka bir cihazın kullanımı sayılması ve tahminin yükselmesi düzeltildi (#857)
+- **compatibility** Yavaş bilgisayarlarda başlangıçtan sonra eklentinin görünmemesi ve yanlış uyumsuzluk bildirmesi düzeltildi (#858)
+- **fonts** Yazı tipi listesinin kaydırma çubuğu sürüklenirken oluşabilen donma düzeltildi (#838)
+- **remote-control** Diğer cihazlardaki sohbetlerde eski mesajlar yüklenirken yaşanan takılmalar azaltıldı (#845)
+- **progress** Sonraki yanıtlar bittikten sonra eski ve tamamlanmamış görev listesinin görünmeye devam etmesi düzeltildi (#864)
+- **sync** Eşitleme klasörünün trafiği azaltıldı; büyük geçmişler daha seyrek eşitlenir (#850)
+
+### v2.21.0-beta.28
+
+**Yeni Özellikler**
+- **quota** Haftalık kota tüketim eğrisi artık tüm haftayı saklıyor, ölçek ve tarihleri gösteriyor; üzerine gelindiğinde her noktadaki kalan kota görülebiliyor (#854, PR #855)
+
+**Hata Düzeltmeleri**
+- **fonts** Çok sayıda yazı tipi yüklüyken yazı tipi listesi açıldığında uygulamanın donması düzeltildi (#838, PR #848)
+- **remote-control** Diğer cihazlardaki sohbetlerin yükleniyor ekranında kalması ve eski mesajların sık sık yüklenememesi düzeltildi (#845, PR #849)
+
+### v2.21.0-beta.27
+
+**Yeni Özellikler**
+- **sidebar** Kenar çubuğuna projeleri, sohbetleri, sabitlenmiş ve devam eden sohbetleri cihaza göre filtreleyen bir cihaz seçici eklendi; varsayılan olarak kapalı (#805, PR #846)
+- **quota** Yerel çevrimdışı kota kayıtları tek tek kaldırılabilir. Yalnızca bu cihazdaki kayıt silinir ve o hesapla yeniden oturum açıldığında tekrar görünür (#842)
+- **subagents** “Her zaman yukarıdaki izni kullan” anahtarı eklendi. Alt ajanlar Ayarlar’da seçilen izinde kalır ve ana sohbet bunu düşüremez; varsayılan olarak kapalı (#836)
+
+<details>
+<summary>v2.21.0-beta.26 / v2.20.0</summary>
+
 ### v2.21.0-beta.26
 
 **Hata Düzeltmeleri**
@@ -356,9 +393,6 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **translate** Düşünme bittikten sonra tüm bloğun yeniden çevrilmesi düzeltildi. Çevrilmiş paragraflar korunur, yalnızca eksik olanlar çevrilir (#822)
 - **remote-control** Uzun Remote Control konuşmalarında bağlam, hız ve kullanımın görünmemesi düzeltildi. Aşırı uzun konuşmalarda yine de görünmeyebilir (PR #810)
 - **quota** Çoklu hesap kapalıyken ve hesap e-postası okunamadığında farklı hesapların haftalık kota kayıtlarının birbirini etkilemesi düzeltildi (#814)
-
-<details>
-<summary>v2.21.0-beta.23 / v2.20.0</summary>
 
 ### v2.21.0-beta.23
 

@@ -135,3 +135,30 @@ test('extract and sanitize model imageInput metadata without guessing unknown mo
   assert.equal(sanitizeModelMeta({ imageInput: true, contextWindow: 200_000 })?.imageInput, true);
   assert.equal(sanitizeModelMeta({ imageInput: 'yes' }), null);
 });
+
+test('a context length set by the user replaces estimates and reported limits', async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createAiProvidersStore } = await import('../lib/ai-providers-store.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-context-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createAiProvidersStore(dir);
+  const base = { name: 'Relay', protocol: 'openai', baseUrl: 'https://relay.example/v1', apiKey: 'k', models: ['my-model', 'other'] };
+  const saved = store.upsert({ ...base, modelMeta: { 'my-model': { contextWindow: 128000 } }, contextWindows: { 'my-model': 1000000, other: 'bad', removed: 5000 } });
+  assert.equal(saved.ok, true);
+  assert.deepEqual(saved.provider.contextWindows, { 'my-model': 1000000 });
+
+  const windowOf = (model, requestedContextWindow) => resolveEffectiveContextWindow({
+    model, requestedContextWindow, runtimeObservedWindow: 64000,
+    catalogMeta: createAiProvidersStore(dir).resolveModel(`${saved.provider.id}::${model}`).modelMeta
+  });
+  assert.equal(windowOf('my-model').maxTokens, 1000000);
+  assert.equal(windowOf('other').maxTokens, 64000);
+  assert.equal(windowOf('my-model', 300000).maxTokens, 300000);
+  assert.equal(windowOf('my-model', 2000000).code, 'CONTEXT_WINDOW_EXCEEDS_MODEL_LIMIT');
+
+  // Saving without the field keeps it, for example when the model list is refreshed. An empty map clears it.
+  assert.deepEqual(store.upsert({ ...base, id: saved.provider.id, modelMeta: {} }).provider.contextWindows, { 'my-model': 1000000 });
+  assert.equal(store.upsert({ ...base, id: saved.provider.id, contextWindows: {} }).provider.contextWindows, undefined);
+});

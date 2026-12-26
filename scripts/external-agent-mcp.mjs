@@ -140,7 +140,7 @@ export const SERVER_INFO = {
 export const TOOLS = [
   {
     name: 'external_list_workers',
-    description: 'Inspect whether Powertools external subagents (子智能体 (Powertools)) are enabled in Settings, view the user configured default target, effort, allowModelOverride lock state, permission ceiling, and native reactive wakeupCapability, inspect local OpenAI Codex and on-demand Claude Code CLI availability and model catalogs, list Direct-API providers, and check active/recent subagent sessions. When allowModelOverride is false (default), omit target and reasoningEffort on external_ask / external_worker_run because configured settings are locked. Active workers include stillRunning: true and can be awaited with external_wait_workers or external_worker_run({ sessionId, waitOnly: true }).',
+    description: 'Inspect whether Powertools external subagents (子智能体 (Powertools)) are enabled in Settings, view the user configured default target, effort, allowModelOverride lock state, permission ceiling and permissionLocked state, and native reactive wakeupCapability, inspect local OpenAI Codex and on-demand Claude Code CLI availability and model catalogs, list Direct-API providers, and check active/recent subagent sessions. When allowModelOverride is false (default), omit target and reasoningEffort on external_ask / external_worker_run because configured settings are locked. Active workers include stillRunning: true and can be awaited with external_wait_workers or external_worker_run({ sessionId, waitOnly: true }).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -249,7 +249,7 @@ export const TOOLS = [
         permission: {
           type: 'string',
           enum: ['read-only', 'workspace-write', 'workspace-exec', 'full-access'],
-          description: 'Requested permission tier, capped by user settings. Full access requires an explicit request and a full-access ceiling, and is available only for local Codex and Claude Code.'
+          description: 'Requested permission tier, capped by user settings. Full access requires an explicit request and a full-access ceiling, and is available only for local Codex and Claude Code. Ignored when external_list_workers reports configured.permissionLocked: true; the tier set in Settings then always applies.'
         },
         reasoningEffort: {
           type: 'string',

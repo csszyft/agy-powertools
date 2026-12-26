@@ -27,6 +27,8 @@ import {
   validateRegistryEntry
 } from '../lib/companion-mods.mjs';
 import { startNativeIntegration } from '../lib/native-host.mjs';
+import { createCompanionUpdateChecker } from '../lib/updates.mjs';
+import { DEFAULT_SETTINGS, NON_PORTABLE_SETTING_KEYS } from '../lib/settings.mjs';
 import { SUPPORTED_LANGUAGES, getLocalePack } from '../lib/locales/index.mjs';
 import { toZhTw } from '../lib/zh-tw.mjs';
 
@@ -166,7 +168,8 @@ function createSettingsUiHarness(initialOpts = {}, hooks = {}) {
     betaProviders: () => [],
     betaProvidersList: () => Promise.resolve({ ok: true, providers: [] }),
     listExternalWorkers: () => Promise.resolve({ ok: true }),
-    listCompanionMods: () => (hooks.listCompanionMods ? hooks.listCompanionMods() : Promise.resolve({ ok: true, mods: [] }))
+    listCompanionMods: () => (hooks.listCompanionMods ? hooks.listCompanionMods() : Promise.resolve({ ok: true, mods: [] })),
+    checkCompanionUpdates: hooks.checkCompanionUpdates
   });
 
   const renderNode = (node, path = 'root') => {
@@ -611,10 +614,252 @@ test('startNativeIntegration exposes lazy read-only mods.list RPC with zero star
     assert.ok(res.mods.some(m => m.id === 'agy-supplier-models' && m.source === 'curated' && m.installed === false));
     assert.ok(res.mods.some(m => m.id === 'agy-colab-panel' && m.source === 'curated' && m.installed === false));
     assert.ok(res.mods.some(m => m.id === 'agy-powertools-mods-demo' && m.source === 'local' && m.installed === true && m.installedVersion === '0.2.0'));
+    // The renderer cannot supply a repository or opt itself into automatic checks.
+    const fake = { id: 'untrusted', installed: true, source: 'curated', installedVersion: '1.0', repoUrl: 'https://github.com/fake/repo' };
+    for (const manual of [false, true]) {
+      const checkId = seq++;
+      await onEventHandler({
+        method: 'Runtime.bindingCalled',
+        params: { name: '__agyPowertoolsHost', executionContextId: 88, payload: JSON.stringify({
+          id: checkId, method: 'mods.checkUpdates', manual, mods: [fake], autoEnabled: true
+        }) }
+      });
+      assert.deepEqual(replies.get(checkId).updates, {});
+    }
+
+    // mods.list may display a cached tag, but never accepts an instruction to go online.
+    const mod = res.mods.find(m => m.id === 'agy-colab-panel');
+    const folder = join(pluginsDir, mod.id);
+    mkdirSync(folder);
+    writeFileSync(join(dataDir, 'companion-updates.json'), JSON.stringify({
+      checkedAt: Date.now(), releases: { [mod.repoUrl]: { tag: 'v2.0' } }
+    }));
+    for (const [version, status] of [['1.1', 'available'], ['2.0.0', 'current']]) {
+      writeFileSync(join(folder, 'plugin.json'), JSON.stringify({ name: mod.id, version }));
+      const listId = seq++;
+      await onEventHandler({
+        method: 'Runtime.bindingCalled',
+        params: { name: '__agyPowertoolsHost', executionContextId: 88, payload: JSON.stringify({
+          id: listId, method: 'mods.list', manual: true
+        }) }
+      });
+      assert.equal(replies.get(listId).updates[mod.id].status, status);
+    }
   } finally {
     if (stop) await stop();
     globalThis.fetch = fetchBefore;
     tmp.clean();
+  }
+});
+
+test('companion checks use only installed curated repositories, coalesce requests and recompare cached tags for a day', async t => {
+  assert.equal(DEFAULT_SETTINGS.autoCheckCompanionUpdates, false);
+  assert.ok(NON_PORTABLE_SETTING_KEYS.has('autoCheckCompanionUpdates'));
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  let time = 1000;
+  const calls = [];
+  const target = 'https://api.github.com/repositories/1234/releases/latest';
+  const options = { now: () => time, fetcher: async (url, opts) => {
+    calls.push({ url, opts });
+    if (url !== target) return new Response(null, { status: 301, headers: { location: target } });
+    return Response.json({ tag_name: 'v2.0', html_url: 'https://example.org/untrusted' });
+  } };
+  const check = createCompanionUpdateChecker(tmp.dir, options);
+  const mod = { id: 'tray', source: 'curated', installed: true, installedVersion: '1.1.0', installedPath: '/private', repoUrl: 'https://github.com/owner/tray' };
+  const mods = [mod, { ...mod, id: 'absent', installed: false, repoUrl: 'https://github.com/owner/absent' },
+    { ...mod, id: 'local', source: 'local', repoUrl: 'https://github.com/owner/local' }];
+  assert.deepEqual(await check(mods), {});
+  assert.equal(calls.length, 0);
+  const auto = { autoEnabled: true };
+  const [a, b] = await Promise.all([check(mods, auto), check(mods, { manual: true })]);
+  assert.deepEqual(a, { tray: { status: 'available', tag: 'v2.0' } });
+  assert.deepEqual(b, a);
+  assert.deepEqual(calls.map(c => c.url), ['https://api.github.com/repos/owner/tray/releases/latest', target]);
+  for (const { opts } of calls) {
+    assert.equal(opts.redirect, 'manual');
+    assert.ok(opts.signal instanceof AbortSignal);
+    assert.doesNotMatch(JSON.stringify(opts), /private|1\.1\.0|authorization/i);
+  }
+  assert.doesNotMatch(readFileSync(join(tmp.dir, 'companion-updates.json'), 'utf8'), /private|1\.1\.0|untrusted/);
+  const reopened = createCompanionUpdateChecker(tmp.dir, options);
+  time += 86400000 - 1;
+  const mixed = await reopened([mod, { ...mod, id: 'other', installedVersion: 'dev' }], auto);
+  assert.equal(mixed.other.status, 'unsupported-release');
+  for (const [installedVersion, status] of [['2.0.0', 'current'], ['v2.1.0-beta.1', 'current'], ['2.0.0-beta.1', 'available']]) {
+    assert.equal((await reopened([{ ...mod, installedVersion }], auto)).tray.status, status);
+  }
+  assert.equal(calls.length, 2);
+  time++;
+  await reopened(mods, auto);
+  assert.equal(calls.length, 4);
+  await reopened(mods, { manual: true });
+  assert.equal(calls.length, 6);
+});
+
+test('local refresh rechecks the installed version against fresh tags without fetching, even after a restart', async t => {
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  let calls = 0, time = 1000;
+  const options = { now: () => time, fetcher: async () => {
+    calls++;
+    return Response.json({ tag_name: 'v2.0' });
+  } };
+  const mod = { id: 'demo', source: 'curated', installed: true, installedVersion: '1.1', repoUrl: 'https://github.com/user/demo' };
+  const local = { cacheOnly: true };
+  const check = createCompanionUpdateChecker(tmp.dir, options);
+  assert.deepEqual(await check([mod], local), {});
+  assert.equal(calls, 0);
+  const manual = await check([mod], { manual: true });
+  assert.deepEqual(await check([mod], local), manual);
+  const reopened = createCompanionUpdateChecker(tmp.dir, options);
+  assert.deepEqual(await reopened([{ ...mod, installedVersion: '2.0.0' }], local), { demo: { status: 'current' } });
+  assert.deepEqual(await reopened([{ ...mod, installed: false }], local), {});
+  assert.deepEqual(await reopened([{ ...mod, repoUrl: 'https://github.com/other/demo' }], local), {});
+  time += 86400000;
+  assert.deepEqual(await reopened([mod], local), {});
+  assert.equal(calls, 1);
+});
+
+test('a concurrent manual check shares pending requests and also checks newly installed repositories', async t => {
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  const a = { id: 'first', source: 'curated', installed: true, installedVersion: '1.0', repoUrl: 'https://github.com/user/first' };
+  const b = { ...a, id: 'second', repoUrl: 'https://github.com/user/second' };
+  const started = Promise.withResolvers(), gate = Promise.withResolvers();
+  const calls = [];
+  const options = { now: () => 1000, fetcher: async url => {
+    calls.push(url);
+    started.resolve();
+    await gate.promise;
+    return Response.json({ tag_name: 'v2.0' });
+  } };
+  const check = createCompanionUpdateChecker(tmp.dir, options);
+  const other = createCompanionUpdateChecker(tmp.dir, options);
+  const first = check([a], { autoEnabled: true });
+  await started.promise;
+  const manual = check([a, b], { manual: true });
+  const parallel = other([a], { autoEnabled: true });
+  const local = await other([a], { cacheOnly: true });
+  gate.resolve();
+  assert.deepEqual(local, {});
+  const [one, both, shared] = await Promise.all([first, manual, parallel]);
+  assert.equal(one.first.status, 'available');
+  assert.deepEqual(one, shared);
+  assert.equal(both.first.status, 'available');
+  assert.equal(both.second.status, 'available');
+  assert.deepEqual(await other([a, b], { cacheOnly: true }), both);
+  assert.deepEqual(calls, ['first', 'second'].map(name => `https://api.github.com/repos/user/${name}/releases/latest`));
+});
+
+test('a missing, malformed, redirected or failed release cannot hide updates for other companions', async t => {
+  const tmp = makeTempDir();
+  t.after(tmp.clean);
+  const responses = {
+    stable: Response.json({ tag_name: '1.10.0' }),
+    beta: Response.json({ tag_name: 'v2.0-beta.1' }),
+    prerelease: Response.json({ tag_name: 'v2.0', prerelease: true }),
+    draft: Response.json({ tag_name: 'v2.0', draft: true }),
+    invalid: Response.json({ tag_name: '../bad' }),
+    large: new Response('{}', { headers: { 'content-length': '2097152' } }),
+    redirect: new Response(null, { status: 301, headers: { location: 'https://example.org/repositories/1234/releases/latest' } }),
+    missing: new Response(null, { status: 404 }),
+    offline: null,
+    limited: new Response(null, { status: 429 })
+  };
+  const mods = Object.keys(responses).map(id => ({ id, source: 'curated', installed: true, installedVersion: '1.9', repoUrl: `https://github.com/demo/${id}` }));
+  mods.push({ ...mods[0], id: 'unknown', installedVersion: 'dev', repoUrl: 'https://github.com/demo/unknown' });
+  const calls = [];
+  const check = createCompanionUpdateChecker(tmp.dir, { fetcher: async url => {
+    calls.push(url);
+    const res = responses[url.split('/')[5]];
+    if (!res) throw new Error('offline');
+    return res;
+  } });
+  const results = await check(mods, { autoEnabled: true });
+  assert.equal(calls.length, Object.keys(responses).length);
+  assert.ok(calls.every(url => url.startsWith('https://api.github.com/repos/demo/')));
+  assert.equal(results.stable.status, 'available');
+  for (const id of ['beta', 'prerelease', 'draft', 'invalid', 'unknown']) assert.equal(results[id].status, 'unsupported-release');
+  for (const id of ['large', 'redirect', 'offline']) assert.equal(results[id].status, 'error');
+  assert.equal(results.missing.status, 'no-release');
+  assert.equal(results.limited.status, 'rate-limited');
+  assert.deepEqual(await check(mods, { autoEnabled: true }), results);
+  assert.equal(calls.length, Object.keys(responses).length);
+});
+
+for (const initial of ['empty', 'failed', 'installed']) test(`local refresh stays offline with auto-check enabled (initial scan ${initial})`, async t => {
+  let scans = 0, checks = 0;
+  const result = () => ({ ok: true, mods: [{ id: 'demo', source: 'curated', installed: initial === 'installed' || scans > 1 }] });
+  const ui = createSettingsUiHarness({ autoCheckCompanionUpdates: true }, {
+    listCompanionMods: async () => {
+      if (++scans === 1 && initial === 'failed') throw new Error('scan failed');
+      return result();
+    },
+    checkCompanionUpdates: async () => { checks++; return result(); }
+  });
+  t.after(ui.dispose);
+  const render = async () => {
+    for (let i = 0; i < 3; i++) { ui.renderSettings(); await ui.flushEffects(); }
+    return ui.renderSettings();
+  };
+  ui.find(ui.renderSettings(), 'agy-settings-cat-beta').props.onClick();
+  const first = await render();
+  const expected = initial === 'installed' ? 1 : 0;
+  assert.equal(checks, expected);
+  ui.find(first, 'agy-mods-refresh').props.onClick();
+  const populated = await render();
+  assert.equal(scans, 2);
+  assert.equal(checks, expected);
+  assert.equal(ui.find(populated, 'agy-mods-check').props.disabled, false);
+});
+
+test('companion update controls keep refresh local, opt in separately and link only to the curated release', async t => {
+  const calls = [];
+  const mod = { id: 'demo', name: 'Demo', installed: true, installedVersion: 'v1.1', source: 'curated', repoUrl: 'https://github.com/demo/repo' };
+  const snapshot = { ok: true, mods: [mod, { ...mod, id: 'local', source: 'local' }] };
+  const result = { status: 'available', tag: 'v2.0', html_url: 'https://example.org/ignored' };
+  const ui = createSettingsUiHarness({}, {
+    listCompanionMods: async () => snapshot,
+    checkCompanionUpdates: async manual => {
+      calls.push(manual);
+      return { ...snapshot, updates: { demo: result, local: result } };
+    }
+  });
+  t.after(ui.dispose);
+  ui.find(ui.renderSettings(), 'agy-settings-cat-beta').props.onClick();
+  const render = async () => {
+    ui.renderSettings();
+    await ui.flushEffects();
+    return ui.renderSettings();
+  };
+  await render();
+  let tree = await render();
+  assert.equal(ui.find(tree, 'agy-mods-auto-check').props.checked, false);
+  ui.find(tree, 'agy-mods-refresh').props.onClick();
+  tree = await render();
+  assert.deepEqual(calls, []);
+  ui.find(tree, 'agy-mods-check').props.onClick();
+  tree = await render();
+  assert.deepEqual(calls, [true]);
+  assert.equal(ui.collectText(ui.find(tree, 'agy-mod-status-demo')).trim(), 'v1.1');
+  const link = ui.find(tree, 'agy-mod-update-demo');
+  assert.equal(link.props.href, 'https://github.com/demo/repo/releases/tag/v2.0');
+  assert.match(ui.collectText(link), /发现新版本 v2\.0/);
+  assert.equal(ui.find(tree, 'agy-mod-update-local'), null);
+  ui.find(tree, 'agy-mods-auto-check').props.onCheckedChange(true);
+  tree = await render();
+  assert.equal(ui.options.autoCheckCompanionUpdates, true);
+  assert.deepEqual(calls, [true, false]);
+  ui.find(tree, 'agy-mods-auto-check').props.onCheckedChange(false);
+  await render();
+  assert.deepEqual(calls, [true, false]);
+  for (const language of SUPPORTED_LANGUAGES) {
+    ui.setLanguage(language);
+    const section = ui.find(ui.renderSettings(), 'agy-companion-mods-section');
+    const copy = ui.collectText(section);
+    assert.doesNotMatch(copy, FORBIDDEN_DOT_RE);
+    if (language !== 'en') assert.doesNotMatch(copy, /Automatically check once|Only installed curated|Version v2\.0 available/, language);
   }
 });
 
@@ -749,7 +994,7 @@ test('CompanionModsSection renders curated and local mods, supports copy prompt 
       ui.find(tree, 'agy-settings-cat-general').props.onClick();
       tree = ui.renderSettings();
       const searchInput = ui.find(tree, 'agy-settings-search');
-      for (const q of ['插件的插件', '伴生插件', 'agy-powertools-mods', 'agy-supplier-models', 'agy-colab-panel', 'colab', 'Plugins for Powertools']) {
+      for (const q of ['插件的插件', '伴生插件', '检查更新', 'agy-powertools-mods', 'agy-supplier-models', 'agy-colab-panel', 'colab', 'Plugins for Powertools']) {
         searchInput.props.onChange({ target: { value: q } });
         const filtered = ui.renderSettings();
         assert.ok(ui.find(filtered, 'agy-companion-mods-section'), `Search "${q}" must find CompanionModsSection`);

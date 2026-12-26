@@ -2621,6 +2621,25 @@ test('sidebarQuotaPanel defaults off, validates boolean, persists, and is portab
   assert.equal(store.reset().sidebarQuotaPanel, false);
 });
 
+test('sidebarMachineSwitcher is opt-in and portable, but its device selection is never exported or synced', async t => {
+  const { portableSettings } = await import('../lib/webdav-snapshot.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-settings-machine-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createSettingsStore(dir);
+  assert.equal(DEFAULT_SETTINGS.sidebarMachineSwitcher, false);
+  assert.throws(() => store.set({ sidebarMachineSwitcher: 'true' }), /设置/);
+  store.set({ sidebarMachineSwitcher: true });
+  assert.equal(createSettingsStore(dir).get().sidebarMachineSwitcher, true);
+  const settings = { ...store.get(), sidebarMachineFilter: 'local' };
+  const exported = exportSettingsPayload(settings);
+  assert.equal(sanitizeImportedSettings(exported).patch.sidebarMachineSwitcher, true);
+  assert.equal(Object.hasOwn(exported.settings, 'sidebarMachineFilter'), false);
+  const snapshot = portableSettings(settings);
+  assert.equal(snapshot.sidebarMachineSwitcher, true);
+  assert.equal(Object.hasOwn(snapshot, 'sidebarMachineFilter'), false);
+  assert.equal(store.reset().sidebarMachineSwitcher, false);
+});
+
 test('sidebarHideLocalMachine defaults false, validates booleans, and stays portable across export/import and WebDAV', async t => {
   const { portableSettings } = await import('../lib/webdav-snapshot.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'agy-settings-hide-local-machine-'));

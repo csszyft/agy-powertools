@@ -327,6 +327,43 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.21.0-beta.29
+
+**Novedades**
+- **language** Si Antigravity ya usa el mismo idioma, se conserva su propia traducción y el plugin solo completa el texto que falta (#859)
+- **subagents** Se puede definir la longitud de contexto de cada modelo de proveedor personalizado para los subagentes externos
+- **files** Mantén pulsada Option / Alt y haz clic en un archivo para abrirlo con la aplicación predeterminada (PR #869)
+- **mods** La página de plugins complementarios permite buscar actualizaciones de los plugins seleccionados instalados. Solo avisa de las versiones nuevas, nunca las instala automáticamente (#856, PR #866)
+- **remote-control** Nuevo interruptor para el uso de conversaciones de otros dispositivos, que puedes desactivar si cargan despacio; activado por defecto (#845)
+
+**Correcciones**
+- **quota** Se corrigen las estimaciones de cuota muy infladas o mostradas como `-` tras restaurarse la cuota a mitad de ciclo, como en el reinicio de Navidad (#862, #865)
+- **quota** Se corrigen las estimaciones demasiado altas cuando la cuota se descuenta con unos minutos de retraso y se tomaba por uso de otro dispositivo (#857)
+- **compatibility** Se corrige que el plugin no apareciera y avisara de una incompatibilidad falsa al iniciar en equipos lentos (#858)
+- **fonts** Se corrige un posible bloqueo al arrastrar la barra de desplazamiento de la lista de fuentes (#838)
+- **remote-control** Se reducen los bloqueos al cargar mensajes antiguos en conversaciones de otros dispositivos (#845)
+- **progress** Se corrige que una lista de tareas antigua sin terminar siguiera visible tras acabar los turnos posteriores (#864)
+- **sync** Se reduce el tráfico de la carpeta de sincronización; los historiales grandes se sincronizan con menos frecuencia (#850)
+
+### v2.21.0-beta.28
+
+**Novedades**
+- **quota** La curva de consumo semanal ahora conserva toda la semana, muestra escala y fechas, e indica la cuota restante de cada punto al pasar el cursor (#854, PR #855)
+
+**Correcciones**
+- **fonts** Se corrige el bloqueo de la aplicación al abrir la lista de fuentes cuando hay muchas fuentes instaladas (#838, PR #848)
+- **remote-control** Se corrigen las conversaciones de otros dispositivos que se quedaban cargando y los mensajes antiguos que a menudo no se cargaban (#845, PR #849)
+
+### v2.21.0-beta.27
+
+**Novedades**
+- **sidebar** Nuevo selector de dispositivo en la barra lateral para filtrar por dispositivo los proyectos, las conversaciones y los chats fijados y en curso; desactivado por defecto (#805, PR #846)
+- **quota** Los registros locales de cuota sin conexión se pueden eliminar uno a uno. Solo se borra el registro local y vuelve a aparecer al iniciar sesión de nuevo en esa cuenta (#842)
+- **subagents** Nuevo interruptor «Usar siempre el permiso de arriba»: los subagentes mantienen el permiso elegido en Ajustes y el chat principal no puede reducirlo; desactivado por defecto (#836)
+
+<details>
+<summary>v2.21.0-beta.26 / v2.20.0</summary>
+
 ### v2.21.0-beta.26
 
 **Correcciones**
@@ -356,9 +393,6 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **translate** Se corrige la retraducción completa de los bloques de razonamiento al terminar. Los párrafos ya traducidos se conservan y solo se traducen los que faltan (#822)
 - **remote-control** Se corrige la falta de contexto, velocidad y uso en conversaciones largas de Remote Control. En conversaciones extremadamente largas aún pueden no mostrarse (PR #810)
 - **quota** Se corrige que los registros de cuota semanal de distintas cuentas se afectaran entre sí cuando el modo multicuenta está desactivado y no se puede leer el correo de la cuenta (#814)
-
-<details>
-<summary>v2.21.0-beta.23 / v2.20.0</summary>
 
 ### v2.21.0-beta.23
 

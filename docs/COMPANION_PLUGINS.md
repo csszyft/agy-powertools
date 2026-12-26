@@ -43,6 +43,14 @@ Agy Powertools 鼓励社区围绕 Antigravity 2.0 生态开发轻量、可独立
 - 为自定义 CSS 类名、DOM 根节点、`data-testid` 和全局对象加上独立前缀（例如 `.ptmod-<slug>-*`），避免与原生界面或 Powertools 产生样式或事件冲突。
 - Powertools 本地扫描器仅对 `~/.gemini/config/plugins/` 进行**深度 1 的只读扫描**，自动跳过 `agy-powertools`、点开头目录与符号链接，绝不会自动下载或执行任何第三方伴生插件代码。
 
+#### 检查伴生插件更新
+
+点击「检查更新」会向 `api.github.com` 查询已安装的精选插件的最新正式版。GitHub 会看到所查询的仓库，Powertools 不上传本地路径、已安装版本或配置。
+
+自动检查默认关闭。在本机开启后，打开此页时每 24 小时最多自动查询一次。刷新列表只扫描本机，并用最近 24 小时缓存的发布标签重新比较安装版本。刚安装的插件如果还没有缓存，可点击「检查更新」立即查询。
+
+请在 GitHub 发布正式版，并使用能与 `plugin.json` 比较的版本标签，例如 `v2.0` 等同于 `2.0.0`。发现新版后，用户可以打开对应的发布页，按插件作者的说明升级。Powertools 不会下载或安装伴生插件。
+
 ### 3. 安全复用 Powertools 共享配置与主题 CSS 变量
 
 如果你的伴生插件希望与 Powertools 的视觉风格或自定义供应商保持一致，请**仅以只读方式**读取公开配置与 CSS 变量：
@@ -278,6 +286,14 @@ Install your companion plugin as a sibling folder next to `agy-powertools`:
 - Store your plugin's own state in `~/.gemini/antigravity/plugin_data/<your-plugin-id>/`.
 - Namespace CSS classes, DOM roots, `data-testid` attributes, and globals (for example `.ptmod-<slug>-*`) to avoid collisions with Antigravity or Powertools.
 - Powertools scans `~/.gemini/config/plugins/` **read-only at depth 1**, skips `agy-powertools`, rejects symlinks and path escapes, enforces a 32 KiB `plugin.json` cap, and never auto-downloads or executes third-party mods.
+
+#### Checking for companion updates
+
+**Check for updates** queries `api.github.com` for the latest stable releases of installed plugins in the curated directory. GitHub sees the repositories queried. Powertools sends no local paths, installed versions or settings.
+
+Automatic checks are off by default. If enabled on this device, opening the section triggers at most one automatic check every 24 hours. **Refresh** stays offline and compares installed versions with release tags cached in the last 24 hours. For a newly installed plugin with no cached result, use **Check for updates** to check immediately.
+
+Publish a stable GitHub release with a tag that can be compared to the version in `plugin.json`. For example, `v2.0` and `2.0.0` are equivalent. When a newer version is available, users can open its release page and follow the author's upgrade instructions. Powertools does not download or install companion plugins.
 
 ### 3. Safely Reading Powertools Shared Config & Theme Variables
 

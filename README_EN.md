@@ -327,6 +327,43 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.29
+
+**Features**
+- **language** When Antigravity already uses the same language, its own translation is kept and the plugin only fills in missing text (#859)
+- **subagents** Set the context length of each custom provider model used by external subagents
+- **files** Hold Option / Alt and click a file to open it with the default app (PR #869)
+- **mods** Check installed curated plugins for updates on the "Plugins for Powertools" page. New versions are only shown, never installed automatically (#856, PR #866)
+- **remote-control** Add a "Usage for conversations on other devices" switch that can be turned off when those conversations load slowly; on by default (#845)
+
+**Bug Fixes**
+- **quota** Fix quota estimates becoming far too high or showing `-` after quota is restored mid-cycle, such as the Christmas reset (#862, #865)
+- **quota** Fix estimates that were too high when quota is charged a few minutes late, which was mistaken for usage on another device (#857)
+- **compatibility** Fix the plugin not appearing and reporting a false incompatibility after startup on slower computers (#858)
+- **fonts** Fix a possible freeze when dragging the scrollbar of the font list (#838)
+- **remote-control** Reduce loading stalls when reading older messages in conversations on other devices (#845)
+- **progress** Fix an old unfinished task list staying in Task Progress after later turns have ended (#864)
+- **sync** Reduce traffic to the sync folder; large histories now sync less often (#850)
+
+### v2.21.0-beta.28
+
+**Features**
+- **quota** The weekly quota burn curve now keeps the whole week, shows scale and date labels, and displays the remaining quota at each point on hover (#854, PR #855)
+
+**Bug Fixes**
+- **fonts** Fix the app freezing when the font list opens on computers with many installed fonts (#838, PR #848)
+- **remote-control** Fix conversations on other devices staying on the loading screen and older messages often failing to load (#845, PR #849)
+
+### v2.21.0-beta.27
+
+**Features**
+- **sidebar** Add a sidebar device switcher that filters projects, conversations, pinned and running chats by device; off by default (#805, PR #846)
+- **quota** Local offline quota snapshots can now be removed one by one. Only the local record is deleted, and it returns after you sign in to that account again (#842)
+- **subagents** Add an "Always use the permission above" switch that keeps subagents on the permission chosen in Settings, so the main chat cannot lower it; off by default (#836)
+
+<details>
+<summary>v2.21.0-beta.26 / v2.20.0</summary>
+
 ### v2.21.0-beta.26
 
 **Bug Fixes**
@@ -356,9 +393,6 @@ The extensions below are maintained and published independently by community aut
 - **translate** Fix whole thinking blocks being translated again after thinking ends. Finished paragraphs are kept and only missing ones are translated (#822)
 - **remote-control** Fix long Remote Control conversations not showing context, speed, and usage. Extremely long conversations may still not show them (PR #810)
 - **quota** Fix weekly quota records of different accounts affecting each other when multi-account is off and the account email is unavailable (#814)
-
-<details>
-<summary>v2.21.0-beta.23 / v2.20.0</summary>
 
 ### v2.21.0-beta.23
 

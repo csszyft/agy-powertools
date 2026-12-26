@@ -327,6 +327,43 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.21.0-beta.29
+
+**Novidades**
+- **language** Quando o Antigravity já usa o mesmo idioma, a tradução oficial é mantida e o plugin só completa o texto que falta (#859)
+- **subagents** É possível definir o tamanho do contexto de cada modelo de provedor personalizado usado pelos subagentes externos
+- **files** Segure Option / Alt e clique em um arquivo para abri-lo com o aplicativo padrão (PR #869)
+- **mods** A página de plugins complementares pode verificar atualizações dos plugins selecionados instalados. Novas versões são apenas avisadas, nunca instaladas automaticamente (#856, PR #866)
+- **remote-control** Novo botão para o uso de conversas em outros dispositivos, que pode ser desativado se elas carregarem devagar; ativado por padrão (#845)
+
+**Correções**
+- **quota** Correção das estimativas de cota muito altas ou exibidas como `-` depois que a cota é restaurada no meio do ciclo, como na redefinição de Natal (#862, #865)
+- **quota** Correção das estimativas altas demais quando a cota é descontada com alguns minutos de atraso e era confundida com uso em outro dispositivo (#857)
+- **compatibility** Correção do plugin que não aparecia e informava uma incompatibilidade falsa ao iniciar em computadores mais lentos (#858)
+- **fonts** Correção de um possível travamento ao arrastar a barra de rolagem da lista de fontes (#838)
+- **remote-control** Redução dos travamentos ao carregar mensagens antigas em conversas de outros dispositivos (#845)
+- **progress** Correção da lista de tarefas antiga e inacabada que continuava visível após o fim das respostas seguintes (#864)
+- **sync** Redução do tráfego da pasta de sincronização; históricos grandes são sincronizados com menos frequência (#850)
+
+### v2.21.0-beta.28
+
+**Novidades**
+- **quota** A curva de consumo semanal agora mantém a semana inteira, mostra escala e datas e exibe a cota restante de cada ponto ao passar o cursor (#854, PR #855)
+
+**Correções**
+- **fonts** Correção do travamento do aplicativo ao abrir a lista de fontes quando há muitas fontes instaladas (#838, PR #848)
+- **remote-control** Correção das conversas de outros dispositivos que ficavam carregando e das mensagens antigas que muitas vezes não carregavam (#845, PR #849)
+
+### v2.21.0-beta.27
+
+**Novidades**
+- **sidebar** Novo seletor de dispositivos na barra lateral para filtrar por dispositivo projetos, conversas e chats fixados e em andamento; desativado por padrão (#805, PR #846)
+- **quota** Os registros locais de cota offline podem ser removidos um a um. Apenas o registro local é excluído, e ele reaparece ao entrar novamente nessa conta (#842)
+- **subagents** Nova opção “Sempre usar a permissão acima”, que mantém os subagentes na permissão escolhida nas configurações sem que o chat principal possa reduzi-la; desativada por padrão (#836)
+
+<details>
+<summary>v2.21.0-beta.26 / v2.20.0</summary>
+
 ### v2.21.0-beta.26
 
 **Correções**
@@ -356,9 +393,6 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **translate** Correção da retradução completa dos blocos de raciocínio após o término. Os parágrafos já traduzidos são mantidos e apenas os que faltam são traduzidos (#822)
 - **remote-control** Correção da ausência de contexto, velocidade e uso em conversas longas do Remote Control. Em conversas extremamente longas, eles ainda podem não aparecer (PR #810)
 - **quota** Correção da interferência entre registros de cota semanal de contas diferentes quando o modo de várias contas está desativado e o e-mail da conta não está disponível (#814)
-
-<details>
-<summary>v2.21.0-beta.23 / v2.20.0</summary>
 
 ### v2.21.0-beta.23
 

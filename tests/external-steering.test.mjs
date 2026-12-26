@@ -97,6 +97,15 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function isProcessDead(pid) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return err.code === 'ESRCH';
+  }
+}
+
 // ---------------------------------------------------------------- unit tests
 
 test('steering constants stay in sync with the published contract', () => {
@@ -415,10 +424,16 @@ test('the queue recovers a dead writer, expires stale replies and keeps only the
     timeout: 5000, windowsHide: true, encoding: 'utf8'
   });
   assert.equal(lockOwner.status, 0, lockOwner.stderr);
-  const first = createWorkerQuestion({ dataDir, sessionId, runId, question: 'Proceed?', now: 1000, expiresAt: 1100 });
+  const deadOwnerDeadline = Date.now() + 5000;
+  while (!isProcessDead(lockOwner.pid) && Date.now() < deadOwnerDeadline) await sleep(10);
+  assert.equal(isProcessDead(lockOwner.pid), true, 'the spawned lock writer must exit before recovery is checked');
+
+  const createdAt = 1000;
+  const expiresAt = createdAt + 5000;
+  const first = createWorkerQuestion({ dataDir, sessionId, runId, question: 'Proceed?', now: createdAt, expiresAt });
   assert.equal(first.ok, true, first.error);
-  assert.equal(getWorkerCommsState({ dataDir, sessionId, runId, now: 1100 }).pendingQuestion, null);
-  assert.equal(enqueueSteeringMessage({ dataDir, sessionId, runId, replyTo: first.question.id, body: 'Yes', now: 1100 }).code, 'question-not-pending');
+  assert.equal(getWorkerCommsState({ dataDir, sessionId, runId, now: expiresAt }).pendingQuestion, null);
+  assert.equal(enqueueSteeringMessage({ dataDir, sessionId, runId, replyTo: first.question.id, body: 'Yes', now: expiresAt }).code, 'question-not-pending');
 
   writeFileSync(lockPath, `${process.pid}.22222222-2222-2222-2222-222222222222`);
   const timeout = await waitForQuestionAnswer({ dataDir, sessionId, questionId: first.question.id, waitMs: 0 });
@@ -426,7 +441,7 @@ test('the queue recovers a dead writer, expires stale replies and keeps only the
   assert.ok(existsSync(lockPath), 'a live writer keeps its lock');
   rmSync(lockPath);
 
-  assert.equal(enqueueSteeringMessage({ dataDir, sessionId, runId, body: 'Try again later', now: 1100 }).ok, true);
+  assert.equal(enqueueSteeringMessage({ dataDir, sessionId, runId, body: 'Try again later', now: expiresAt }).ok, true);
   resolveAbandonedQuestions({ dataDir, sessionId, runId, status: 'failed' });
   assert.equal(getWorkerCommsState({ dataDir, sessionId, runId }).pendingSteeringCount, 0);
   const resumed = createWorkerQuestion({ dataDir, sessionId, runId: 'run_resume', question: 'Try again?' });

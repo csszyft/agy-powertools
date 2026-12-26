@@ -327,6 +327,43 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.29
+
+**Neue Funktionen**
+- **language** Wenn Antigravity bereits dieselbe Sprache verwendet, bleibt die offizielle Übersetzung erhalten und das Plugin ergänzt nur fehlende Texte (#859)
+- **subagents** Für jedes Modell eigener Anbieter lässt sich die Kontextlänge für externe Subagenten festlegen
+- **files** Option / Alt gedrückt halten und auf eine Datei klicken, um sie mit der Standard-App zu öffnen (PR #869)
+- **mods** Auf der Seite für Begleit-Plugins lassen sich installierte kuratierte Plugins auf Updates prüfen. Neue Versionen werden nur angezeigt, nie automatisch installiert (#856, PR #866)
+- **remote-control** Neuer Schalter für die Nutzung von Unterhaltungen auf anderen Geräten, abschaltbar bei langsamem Laden; standardmäßig aktiviert (#845)
+
+**Fehlerbehebungen**
+- **quota** Kontingentschätzungen sind nach einer Wiederherstellung mitten im Zyklus, etwa dem Weihnachts-Reset, nicht mehr viel zu hoch oder `-` (#862, #865)
+- **quota** Um einige Minuten verspätet abgezogenes Kontingent wird nicht mehr als Nutzung eines anderen Geräts gewertet und treibt die Schätzung nicht mehr hoch (#857)
+- **compatibility** Auf langsameren Computern erscheint das Plugin nach dem Start wieder und meldet keine falsche Inkompatibilität mehr (#858)
+- **fonts** Ein mögliches Einfrieren beim Ziehen der Bildlaufleiste in der Schriftliste wurde behoben (#838)
+- **remote-control** Ältere Nachrichten in Unterhaltungen auf anderen Geräten bleiben beim Laden seltener hängen (#845)
+- **progress** Eine alte unfertige Aufgabenliste bleibt nach späteren Antworten nicht mehr im Aufgabenfortschritt stehen (#864)
+- **sync** Weniger Datenverkehr im Synchronisationsordner; große Verläufe werden seltener synchronisiert (#850)
+
+### v2.21.0-beta.28
+
+**Neue Funktionen**
+- **quota** Die wöchentliche Verbrauchskurve behält jetzt die ganze Woche, zeigt Skala und Datumsangaben und beim Darüberfahren das verbleibende Kontingent zu jedem Zeitpunkt (#854, PR #855)
+
+**Fehlerbehebungen**
+- **fonts** Die App friert beim Öffnen der Schriftliste nicht mehr ein, wenn viele Schriften installiert sind (#838, PR #848)
+- **remote-control** Unterhaltungen auf anderen Geräten bleiben nicht mehr im Ladezustand hängen, und ältere Nachrichten werden wieder geladen (#845, PR #849)
+
+### v2.21.0-beta.27
+
+**Neue Funktionen**
+- **sidebar** Neue Geräteauswahl in der Seitenleiste, die Projekte, Unterhaltungen sowie angeheftete und laufende Chats nach Gerät filtert; standardmäßig aus (#805, PR #846)
+- **quota** Lokale Offline-Kontingenteinträge lassen sich einzeln entfernen. Gelöscht wird nur der lokale Eintrag, nach erneuter Anmeldung mit dem Konto erscheint er wieder (#842)
+- **subagents** Neuer Schalter „Immer die obige Berechtigung verwenden“: Subagenten behalten die in den Einstellungen gewählte Berechtigung, der Hauptchat kann sie nicht herabsetzen; standardmäßig aus (#836)
+
+<details>
+<summary>v2.21.0-beta.26 / v2.20.0</summary>
+
 ### v2.21.0-beta.26
 
 **Fehlerbehebungen**
@@ -356,9 +393,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **translate** Denkblöcke werden nach dem Ende des Denkvorgangs nicht mehr vollständig neu übersetzt. Fertige Absätze bleiben erhalten, nur fehlende werden übersetzt (#822)
 - **remote-control** Fehlende Anzeige von Kontext, Geschwindigkeit und Nutzung in langen Remote-Control-Unterhaltungen behoben. Bei extrem langen Unterhaltungen kann sie weiterhin fehlen (PR #810)
 - **quota** Wochenkontingent-Einträge verschiedener Konten beeinflussen sich nicht mehr gegenseitig, wenn die Mehrkontenfunktion aus und die Konto-E-Mail nicht verfügbar ist (#814)
-
-<details>
-<summary>v2.21.0-beta.23 / v2.20.0</summary>
 
 ### v2.21.0-beta.23
 

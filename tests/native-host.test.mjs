@@ -2371,6 +2371,12 @@ test('PR #738: native-host enriches local snapshots read-only from accounts.json
   assert.equal(observeReply.snapshots['offline@example.com'].alias, '主力账号');
   assert.equal(vaultAccessed, 0, 'Read-only quota snapshot enrichment must never touch credential vault');
 
+  const afterRemove = await rpc('quota.removeSnapshot', undefined, { accountKey: 'offline@example.com' });
+  assert.equal(afterRemove.removed, true);
+  assert.deepEqual(Object.keys(afterRemove.snapshots), ['live@example.com']);
+  assert.deepEqual(Object.keys((await rpc('quota.history', undefined, {})).snapshots), ['live@example.com']);
+  assert.equal(JSON.parse(readFileSync(join(dataDir, 'accounts.json'), 'utf8')).accounts.length, 1, 'Saved accounts stay untouched');
+
   const detected = await rpc('beta.detectLocalProviders', undefined, {});
   assert.equal(detectCalls, 1);
   assert.equal(detected.ok, true);
