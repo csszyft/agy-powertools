@@ -262,10 +262,15 @@ async function main() {
       const betaBroken = report.betaDryRun.summary.skipped > 0 || report.betaDryRun.summary.error > 0 || report.betaDryRun.needsAdaptation.length > 0;
       const mainBroken = report.mainDryRun.summary.skipped > 0 || report.mainDryRun.summary.error > 0 || report.mainDryRun.needsAdaptation.length > 0;
 
-      if (mainBroken) {
-        console.log(`::warning::upstream/main custom-patch check reported ${report.mainDryRun.needsAdaptation.length} module(s) needing adaptation.`);
+      const targetIsMain = opts.upstreamRef === 'main';
+      const targetBroken = targetIsMain ? mainBroken : betaBroken;
+      const alternateBroken = targetIsMain ? betaBroken : mainBroken;
+      const alternateLabel = targetIsMain ? 'upstream/beta' : 'upstream/main';
+      const alternateCount = targetIsMain ? report.betaDryRun.needsAdaptation.length : report.mainDryRun.needsAdaptation.length;
+      if (alternateBroken) {
+        console.log(`::warning::${alternateLabel} custom-patch check reported ${alternateCount} module(s) needing adaptation.`);
       }
-      report.status = (betaBroken || mainBroken) ? 'adaptation-needed-up-to-date' : 'up-to-date';
+      report.status = targetBroken ? 'adaptation-needed-up-to-date' : 'up-to-date';
       writeReport(opts.reportPath, report);
       writeSummary([
         `### Daily Upstream Sync (${opts.upstreamRef})`,
@@ -273,7 +278,7 @@ async function main() {
         `- Status: **${report.status}** (HEAD \`${report.headBefore}\` already contains \`${targetRef}\` \`${shortUpstreamSha}\`, \`v${report.oldVersion}\`)`,
         formatDualBaselineSection(report.betaDryRun, report.mainDryRun)
       ].join('\n'));
-      if (betaBroken || mainBroken) {
+      if (targetBroken) {
         process.exitCode = 1;
       }
       return;
