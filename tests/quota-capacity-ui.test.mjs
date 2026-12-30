@@ -53,6 +53,19 @@ test('capacity chart has finite coordinates, headroom, a zero baseline and deter
   assert.equal(early.points[0].time, now - day);
 });
 
+test('a cycle ended by an early restore is dated by the restore and stays before the next one', () => {
+  const reset = now - 12 * 3600000, restored = reset - 2 * day;
+  const before = cycle(0, { resetTimeMs: reset, cycleStartMs: reset - week, capturedAtMs: restored - 3600000 });
+  const after = cycle(0, { resetTimeMs: reset, cycleStartMs: restored, capturedAtMs: reset - 3600000, flags: ['earlyReset'] });
+  const live = cycle(0, { resetTimeMs: reset + week, cycleStartMs: reset, capturedAtMs: now });
+  const chart = build([before, after], { now, current: live });
+  assert.deepEqual(chart.plotted.map(row => row.record), [before, after, live]);
+  assert.deepEqual(chart.plotted.map(row => row.time), [restored, reset - 3600000, now]);
+  assert.deepEqual(chart.plotted.map(row => row.end), [restored, reset, reset + week]);
+  assert.equal(build([before], { now, current: { ...after, capturedAtMs: now } }).plotted[0].time, restored);
+  assert.equal(build([before, { ...after, accountKey: 'other' }], { now }).plotted.find(row => row.record === before).time, reset);
+});
+
 test('capacity ranges use actual reset and capture times, including 7d, and 10% scaling preserves relative change', () => {
   const rows = [1, 6, 8, 30, 31, 90, 91].map(age => cycle(age));
   for (const [range, count] of [['7d', 2], ['30d', 4], ['90d', 6], ['all', 7]]) {

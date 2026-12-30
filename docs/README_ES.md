@@ -206,6 +206,13 @@ Reinstalar conserva los ajustes guardados y no cierra Antigravity por la fuerza.
 
 Al iniciar por primera vez tras una actualización, Powertools migra la caché de uso de las fuentes activadas a `db-events-cache.sqlite` y `usage-history-cache.sqlite`. Después de cada migración correcta, conserva el archivo JSON original como copia de seguridad con la extensión `*.json.migrated.bak` para sistemas sin SQLite. Si la migración se interrumpe o la carpeta es de solo lectura, Powertools vuelve a intentarlo al iniciar o actualizar los datos. Las bases de datos originales de las conversaciones no cambian.
 
+**Si Antigravity no puede conectarse en el primer inicio y Powertools no aparece** (sin TUN ni proxy del sistema): Antigravity desactiva los complementos sin conexión. En Windows, cierra Antigravity por completo y ejecuta esto en PowerShell con tu puerto. Después, activa el proxy integrado en los ajustes de cuenta y red de Powertools.
+
+```powershell
+$env:HTTP_PROXY = $env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -ArgumentList '--proxy-server=http://127.0.0.1:7890'
+```
+
 ### Actualizaciones y desinstalación
 
 - **Actualizaciones dentro de la app**: Abre **Powertools -> Configuración -> Acerca de -> Buscar actualizaciones** y haz clic en **Instalar actualización**. Los paquetes se verifican con SHA-256 y se revierten automáticamente si el inicio falla.
@@ -327,6 +334,96 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 
 ## Registro de cambios
 
+### v2.21.0-beta.35
+
+**Novedades**
+- **ai** La mejora de prompts también funciona al editar un mensaje enviado o mientras una conversación está en curso. Si cambias de conversación durante la reescritura, el resultado se inserta al volver
+- **subagents** Puedes enviar indicaciones a un subagente de Codex mientras se ejecuta, sin esperar a que termine (PR #916)
+- **conversation** El despliegue automático de los bloques de razonamiento y el plegado de las tarjetas MCP también se aplican a los paneles de subagentes y preguntas laterales (PR #917)
+- **quota** Los restablecimientos de cuota muestran la cuenta atrás y la hora exacta (PR #920)
+- **sidebar** En el grupo de conversaciones en curso de la barra lateral, las leídas aparecen debajo de las que se están ejecutando (#933)
+- **plugins** Se añade Family Usage al directorio de complementos. Reúne el uso de los dispositivos de un grupo familiar (PR #925)
+
+**Correcciones**
+- **accounts** Se corrige que el cambio automático de cuenta no hiciera nada al terminar la cuenta atrás, sin explicación, si había otras conversaciones en curso. Ahora indica que está esperando y cambia cuando terminan
+- **accounts** El cambio automático tiene en cuenta la cuota de 5 horas, la semanal y el plan, en lugar de elegir una cuenta con poca cuota semanal porque la de 5 horas es algo mayor
+- **pricing** Los costes de las conversaciones y del resumen usan los precios definidos en la página de precios. Carbon se calcula por defecto al triple del precio oficial de la API y se puede cambiar
+- **subagents** Se corrige que el panel de subagente acoplado a la derecha desapareciera al cambiar de conversación (#919, PR #926)
+- **overview** Se corrige que las tarjetas de progreso y cuota aparecieran a veces encima de las secciones propias de Antigravity (PR #921)
+- **quota** Se corrige que no se mostrara la hora de restablecimiento cuando la cuota volvía al 100 % a mitad de ciclo (PR #920)
+- **composer** Se corrige que los nombres largos de subagentes junto al cuadro de entrada se cortaran sin puntos suspensivos (PR #913)
+- **files** Se corrige que en Windows la ventana del editor quedara a veces oculta al abrir un archivo en VS Code u otro editor (#927, PR #932)
+- **wsl** Se corrige que en WSL la opción de abrir la carpeta de un archivo abriera siempre Documentos (#929)
+- **macos** Se corrige que los reinicios automáticos en macOS y Linux cerraran a veces una ventana recién abierta (#934)
+
+### v2.21.0-beta.34
+
+**Novedades**
+- **ai** La mejora de prompts puede adaptar el orden y la redacción al modelo seleccionado. Desactivado de forma predeterminada (PR #904)
+- **ai** Se ocultan más formatos de claves en el contenido enviado a servicios de IA (PR #905)
+
+**Correcciones**
+- **update** Se corrigen las actualizaciones en la aplicación que en Windows fallaban y volvían a la versión anterior cuando otro programa usa la carpeta del plugin. Si la actualización a esta versión también falla, instálala manualmente una vez (#910)
+- **accounts** Se corrige que la cuenta a veces no cambiara automáticamente cuando el mensaje de cuota agotada no está en inglés
+- **subagents** Se corrige la longitud de contexto demasiado pequeña de Kimi K3, GLM-5.4, MiniMax M4 y Qwen4, que también podía compactar la conversación demasiado pronto (#912)
+- **subagents** Se corrige que no se cargaran los modelos de subagentes de un plugin complementario cuando este tarda en iniciarse (#909)
+
+### v2.21.0-beta.33
+
+**Novedades**
+- **composer** Al pegar varios archivos se adjuntan todos, no solo el primero. A partir de 5 adjuntos, los demás archivos locales se insertan como referencias (PR #899)
+- **composer** Se pueden pegar carpetas en el cuadro de entrada y se insertan como referencias de carpeta (PR #899)
+
+**Correcciones**
+- **quota** Se corrigen la fecha y el orden incorrectos del ciclo anterior en el gráfico de evolución de la cuota tras un restablecimiento anticipado
+
+<details>
+<summary>v2.21.0-beta.32 / v2.20.0</summary>
+
+### v2.21.0-beta.32
+
+**Novedades**
+- **plugins** Se añade Token Stats, que muestra el desglose del uso de tokens, a la lista de plugins complementarios (PR #895)
+- **pricing** Los costes muy pequeños se muestran como `< $0.0001` en lugar de cero (PR #893)
+
+**Correcciones**
+- **overview** Se corrige un área invisible pero pulsable que quedaba a la derecha al contraer el resumen fijado con el atajo o el botón (PR #889)
+- **overview** Se corrige el cambio continuo de posición de las tarjetas al usar un plugin complementario que también añade tarjetas al resumen (PR #887)
+- **quota** Se corrige que el uso anterior a un restablecimiento de la cuota a veces siguiera contando en la semana actual (PR #898)
+- **quota** Se corrige que la estimación de la cuota semanal pudiera quedarse en `-` tras usar la cuota en otro dispositivo (#896)
+- **wsl** Se corrige que el contexto y la velocidad desaparecieran repetidamente en la ventana de Windows cuando otro equipo se conecta a WSL por SSH, o al ejecutar la versión de Linux de Antigravity en WSL (#897)
+- **files** Se indica el motivo cuando no se puede previsualizar un archivo de Office fuera de la carpeta del proyecto actual (#829)
+- **perf** El resumen rápido de la barra de título deja de actualizarse mientras la ventana está oculta (PR #892)
+
+### v2.21.0-beta.31
+
+**Novedades**
+- **subagents** El panel de subagentes muestra en directo el razonamiento, las respuestas y las acciones en curso de Claude Code y Codex (PR #875)
+- **subagents** Puedes enviar indicaciones a un subagente de Claude Code mientras se ejecuta. Con los que no lo admiten, como Codex, "Encolar" envía el mensaje al terminar la tarea actual (PR #877)
+- **providers** Los proveedores Magpie importados con un clic mantienen su lista de modelos sincronizada, y los proveedores locales ya configurados se pueden actualizar con un clic. Los que tienen modelos elegidos a mano no se cambian automáticamente (#867, PR #868)
+
+**Correcciones**
+- **subagents** Se corrige que los subagentes ya terminados siguieran esperando, o agotaran el tiempo y perdieran el resultado, porque un programa que habían iniciado seguía en marcha
+- **sidebar** Se corrige que cambiar el número de conversaciones por proyecto en la barra lateral no tuviera efecto en Antigravity 2.43 y posteriores (PR #880)
+- **subagents** Se corrige que el texto sin enviar apareciera en otra sesión al cambiar entre sesiones de subagentes (PR #875)
+
+### v2.21.0-beta.30
+
+**Novedades**
+- **subagents** Los detalles del contexto indican cuándo empieza la compactación automática y cuántas veces se ha compactado (PR #873)
+- **subagents** Un subagente de proveedor personalizado que repite la misma acción sin cambios en el resultado recibe primero un aviso y se detiene si nada cambia
+- **subagents** Nuevo ajuste "Límite de tiempo por paso", que detiene un subagente de proveedor personalizado cuando un paso tarda demasiado; sin límite por defecto
+
+**Correcciones**
+- **startup** Se acorta el inicio del plugin y se reducen los casos en que algunas funciones no se cargaban en equipos lentos (#858, PR #883)
+- **sidebar** Se corrige que toda la interfaz fallara con un error al usar un plugin complementario que también modifica la barra lateral (#872, PR #878)
+- **subagents** Se corrige que los modelos de Claude Code con contexto de 1M se mostraran como 200k (PR #873)
+- **subagents** Se corrige que los subagentes de plugins complementarios no mostraran una pregunta pendiente de respuesta y usaran un tiempo de espera incorrecto (PR #873)
+- **quota** Se corrigen las estimaciones de cuota que aún podían salir muy infladas al empezar un ciclo nuevo o restaurarse la cuota a mitad de ciclo (#885)
+- **updates** Se corrige la descarga de actualizaciones a través de un proxy con algunas versiones de Node.js. Si la actualización a esta versión sigue fallando, desactiva el proxy e inténtalo de nuevo, o instálala manualmente (#886)
+- **proxy** Se corrige la conexión a través de un proxy con direcciones HTTPS escritas como dirección IP (#874, PR #876)
+- **subagents** Se corrige que los subagentes de Codex mostraran el uso total de una ejecución como uso del contexto, a veces con un 100 % erróneo (#871)
+
 ### v2.21.0-beta.29
 
 **Novedades**
@@ -360,9 +457,6 @@ Las extensiones siguientes son mantenidas y publicadas de forma independiente po
 - **sidebar** Nuevo selector de dispositivo en la barra lateral para filtrar por dispositivo los proyectos, las conversaciones y los chats fijados y en curso; desactivado por defecto (#805, PR #846)
 - **quota** Los registros locales de cuota sin conexión se pueden eliminar uno a uno. Solo se borra el registro local y vuelve a aparecer al iniciar sesión de nuevo en esa cuenta (#842)
 - **subagents** Nuevo interruptor «Usar siempre el permiso de arriba»: los subagentes mantienen el permiso elegido en Ajustes y el chat principal no puede reducirlo; desactivado por defecto (#836)
-
-<details>
-<summary>v2.21.0-beta.26 / v2.20.0</summary>
 
 ### v2.21.0-beta.26
 

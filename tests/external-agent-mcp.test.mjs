@@ -170,7 +170,7 @@ test('external_worker_run honors explicit Direct API step limits and renders unl
       })
     },
     completeAgentTurnFn: async () => ++modelTurns <= toolSteps
-      ? { toolCalls: [{ name: 'list_dir', arguments: { path: '.' } }] }
+      ? { toolCalls: [{ name: 'list_dir', arguments: { path: '.', maxEntries: modelTurns } }] }
       : { text: 'Done' }
   });
   const messages = [];

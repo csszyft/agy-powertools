@@ -6,7 +6,9 @@ import { chmodSync, constants, existsSync, mkdtempSync, mkdirSync, readFileSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { gzipSync } from 'node:zlib';
 import {
+  MAX_DECOMPRESSED_DASHBOARD_BYTES,
   validateSshDestination,
   validateSshBinary,
   resolveSshBinary,
@@ -3033,4 +3035,278 @@ test('plugin install inspection recognizes the existing inspector Sidecar as wak
   assert.equal(result.installed, true);
   assert.equal(result.wakeupSidecarConfigured, true);
   assert.equal(result.wakeupSidecarMissing, false);
+});
+
+test('PR 1: SSH runtime env allowlist sanitizes Claude compact vars and remote worker bundle keeps them without extra WORKER_FILES', async () => {
+  const { sanitizeWorkerRuntimeEnv, RUNTIME_ENV_ALLOWLIST } = await import('../lib/external-worker-store.mjs');
+  for (const key of ['CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'DISABLE_AUTO_COMPACT']) {
+    assert.equal(RUNTIME_ENV_ALLOWLIST.includes(key), true, `missing ${key} in RUNTIME_ENV_ALLOWLIST`);
+  }
+  const good = sanitizeWorkerRuntimeEnv({
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700k',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '80',
+    DISABLE_AUTO_COMPACT: '1'
+  });
+  assert.deepEqual(good, {
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700k',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '80',
+    DISABLE_AUTO_COMPACT: '1'
+  });
+  assert.deepEqual(sanitizeWorkerRuntimeEnv({
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700000',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '95.5',
+    DISABLE_AUTO_COMPACT: 'true'
+  }), {
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700000',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '95.5',
+    DISABLE_AUTO_COMPACT: 'true'
+  });
+  const bad = sanitizeWorkerRuntimeEnv({
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700k\nrm -rf /',
+    CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '150',
+    DISABLE_AUTO_COMPACT: 'maybe'
+  });
+  assert.deepEqual(bad, {});
+
+  const code = buildRemoteWorkerCode();
+  for (const key of ['CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'DISABLE_AUTO_COMPACT']) {
+    assert.equal(code.includes(`'${key}'`), true, `missing ${key} in REMOTE_EXTRA_ENV_KEYS`);
+  }
+  assert.equal(code.includes('external-worker-store.mjs'), true);
+});
+
+test('remote external settings keep a valid step time limit and reject others', async () => {
+  const { readRemoteExternalSettings, updateRemoteExternalSettings } = await import('../lib/ssh-external-setup.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'agy-ssh-step-'));
+  try {
+    assert.equal(updateRemoteExternalSettings({ home, patch: { externalStepTimeoutMinutes: 15 } }).settings.externalStepTimeoutMinutes, 15);
+    for (const bad of [-1, 121, 1.5, '15']) {
+      assert.equal(updateRemoteExternalSettings({ home, patch: { externalStepTimeoutMinutes: bad } }).code, 'invalid-step-timeout');
+    }
+    assert.equal(readRemoteExternalSettings({ home }).externalStepTimeoutMinutes, 15);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('PR 2: external.workers status and detail support knownRev dedup and invalidate on permission or session changes', async t => {
+  const { createExternalWorkerStore, writeLiveStatusRecord, writeSessionRecord } = await import('../lib/external-worker-store.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-knownrev-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sid = 'codex_rev0001';
+  writeSessionRecord(dir, sid, {
+    sessionId: sid,
+    backend: 'codex',
+    status: 'completed',
+    phase: 'completed',
+    updatedAt: 1000,
+    turns: [{ prompt: 'p1', status: 'completed', steps: [] }]
+  });
+  writeLiveStatusRecord(dir, sid, {
+    sessionId: sid,
+    backend: 'codex',
+    status: 'completed',
+    phase: 'completed',
+    updatedAt: 1000
+  });
+  const store = createExternalWorkerStore({ dataDir: dir });
+
+  const s1 = store.getWorkerStatus({});
+  assert.equal(s1.ok, true);
+  assert.equal(typeof s1.rev, 'string');
+  assert.ok(s1.rev.length >= 8);
+  const s2 = store.getWorkerStatus({ knownRev: s1.rev });
+  assert.deepEqual(s2, { ok: true, unchanged: true, rev: s1.rev });
+
+  const d1 = store.getSessionDetail({ sessionId: sid });
+  assert.equal(d1.ok, true);
+  assert.equal(typeof d1.rev, 'string');
+  const d2 = store.getSessionDetail({ sessionId: sid, knownRev: d1.rev });
+  assert.deepEqual(d2, { ok: true, unchanged: true, rev: d1.rev });
+
+  // Updating session invalidates detail rev immediately
+  writeSessionRecord(dir, sid, {
+    sessionId: sid,
+    backend: 'codex',
+    status: 'completed',
+    phase: 'completed',
+    updatedAt: 2000,
+    turns: [{ prompt: 'p1', status: 'completed', steps: [{ text: 'updated' }] }]
+  });
+  const d3 = store.getSessionDetail({ sessionId: sid, knownRev: d1.rev });
+  assert.equal(d3.unchanged, undefined);
+  assert.notEqual(d3.rev, d1.rev);
+
+  // Remote SSH wrapper invalidates status rev when configuredPermission changes
+  const { withWorkerStatusRevision } = await import('../lib/external-worker-store.mjs');
+  const r1 = withWorkerStatusRevision({ ...s1, configuredPermission: 'read-only' });
+  const r2 = withWorkerStatusRevision({ ...s1, configuredPermission: 'read-only' }, r1.rev);
+  assert.equal(r2.unchanged, true);
+  const r3 = withWorkerStatusRevision({ ...s1, configuredPermission: 'workspace-write' }, r1.rev);
+  assert.equal(r3.unchanged, undefined);
+  assert.notEqual(r3.rev, r1.rev);
+
+  const code = buildRemoteWorkerCode();
+  assert.equal(code.includes('withWorkerStatusRevision'), true);
+});
+
+test('SSH remote worker store accepts steering for supportsSteering Claude workers and rejects Codex without extra imports', async t => {
+  const { createExternalWorkerStore } = await import('../lib/external-worker-store.mjs');
+  const { buildRemoteWorkerCode } = await import('../lib/ssh-remote.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-steer-store-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dataDir = join(dir, 'data');
+  const sessionsDir = join(dataDir, 'external-workers', 'sessions');
+  const liveDir = join(dataDir, 'external-workers', 'live-status');
+  mkdirSync(sessionsDir, { recursive: true });
+  mkdirSync(liveDir, { recursive: true });
+
+  const ts = Date.now();
+  const writeWorker = (sessionId, runId, backend, extra = {}) => {
+    const rec = {
+      version: 2,
+      backend,
+      sessionId,
+      runId,
+      target: backend === 'claude' ? 'claude::default' : 'codex::default',
+      role: 'Remote Worker',
+      status: 'running',
+      phase: 'thinking',
+      pid: process.pid,
+      startedAt: ts,
+      updatedAt: ts,
+      turns: [],
+      ...extra
+    };
+    writeFileSync(join(sessionsDir, `${sessionId}.json`), JSON.stringify(rec), 'utf8');
+    writeFileSync(join(liveDir, `${sessionId}.json`), JSON.stringify({ updatedAt: ts, record: rec }), 'utf8');
+  };
+  writeWorker('claude_ssh_01', 'run_cs_01', 'claude', { supportsSteering: true });
+  writeWorker('codex_ssh_01', 'run_cx_01', 'codex');
+
+  const store = createExternalWorkerStore({
+    dataDir,
+    checkEnabled: () => true,
+    isInProcessActive: ({ sessionId }) => sessionId === 'claude_ssh_01' || sessionId === 'codex_ssh_01'
+  });
+  const claudeSteer = store.steerWorker({ sessionId: 'claude_ssh_01', message: 'Check remote paths' });
+  assert.equal(claudeSteer.ok, true);
+  assert.equal(claudeSteer.queued, true);
+  const codexSteer = store.steerWorker({ sessionId: 'codex_ssh_01', message: 'Should reject' });
+  assert.equal(codexSteer.ok, false);
+  assert.equal(codexSteer.code, 'steer-direct-api-only');
+
+  const status = store.getWorkerStatus({ sessionId: 'claude_ssh_01' });
+  assert.equal(status.active[0]?.supportsSteering, true);
+
+  // Confirm SSH control-plane bundle contains no new module imports outside WORKER_FILES.
+  const workerBundle = buildRemoteWorkerCode();
+  assert.ok(workerBundle.includes('steerWorker'));
+  assert.equal(workerBundle.includes('claude-bridge.mjs'), false);
+  assert.equal(workerBundle.includes('companion-adapter-bridge.mjs'), false);
+});
+
+test('remote worker compresses dashboard wire payload with compact rows and gzip while preserving unpacked snapshot identity and knownRev', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-gz-dash-'));
+  const userDataDir = join(dir, 'userdata');
+  const appDataDir = join(dir, 'remote-appdata');
+  mkdirSync(userDataDir, { recursive: true });
+  seedConversationFixture(appDataDir, 'conv-gz-1', 'Compress dashboard one');
+  seedConversationFixture(appDataDir, 'conv-gz-2', 'Compress dashboard two');
+
+  const cfgPath = join(userDataDir, 'custom.ssh');
+  writeFileSync(cfgPath, 'Host homelab\n');
+  writeFileSync(join(userDataDir, 'ssh_windows.json'), JSON.stringify({
+    version: 1,
+    windows: [{ host: 'homelab', configFile: cfgPath }]
+  }));
+
+  const stdoutFrames = [];
+  const harnessScript = `
+    let buf = "";
+    process.stdin.setEncoding("utf8");
+    const onBoot = chunk => {
+      buf += chunk;
+      const idx = buf.indexOf("\\n");
+      if (idx < 0) return;
+      process.stdin.removeListener("data", onBoot);
+      process.stdin.pause();
+      const line = buf.slice(0, idx);
+      const m = line.match(/exec "\\$NODE" --no-warnings -e '([^']+)'/);
+      if (!m) { console.error("bad bootstrap:", line); process.exit(2); }
+      new Function("require", m[1])(require);
+    };
+    process.stdin.on("data", onBoot);
+    process.stdin.resume();
+  `;
+
+  const bridge = createRemoteTelemetryBridge({
+    userDataDir,
+    connectTimeoutMs: 5000,
+    requestTimeoutMs: 5000,
+    spawnProcess: (_command, _args, opts) => {
+      const child = spawn(process.execPath, ['--no-warnings', '-e', harnessScript], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...opts.env, ANTIGRAVITY_APP_DATA_DIR: appDataDir }
+      });
+      child.stdout.on('data', chunk => stdoutFrames.push(String(chunk)));
+      return child;
+    }
+  });
+
+  try {
+    const dash = await bridge.dashboard('homelab', { force: true });
+    const rawStdout = stdoutFrames.join('');
+    assert.ok(rawStdout.includes('"compressedDashboard":'), 'expected compressedDashboard wire payload');
+    assert.equal(rawStdout.includes('"requests":['), false, 'expected plain requests array to be omitted from wire payload');
+
+    assert.equal(Array.isArray(dash.requests), true);
+    assert.equal(dash.requests.length, 2);
+    assert.equal(Array.isArray(dash.errors), true);
+    assert.equal(Array.isArray(dash.days), true);
+    assert.equal(dash.totalRequests, 2);
+    assert.equal(typeof dash.rev, 'string');
+    assert.ok(dash.rev.length > 0);
+
+    assert.deepEqual(
+      await bridge.dashboard('homelab', { force: true, knownRev: dash.rev }),
+      { unchanged: true, rev: dash.rev }
+    );
+    assert.equal(await bridge.dashboard('homelab'), dash);
+  } finally {
+    await bridge.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createRemoteTelemetryBridge rejects compressedDashboard exceeding maxDecompressedBytes', async t => {
+  assert.ok(MAX_DECOMPRESSED_DASHBOARD_BYTES > 1024);
+  const requests = [];
+  const bridge = createRemoteTelemetryBridge({
+    maxDecompressedBytes: 1024,
+    spawnProcess() {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.send = msg => child.stdout.emit('data', `__AGY_PT__:${JSON.stringify(msg)}\n`);
+      child.stdin = {
+        write(line) {
+          if (!line.startsWith('{')) return;
+          const req = JSON.parse(line);
+          requests.push({ ...req, reply: result => child.send({ type: 'res', id: req.id, result }) });
+        }
+      };
+      queueMicrotask(() => child.send({ type: 'ready' }));
+      return child;
+    }
+  });
+  t.after(() => bridge.close());
+
+  const pending = assert.rejects(bridge.dashboard({ host: 'box' }), /解压数据超限/);
+  await new Promise(resolve => setImmediate(resolve));
+  requests[0].reply({
+    compressedDashboard: gzipSync(Buffer.alloc(4096, 0x61)).toString('base64'),
+    rev: 'bomb'
+  });
+  await pending;
 });

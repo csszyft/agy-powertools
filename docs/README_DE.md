@@ -206,6 +206,13 @@ Eine erneute Installation behält gespeicherte Einstellungen bei und schließt A
 
 Beim ersten Start nach einem Update überträgt Powertools die Nutzungsdaten aus dem Cache der aktivierten Quellen in `db-events-cache.sqlite` und `usage-history-cache.sqlite`. Nach erfolgreicher Übertragung bleibt die jeweilige JSON-Datei als Sicherung mit der Endung `*.json.migrated.bak` für Systeme ohne SQLite erhalten. Bei einer Unterbrechung oder einem schreibgeschützten Ordner versucht es Powertools beim nächsten Start oder Aktualisieren erneut. Die ursprünglichen Gesprächsdatenbanken bleiben unverändert.
 
+**Wenn Antigravity beim ersten Start keine Verbindung bekommt und Powertools nicht erscheint** (ohne TUN oder Systemproxy): Offline schaltet Antigravity Plugins ab. Beenden Sie Antigravity unter Windows vollständig und führen Sie dies mit Ihrem Port in PowerShell aus. Aktivieren Sie danach den integrierten Proxy in den Konto- und Netzwerkeinstellungen von Powertools.
+
+```powershell
+$env:HTTP_PROXY = $env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -ArgumentList '--proxy-server=http://127.0.0.1:7890'
+```
+
 ### Updates und Deinstallation
 
 - **Updates in der App**: Öffnen Sie **Powertools -> Einstellungen -> Über -> Nach Updates suchen** und klicken Sie auf **Update installieren**. Pakete werden per SHA-256 verifiziert und bei einem Startfehler automatisch zurückgerollt.
@@ -327,6 +334,96 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.35
+
+**Neue Funktionen**
+- **ai** Die Prompt-Optimierung funktioniert auch beim Bearbeiten einer gesendeten Nachricht und während eine Unterhaltung läuft. Wechseln Sie währenddessen die Unterhaltung, wird das Ergebnis bei Ihrer Rückkehr eingefügt
+- **subagents** Sie können einem laufenden Codex-Subagenten Hinweise senden, ohne auf das Ende zu warten (PR #916)
+- **conversation** Das automatische Aufklappen von Denkblöcken und Einklappen von MCP-Werkzeugkarten gilt jetzt auch für Subagenten- und Nebenfragen-Bereiche (PR #917)
+- **quota** Zurücksetzungen des Kontingents zeigen Countdown und genaue Uhrzeit (PR #920)
+- **sidebar** In der Seitenleistengruppe laufender Unterhaltungen stehen gelesene Unterhaltungen unter den laufenden (#933)
+- **plugins** Family Usage im Verzeichnis der Begleit-Plugins ergänzt. Es fasst die Nutzung der Geräte einer Familiengruppe zusammen (PR #925)
+
+**Fehlerbehebungen**
+- **accounts** Behoben, dass der automatische Kontowechsel nach dem Countdown ohne Hinweis ausblieb, wenn andere Unterhaltungen noch liefen. Das Warten wird jetzt angezeigt und der Wechsel folgt danach
+- **accounts** Der automatische Wechsel berücksichtigt 5-Stunden-Kontingent, Wochenkontingent und Tarif, statt wegen eines etwas höheren 5-Stunden-Werts ein Konto mit wenig Wochenkontingent zu wählen
+- **pricing** Kosten in Unterhaltungen und Übersicht richten sich nach den Preisen auf der Preisseite. Carbon wird standardmäßig mit dem 3-fachen offiziellen API-Preis berechnet, was sich ändern lässt
+- **subagents** Behoben, dass der rechts angedockte Subagenten-Bereich nach einem Wechsel der Unterhaltung verschwand (#919, PR #926)
+- **overview** Behoben, dass die Karten für Aufgabenfortschritt und Kontingent manchmal über den Bereichen von Antigravity standen (PR #921)
+- **quota** Behoben, dass der Zeitpunkt der Zurücksetzung fehlte, wenn ein Kontingent mitten im Zyklus wieder 100 % erreichte (PR #920)
+- **composer** Behoben, dass lange Subagenten-Namen neben dem Eingabefeld ohne Auslassungspunkte abgeschnitten wurden (PR #913)
+- **files** Behoben, dass das Editorfenster unter Windows beim Öffnen einer Datei in VS Code oder einem anderen Editor verborgen bleiben konnte (#927, PR #932)
+- **wsl** Behoben, dass beim Öffnen des Ordners einer Datei in WSL immer der Ordner Dokumente geöffnet wurde (#929)
+- **macos** Behoben, dass automatische Neustarts unter macOS und Linux manchmal ein gerade geöffnetes Fenster schlossen (#934)
+
+### v2.21.0-beta.34
+
+**Neue Funktionen**
+- **ai** Die Prompt-Optimierung kann Reihenfolge und Formulierung an das gewählte Modell anpassen. Standardmäßig deaktiviert (PR #904)
+- **ai** In Inhalten, die an KI-Dienste gesendet werden, werden weitere Schlüsselformate unkenntlich gemacht (PR #905)
+
+**Fehlerbehebungen**
+- **update** Behoben, dass In-App-Updates unter Windows fehlschlugen und zur alten Version zurückkehrten, wenn ein anderes Programm den Plugin-Ordner verwendet. Schlägt auch das Update auf diese Version fehl, bitte einmal manuell installieren (#910)
+- **accounts** Behoben, dass das Konto teilweise nicht automatisch gewechselt wurde, wenn die Meldung über das aufgebrauchte Kontingent nicht auf Englisch war
+- **subagents** Zu klein angezeigte Kontextlänge von Kimi K3, GLM-5.4, MiniMax M4 und Qwen4 behoben, die auch zu früher Komprimierung führen konnte (#912)
+- **subagents** Behoben, dass die Subagent-Modelle eines Begleit-Plugins nicht geladen wurden, wenn das Plugin langsam startet (#909)
+
+### v2.21.0-beta.33
+
+**Neue Funktionen**
+- **composer** Beim Einfügen mehrerer Dateien werden alle angehängt, nicht nur die erste. Ab mehr als 5 Anhängen werden die übrigen lokalen Dateien als Verweise eingefügt (PR #899)
+- **composer** Ordner können in das Eingabefeld eingefügt werden und erscheinen als Ordnerverweis (PR #899)
+
+**Fehlerbehebungen**
+- **quota** Falsches Datum und falsche Reihenfolge des vorherigen Zyklus im Diagramm zum Kontingentverlauf nach einem vorzeitigen Kontingent-Reset behoben
+
+<details>
+<summary>v2.21.0-beta.32 / v2.20.0</summary>
+
+### v2.21.0-beta.32
+
+**Neue Funktionen**
+- **plugins** Token Stats, das den Token-Verbrauch aufschlüsselt, zur Liste der Begleit-Plugins hinzugefügt (PR #895)
+- **pricing** Sehr kleine Kosten werden als `< $0.0001` statt als null angezeigt (PR #893)
+
+**Fehlerbehebungen**
+- **overview** Unsichtbaren, aber anklickbaren Bereich rechts behoben, der nach dem Einklappen der angehefteten Übersicht per Tastenkürzel oder Schaltfläche zurückblieb (PR #889)
+- **overview** Ständig wechselnde Kartenpositionen behoben, wenn ein Begleit-Plugin ebenfalls Karten zur Übersicht hinzufügt (PR #887)
+- **quota** Behoben, dass Verbrauch vor einem Kontingent-Reset teilweise noch zur aktuellen Woche gezählt wurde (PR #898)
+- **quota** Behoben, dass die Schätzung des Wochenkontingents nach Nutzung auf einem anderen Gerät teilweise bei `-` blieb (#896)
+- **wsl** Behoben, dass Kontext und Geschwindigkeit im Windows-Fenster wiederholt verschwanden, wenn sich ein anderer Computer per SSH mit WSL verband oder die Linux-Version von Antigravity in WSL lief (#897)
+- **files** Zeigt den Grund an, wenn eine Office-Datei außerhalb des aktuellen Projektordners nicht in der Vorschau geöffnet werden kann (#829)
+- **perf** Die Schnellübersicht in der Titelleiste wird bei ausgeblendetem Fenster nicht mehr aktualisiert (PR #892)
+
+### v2.21.0-beta.31
+
+**Neue Funktionen**
+- **subagents** Das Subagenten-Panel zeigt Überlegungen, Antworten und laufende Aktionen von Claude Code und Codex live an (PR #875)
+- **subagents** Einem laufenden Claude-Code-Subagenten lassen sich Hinweise senden. Bei Subagenten ohne diese Möglichkeit, etwa Codex, sendet „Einreihen“ die Nachricht nach Abschluss der aktuellen Aufgabe (PR #877)
+- **providers** Per Klick importierte Magpie-Anbieter halten ihre Modellliste aktuell, und bereits eingerichtete lokale Anbieter lassen sich mit einem Klick aktualisieren. Anbieter mit manuell gewählten Modellen werden nicht automatisch geändert (#867, PR #868)
+
+**Fehlerbehebungen**
+- **subagents** Fertige Subagenten warten nicht mehr weiter oder verlieren ihr Ergebnis durch Zeitüberschreitung, nur weil ein von ihnen gestartetes Programm noch läuft
+- **sidebar** Änderungen an der Anzahl der Unterhaltungen pro Projekt in der Seitenleiste wirken unter Antigravity 2.43 und neuer wieder (PR #880)
+- **subagents** Nicht gesendeter Text erscheint nach dem Wechsel zwischen Subagenten-Sitzungen nicht mehr in einer anderen Sitzung (PR #875)
+
+### v2.21.0-beta.30
+
+**Neue Funktionen**
+- **subagents** Die Kontextdetails zeigen, ab wann automatisch komprimiert wird und wie oft der Kontext bereits komprimiert wurde (PR #873)
+- **subagents** Subagenten eigener Anbieter, die dieselbe Aktion ohne neues Ergebnis wiederholen, erhalten zuerst einen Hinweis und stoppen, wenn sich nichts ändert
+- **subagents** Neue Einstellung „Zeitlimit pro Schritt“: Subagenten eigener Anbieter stoppen, wenn ein Schritt zu lange dauert; standardmäßig kein Limit
+
+**Fehlerbehebungen**
+- **startup** Kürzerer Start des Plugins; auf langsameren Computern bleiben seltener Funktionen ungeladen (#858, PR #883)
+- **sidebar** Die gesamte Oberfläche fällt nicht mehr mit einem Fehler aus, wenn ein Begleit-Plugin ebenfalls die Seitenleiste ändert (#872, PR #878)
+- **subagents** Claude-Code-Modelle mit 1M Kontext werden nicht mehr als 200k angezeigt (PR #873)
+- **subagents** Subagenten von Begleit-Plugins zeigen eine offene Frage wieder an und verwenden die richtige Wartezeit (PR #873)
+- **quota** Kontingentschätzungen sind nach Beginn eines neuen Zyklus oder einer Wiederherstellung mitten im Zyklus nicht mehr viel zu hoch (#885)
+- **updates** Updates lassen sich mit einigen Node.js-Versionen wieder über einen Proxy herunterladen. Falls das Update auf diese Version noch fehlschlägt, den Proxy vorübergehend ausschalten und erneut versuchen oder manuell installieren (#886)
+- **proxy** Als IP-Adresse eingetragene HTTPS-Endpunkte sind über einen Proxy wieder erreichbar (#874, PR #876)
+- **subagents** Codex-Subagenten zeigen den Gesamtverbrauch eines Laufs nicht mehr als Kontextnutzung an, was fälschlich 100 % ergeben konnte (#871)
+
 ### v2.21.0-beta.29
 
 **Neue Funktionen**
@@ -360,9 +457,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **sidebar** Neue Geräteauswahl in der Seitenleiste, die Projekte, Unterhaltungen sowie angeheftete und laufende Chats nach Gerät filtert; standardmäßig aus (#805, PR #846)
 - **quota** Lokale Offline-Kontingenteinträge lassen sich einzeln entfernen. Gelöscht wird nur der lokale Eintrag, nach erneuter Anmeldung mit dem Konto erscheint er wieder (#842)
 - **subagents** Neuer Schalter „Immer die obige Berechtigung verwenden“: Subagenten behalten die in den Einstellungen gewählte Berechtigung, der Hauptchat kann sie nicht herabsetzen; standardmäßig aus (#836)
-
-<details>
-<summary>v2.21.0-beta.26 / v2.20.0</summary>
 
 ### v2.21.0-beta.26
 

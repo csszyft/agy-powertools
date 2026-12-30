@@ -206,6 +206,13 @@ Cài đặt lại giữ nguyên cấu hình đã lưu và không đóng cưỡng
 
 Ở lần khởi động đầu tiên sau khi cập nhật, Powertools chuyển bộ nhớ đệm thống kê sử dụng của các nguồn đã bật sang `db-events-cache.sqlite` và `usage-history-cache.sqlite`. Sau khi chuyển thành công từng tệp, Powertools giữ lại tệp JSON gốc dưới dạng `*.json.migrated.bak` để các hệ thống không hỗ trợ SQLite có thể đọc được. Nếu quá trình bị gián đoạn hoặc thư mục ở chế độ chỉ đọc, Powertools sẽ thử lại khi khởi động hoặc làm mới dữ liệu. Cơ sở dữ liệu hội thoại gốc không thay đổi.
 
+**Nếu lần khởi động đầu tiên không kết nối được và không thấy Powertools** (không dùng TUN hay proxy hệ thống): Antigravity tắt plugin khi ngoại tuyến. Trên Windows, hãy thoát hẳn Antigravity rồi chạy lệnh sau trong PowerShell với cổng của bạn. Sau đó bật proxy tích hợp trong phần cài đặt tài khoản và mạng của Powertools.
+
+```powershell
+$env:HTTP_PROXY = $env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -ArgumentList '--proxy-server=http://127.0.0.1:7890'
+```
+
 ### Cập nhật và gỡ cài đặt
 
 - **Cập nhật trong ứng dụng**: Vào **Powertools -> Cài đặt -> Giới thiệu -> Kiểm tra cập nhật** rồi nhấn **Cài đặt bản cập nhật**. Gói cập nhật được kiểm tra SHA-256 và tự động hoàn tác nếu khởi động gặp lỗi.
@@ -327,6 +334,96 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.35
+
+**Tính năng mới**
+- **ai** Có thể dùng tính năng cải thiện prompt khi sửa tin nhắn đã gửi hoặc khi cuộc trò chuyện đang chạy. Nếu bạn chuyển sang cuộc trò chuyện khác trong lúc viết lại, kết quả sẽ được điền khi bạn quay lại
+- **subagents** Có thể gửi hướng dẫn cho tác tử phụ Codex khi nó đang chạy mà không cần chờ hoàn tất (PR #916)
+- **conversation** Tự động mở khối suy nghĩ và thu gọn thẻ công cụ MCP giờ cũng áp dụng cho ngăn tác tử phụ và câu hỏi bên lề (PR #917)
+- **quota** Thời điểm đặt lại hạn mức hiển thị cả đếm ngược và giờ cụ thể (PR #920)
+- **sidebar** Trong nhóm đang chạy ở thanh bên, cuộc trò chuyện đã đọc được xếp dưới cuộc trò chuyện đang chạy (#933)
+- **plugins** Thêm Family Usage vào danh mục plugin đồng hành. Plugin này tổng hợp mức sử dụng trên các thiết bị trong nhóm gia đình (PR #925)
+
+**Sửa lỗi**
+- **accounts** Sửa lỗi tự động chuyển tài khoản không thực hiện sau khi đếm ngược mà không có thông báo khi cuộc trò chuyện khác còn chạy. Giờ sẽ báo đang chờ và chuyển sau khi chúng kết thúc
+- **accounts** Tự động chuyển tài khoản xét cả hạn mức 5 giờ, hạn mức tuần và gói, không còn chọn tài khoản sắp hết hạn mức tuần chỉ vì hạn mức 5 giờ cao hơn một chút
+- **pricing** Chi phí trong cuộc trò chuyện và trang tổng quan được tính theo giá đặt ở trang Giá. Carbon mặc định tính gấp 3 lần giá API chính thức và có thể thay đổi
+- **subagents** Sửa lỗi ngăn tác tử phụ ở bên phải biến mất sau khi chuyển cuộc trò chuyện (#919, PR #926)
+- **overview** Sửa lỗi thẻ tiến độ và hạn mức đôi khi nằm trên các mục có sẵn của Antigravity (PR #921)
+- **quota** Sửa lỗi không hiển thị thời điểm đặt lại khi hạn mức trở về 100% giữa chu kỳ (PR #920)
+- **composer** Sửa lỗi tên dài của tác tử phụ cạnh ô nhập bị cắt mà không có dấu ba chấm (PR #913)
+- **files** Sửa lỗi trên Windows cửa sổ trình soạn thảo có thể không hiện khi mở tệp bằng VS Code hoặc trình khác (#927, PR #932)
+- **wsl** Sửa lỗi trong WSL khi mở thư mục chứa tệp luôn mở thư mục Documents (#929)
+- **macos** Sửa lỗi tự động khởi động lại trên macOS và Linux đôi khi đóng cả cửa sổ vừa mở (#934)
+
+### v2.21.0-beta.34
+
+**Tính năng mới**
+- **ai** Tính năng cải thiện prompt có thể điều chỉnh thứ tự và cách diễn đạt theo mô hình đang chọn. Tắt theo mặc định (PR #904)
+- **ai** Che thêm nhiều định dạng khóa trong nội dung gửi tới dịch vụ AI (PR #905)
+
+**Sửa lỗi**
+- **update** Sửa lỗi cập nhật trong ứng dụng trên Windows thất bại và quay về phiên bản cũ khi chương trình khác đang dùng thư mục plugin. Nếu cập nhật lên phiên bản này vẫn thất bại, hãy cài đặt thủ công một lần (#910)
+- **accounts** Sửa lỗi tài khoản có thể không tự động chuyển khi thông báo hết hạn mức không phải tiếng Anh
+- **subagents** Sửa lỗi độ dài ngữ cảnh của Kimi K3, GLM-5.4, MiniMax M4 và Qwen4 hiển thị quá nhỏ và có thể bị nén quá sớm (#912)
+- **subagents** Sửa lỗi không tải được danh sách mô hình tác tử phụ của plugin đồng hành khi plugin khởi động chậm (#909)
+
+### v2.21.0-beta.33
+
+**Tính năng mới**
+- **composer** Khi dán nhiều tệp cùng lúc, tất cả đều được đính kèm thay vì chỉ tệp đầu tiên. Nếu vượt quá 5 tệp đính kèm, các tệp cục bộ còn lại được chèn dưới dạng tham chiếu (PR #899)
+- **composer** Có thể dán thư mục vào ô nhập, thư mục được chèn dưới dạng tham chiếu (PR #899)
+
+**Sửa lỗi**
+- **quota** Sửa lỗi ngày và thứ tự của chu kỳ trước hiển thị sai trong biểu đồ thay đổi hạn mức sau khi hạn mức được đặt lại sớm
+
+<details>
+<summary>v2.21.0-beta.32 / v2.20.0</summary>
+
+### v2.21.0-beta.32
+
+**Tính năng mới**
+- **plugins** Thêm Token Stats, hiển thị chi tiết mức sử dụng token, vào danh sách plugin đồng hành (PR #895)
+- **pricing** Chi phí rất nhỏ được hiển thị là `< $0.0001` thay vì bằng không (PR #893)
+
+**Sửa lỗi**
+- **overview** Sửa lỗi còn lại vùng vô hình nhưng vẫn bấm được ở bên phải sau khi thu gọn bảng Tổng quan đã ghim bằng phím tắt hoặc nút (PR #889)
+- **overview** Sửa lỗi các thẻ liên tục đổi vị trí khi dùng cùng plugin đồng hành cũng thêm thẻ vào Tổng quan (PR #887)
+- **quota** Sửa lỗi mức sử dụng trước khi hạn mức được đặt lại đôi khi vẫn bị tính vào tuần hiện tại (PR #898)
+- **quota** Sửa lỗi ước tính hạn mức tuần có thể luôn hiển thị `-` sau khi dùng hạn mức trên thiết bị khác (#896)
+- **wsl** Sửa lỗi ngữ cảnh và tốc độ liên tục biến mất trong cửa sổ Windows khi máy khác kết nối tới WSL qua SSH, hoặc khi chạy Antigravity bản Linux trong WSL (#897)
+- **files** Nêu rõ lý do khi không thể xem trước tệp Office nằm ngoài thư mục dự án hiện tại (#829)
+- **perf** Tổng quan nhanh trên thanh tiêu đề không còn làm mới khi cửa sổ bị ẩn (PR #892)
+
+### v2.21.0-beta.31
+
+**Tính năng mới**
+- **subagents** Bảng tác nhân phụ hiển thị trực tiếp suy nghĩ, câu trả lời và thao tác đang chạy của Claude Code và Codex (PR #875)
+- **subagents** Có thể gửi chỉ dẫn cho tác nhân phụ Claude Code khi đang chạy. Với loại không hỗ trợ như Codex, nút "Xếp hàng" sẽ gửi tin nhắn sau khi tác vụ hiện tại hoàn tất (PR #877)
+- **providers** Nhà cung cấp Magpie được nhập bằng một cú nhấp sẽ tự đồng bộ danh sách mô hình, và nhà cung cấp cục bộ đã cấu hình cũng có thể cập nhật bằng một cú nhấp. Nhà cung cấp có mô hình chọn thủ công không bị thay đổi tự động (#867, PR #868)
+
+**Sửa lỗi**
+- **subagents** Sửa lỗi tác nhân phụ đã xong vẫn tiếp tục chờ, thậm chí hết thời gian và mất kết quả, vì chương trình do nó khởi chạy vẫn đang chạy
+- **sidebar** Sửa lỗi thay đổi số cuộc trò chuyện hiển thị cho mỗi dự án ở thanh bên không có tác dụng trên Antigravity 2.43 trở lên (PR #880)
+- **subagents** Sửa lỗi nội dung chưa gửi xuất hiện ở phiên khác khi chuyển giữa các phiên tác nhân phụ (PR #875)
+
+### v2.21.0-beta.30
+
+**Tính năng mới**
+- **subagents** Chi tiết ngữ cảnh đánh dấu vị trí bắt đầu tự động nén và hiển thị số lần đã nén (PR #873)
+- **subagents** Tác nhân phụ của nhà cung cấp tùy chỉnh lặp lại cùng một thao tác mà kết quả không đổi sẽ được nhắc trước, sau đó tự dừng nếu vẫn không thay đổi
+- **subagents** Thêm cài đặt "Giới hạn thời gian mỗi bước", tự dừng tác nhân phụ của nhà cung cấp tùy chỉnh khi một bước quá lâu; mặc định không giới hạn
+
+**Sửa lỗi**
+- **startup** Rút ngắn thời gian khởi động plugin và giảm tình trạng một số tính năng không được tải trên máy cấu hình thấp (#858, PR #883)
+- **sidebar** Sửa lỗi toàn bộ giao diện báo lỗi khi dùng cùng plugin đồng hành cũng thay đổi thanh bên (#872, PR #878)
+- **subagents** Sửa lỗi mô hình Claude Code có ngữ cảnh 1M bị hiển thị là 200k (PR #873)
+- **subagents** Sửa lỗi tác nhân phụ của plugin đồng hành không hiển thị câu hỏi đang chờ trả lời và dùng sai thời gian chờ (PR #873)
+- **quota** Sửa lỗi ước tính hạn mức vẫn có thể quá cao sau khi chu kỳ mới bắt đầu hoặc hạn mức được khôi phục giữa chu kỳ (#885)
+- **updates** Sửa lỗi không tải được bản cập nhật qua proxy trên một số phiên bản Node.js. Nếu cập nhật lên phiên bản này vẫn thất bại, hãy tạm tắt proxy rồi thử lại hoặc cài đặt thủ công (#886)
+- **proxy** Sửa lỗi không kết nối được qua proxy tới địa chỉ HTTPS nhập bằng địa chỉ IP (#874, PR #876)
+- **subagents** Sửa lỗi tác nhân phụ Codex hiển thị tổng mức dùng của cả lượt chạy như mức chiếm ngữ cảnh, có thể báo sai 100% (#871)
+
 ### v2.21.0-beta.29
 
 **Tính năng mới**
@@ -360,9 +457,6 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **sidebar** Thêm bộ chuyển thiết bị ở thanh bên để lọc dự án, cuộc trò chuyện, mục đã ghim và đang chạy theo thiết bị; mặc định tắt (#805, PR #846)
 - **quota** Có thể xóa từng bản ghi hạn mức ngoại tuyến cục bộ. Chỉ bản ghi trên máy này bị xóa và sẽ xuất hiện lại khi đăng nhập lại tài khoản đó (#842)
 - **subagents** Thêm công tắc “Luôn dùng quyền ở trên”, giữ tác nhân phụ ở quyền đã chọn trong Cài đặt và cuộc trò chuyện chính không thể hạ quyền; mặc định tắt (#836)
-
-<details>
-<summary>v2.21.0-beta.26 / v2.20.0</summary>
 
 ### v2.21.0-beta.26
 

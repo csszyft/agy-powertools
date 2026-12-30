@@ -157,7 +157,7 @@ Agy Powertools 鼓励社区围绕 Antigravity 2.0 生态开发轻量、可独立
 
 Powertools 会以 `[entry, action]` 启动适配器，默认在 `stdin` 写入一行 JSON 请求后关闭 `stdin`（若声明 `capabilities.steering: true`，`run` 期间将保持 `stdin` 开启以转发运行中引导与问题回复）：
 
-1. **`probe` 探测请求**（4 秒超时，60 秒缓存）：
+1. **`probe` 探测请求**（10 秒超时，60 秒缓存）：
    - `stdin`: `{"protocolVersion":1,"action":"probe","adapterId":"cursor-cli","modId":"agy-powertools-mods-cursor-cli"}`
    - `stdout` 输出单行 JSON：
      ```json
@@ -370,7 +370,7 @@ Regular file only (`<= 32 KiB`), no symlinks, entry strictly contained inside yo
 
 Powertools invokes `node <entry> <action>`, writes a single JSON line to `stdin`, and closes `stdin` (when `capabilities.steering` is `true`, `stdin` stays open during `run` for live steering and question replies):
 
-1. **`probe`** (4s timeout, cached 60s):
+1. **`probe`** (10s timeout, cached 60s):
    - `stdin`: `{"protocolVersion":1,"action":"probe","adapterId":"cursor-cli","modId":"agy-powertools-mods-cursor-cli"}`
    - `stdout`: single JSON object `{ "available": true, "version": "1.2.0", "defaultModel": "auto", "defaultEffort": "", "models": [{ "model": "auto", "displayName": "Auto", "contextWindow": 200000, "supportedEfforts": ["low", "medium", "high"] }] }`
 2. **`run`**:

@@ -1610,6 +1610,28 @@ test('provider web search defaults on for legacy records and preserves an explic
   assert.equal(createAiProvidersStore(dir).resolveModel('relay::model').provider.enableProviderWebSearch, false);
 });
 
+test('provider auto-sync opt-in persists across reads and clears when disabled', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-provider-auto-sync-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = createAiProvidersStore(dir);
+  const created = store.upsert({
+    name: 'Magpie',
+    protocol: 'openai',
+    baseUrl: 'http://127.0.0.1:3425/v1',
+    models: ['model-a'],
+    autoSyncModels: true
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.provider.autoSyncModels, true);
+  assert.equal(createAiProvidersStore(dir).get(created.provider.id).autoSyncModels, true);
+  assert.equal(store.upsert({ ...created.provider, autoSyncModels: 'yes' }).code, 'invalid-auto-sync-models');
+
+  const cleared = store.upsert({ ...created.provider, autoSyncModels: false });
+  assert.equal(cleared.ok, true);
+  assert.equal(Object.hasOwn(cleared.provider, 'autoSyncModels'), false);
+  assert.equal(Object.hasOwn(createAiProvidersStore(dir).get(created.provider.id), 'autoSyncModels'), false);
+});
+
 test('createAiProvidersStore.resolveModelAsync resolves API-key providers, rejects chatgpt-siwc, and strips legacy SIWC records on load', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-providers-async-'));
   try {

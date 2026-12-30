@@ -700,6 +700,18 @@ test('a running Direct-API worker receives [Parent Guidance] before turn 2 and a
   assert.equal(lastGuidance.filter(line => line.startsWith('[User Guidance]')).length, 1);
   assert.equal(guidanceEvents.length, 1, 'Live guidance received must be recorded once');
 
+  const detailAfter = service.getSessionDetail({ sessionId });
+  assert.equal(detailAfter.ok, true);
+  const steerSteps = (detailAfter.session.turns[0]?.steps || []).filter(step => step.steering);
+  assert.equal(steerSteps.length, 2, 'Direct-API steering messages must be recorded as timeline steps');
+  assert.deepEqual(
+    steerSteps.map(step => ({ sender: step.steering.sender, body: step.steering.body })),
+    [
+      { sender: 'parent', body: 'Keep the schema additive-only.' },
+      { sender: 'user', body: 'Also add a rollback note.' }
+    ]
+  );
+
   assert.equal(seenAskResults.length, 1);
   assert.deepEqual(
     {
@@ -1264,4 +1276,199 @@ test('steering works on file systems without hard links and still respects a hel
   assert.equal(enqueueSteeringMessage({ ...target, body: 'blocked' }).code, 'steer-lock-busy');
   rmSync(lock);
   assert.deepEqual(consumePendingSteeringMessages(target).messages.map(message => message.body), ['first']);
+});
+
+test('steerWorker accepts running Claude workers that declare supportsSteering and records steering steps', async t => {
+  const tmp = makeTempDir('agy-steer-claude-');
+  t.after(tmp.clean);
+  const dataDir = join(tmp.dir, 'data');
+  const ws = join(tmp.dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    externalSubagents: true,
+    externalPermission: 'full-access',
+    externalWorkerTarget: 'claude::default'
+  }), 'utf8');
+  const service = createExternalAgentService({
+    dataDir,
+    listClaudeModelsFn: async () => ({
+      available: true,
+      path: '/usr/local/bin/claude',
+      fromPath: true,
+      version: '2.1.259',
+      defaultModel: 'claude-sonnet-4-6',
+      defaultEffort: '',
+      models: []
+    }),
+    runClaudeExecFn: async ({ commsDataDir, workerSessionId, workerRunId, onProgress }) => {
+      assert.equal(commsDataDir, dataDir);
+      assert.ok(workerSessionId && workerRunId);
+      const liveStatus = service.getWorkerStatus({ sessionId: workerSessionId });
+      assert.equal(liveStatus.active[0]?.supportsSteering, true);
+      const steered = service.steerWorker({
+        sessionId: workerSessionId,
+        expectedRunId: workerRunId,
+        sender: 'user',
+        message: 'Focus on tests first'
+      });
+      assert.equal(steered.ok, true);
+      assert.equal(steered.queued, true);
+      const consumed = consumePendingSteeringMessages({ dataDir: commsDataDir, sessionId: workerSessionId, runId: workerRunId });
+      assert.equal(consumed.messages.length, 1);
+      const step = {
+        index: 1,
+        startedAt: Date.now(),
+        steering: {
+          id: consumed.messages[0].id,
+          sender: consumed.messages[0].sender,
+          body: consumed.messages[0].body,
+          createdAt: consumed.messages[0].createdAt
+        }
+      };
+      onProgress?.({ phase: 'thinking', eventType: 'steer', step: 1, steps: [step], text: '' });
+      return {
+        phase: 'completed',
+        eventType: 'result',
+        step: 1,
+        steps: [step],
+        text: 'done',
+        model: 'claude-sonnet-4-6',
+        sessionId: 'cs_live_1',
+        claudeSessionId: 'cs_live_1',
+        usage: { inputTokens: 10, outputTokens: 5, cachedInputTokens: 0, totalTokens: 15 },
+        durationMs: 25
+      };
+    }
+  });
+
+  const runRes = await service.runWorker({
+    target: 'claude::default',
+    prompt: 'Refactor helper',
+    cwd: ws,
+    permission: 'read-only'
+  });
+  assert.equal(runRes.ok, true);
+  assert.equal(runRes.status, 'completed');
+  const detail = service.getSessionDetail({ sessionId: runRes.sessionId });
+  assert.equal(detail.ok, true);
+  assert.equal(detail.session.supportsSteering, true);
+  const steerStep = (detail.session.turns[0]?.steps || []).find(s => s.steering);
+  assert.ok(steerStep, 'Claude session detail must persist steering timeline step');
+  assert.equal(steerStep.steering.sender, 'user');
+  assert.equal(steerStep.steering.body, 'Focus on tests first');
+});
+
+test('steerWorker accepts running Codex app-server workers, persists steering steps, and disables steering on codex exec fallback', async t => {
+  const tmp = makeTempDir('agy-steer-codex-');
+  t.after(tmp.clean);
+  const dataDir = join(tmp.dir, 'data');
+  const ws = join(tmp.dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    externalSubagents: true,
+    externalPermission: 'full-access',
+    externalWorkerTarget: 'codex::default'
+  }), 'utf8');
+
+  const listCodexModelsFn = async () => ({
+    available: true,
+    path: '/usr/local/bin/codex',
+    fromPath: true,
+    source: 'codex-cli',
+    defaultModel: 'gpt-5.4',
+    models: []
+  });
+
+  // 1. Codex app-server path advertises supportsSteering, accepts live steerWorker, and persists steering step.
+  const service = createExternalAgentService({
+    dataDir,
+    listCodexModelsFn,
+    runCodexAppServerFn: async ({ commsDataDir, workerSessionId, workerRunId, onStepUpdate }) => {
+      assert.equal(commsDataDir, dataDir);
+      assert.ok(workerSessionId && workerRunId);
+      const liveStatus = service.getWorkerStatus({ sessionId: workerSessionId });
+      assert.equal(liveStatus.active[0]?.supportsSteering, true);
+      const steered = service.steerWorker({
+        sessionId: workerSessionId,
+        expectedRunId: workerRunId,
+        sender: 'parent',
+        message: 'Check error handling first'
+      });
+      assert.equal(steered.ok, true);
+      assert.equal(steered.queued, true);
+      const consumed = consumePendingSteeringMessages({ dataDir: commsDataDir, sessionId: workerSessionId, runId: workerRunId });
+      assert.equal(consumed.messages.length, 1);
+      const steerStep = {
+        index: 1,
+        startedAt: Date.now(),
+        thinking: '',
+        thinkingDurationMs: 0,
+        text: '',
+        toolCalls: [],
+        steering: {
+          id: consumed.messages[0].id,
+          sender: consumed.messages[0].sender,
+          body: consumed.messages[0].body,
+          createdAt: consumed.messages[0].createdAt
+        }
+      };
+      onStepUpdate?.({ phase: 'thinking', eventType: 'steer', threadId: 'thread_codex_live_1', steps: [steerStep], finalText: '' });
+      return {
+        ok: true,
+        threadId: 'thread_codex_live_1',
+        steps: [steerStep],
+        text: 'Checked error handling',
+        usage: { inputTokens: 20, outputTokens: 10, cachedInputTokens: 0, totalTokens: 30 },
+        durationMs: 30
+      };
+    }
+  });
+
+  const runRes = await service.runWorker({
+    target: 'codex::default',
+    prompt: 'Audit handler',
+    cwd: ws,
+    permission: 'read-only'
+  });
+  assert.equal(runRes.ok, true);
+  assert.equal(runRes.supportsSteering, true);
+  const detail = service.getSessionDetail({ sessionId: runRes.sessionId });
+  assert.equal(detail.ok, true);
+  assert.equal(detail.session.supportsSteering, true);
+  const savedSteer = (detail.session.turns[0]?.steps || []).find(s => s.steering);
+  assert.ok(savedSteer, 'Codex session detail must persist steering timeline step');
+  assert.equal(savedSteer.steering.sender, 'parent');
+  assert.equal(savedSteer.steering.body, 'Check error handling first');
+
+  // 2. When app-server falls back to codex exec, onFallbackToExec clears supportsSteering and steerWorker rejects.
+  const fallbackService = createExternalAgentService({
+    dataDir,
+    listCodexModelsFn,
+    runCodexAppServerFn: async ({ workerSessionId, onFallbackToExec }) => {
+      onFallbackToExec?.(new Error('app-server unavailable'));
+      const liveStatus = fallbackService.getWorkerStatus({ sessionId: workerSessionId });
+      assert.notEqual(liveStatus.active[0]?.supportsSteering, true);
+      const rejected = fallbackService.steerWorker({ sessionId: workerSessionId, message: 'Too late' });
+      assert.equal(rejected.ok, false);
+      assert.equal(rejected.code, 'steer-direct-api-only');
+      return {
+        ok: true,
+        threadId: 'thread_codex_fallback_1',
+        steps: [],
+        text: 'Exec fallback complete',
+        durationMs: 20
+      };
+    }
+  });
+
+  const fbRes = await fallbackService.runWorker({
+    target: 'codex::default',
+    prompt: 'Fallback audit',
+    cwd: ws,
+    permission: 'read-only'
+  });
+  assert.equal(fbRes.ok, true);
+  assert.notEqual(fbRes.supportsSteering, true);
 });

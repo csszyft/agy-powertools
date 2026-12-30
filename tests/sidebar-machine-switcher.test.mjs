@@ -442,7 +442,7 @@ function switcherHost(t, overrides = {}) {
   vm.runInContext([
     between(panels, 'function SidebarMachineSwitcher(', 'function AccountSwitcher('),
     'const panels = { SidebarMachineSwitcher, AccountSwitcher: () => null }; let sidebarMachines = null;',
-    between(ui, 'function renderRoot(', 'function updateOverviewLimit('),
+    between(ui, 'const overviewCardKinds = ', 'function updateOverviewLimit('),
     between(ui, 'function isHorizontalSidebarRow(', 'function resolveBeforeAfterAnchor('),
     'function redraw() {',
     between(ui, 'const settingsBtn = options.enabled', 'sidebarMonitor?.sync?.();'),

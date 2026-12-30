@@ -206,6 +206,13 @@ Yeniden kurulum kayıtlı ayarları korur ve Antigravity'yi zorla kapatmaz. Gör
 
 Güncellemeden sonraki ilk açılışta Powertools, etkin kaynakların kullanım önbelleğini `db-events-cache.sqlite` ve `usage-history-cache.sqlite` dosyalarına taşır. Başarıyla taşınan her JSON dosyasının aslını SQLite desteği olmayan sistemler için `*.json.migrated.bak` adıyla yedekler. Aktarım kesilirse veya klasör salt okunursa bir sonraki açılışta ya da yenilemede yeniden dener. Özgün sohbet veritabanları değişmez.
 
+**İlk başlatmada bağlantı kurulamıyor ve Powertools görünmüyorsa** (TUN veya sistem proxy’si yokken): Antigravity çevrimdışıyken eklentileri kapatır. Windows’ta Antigravity’den tamamen çıkın ve PowerShell’de kendi bağlantı noktanızla bu komutu çalıştırın. Ardından Powertools hesap ve ağ ayarlarından yerleşik proxy’yi açın.
+
+```powershell
+$env:HTTP_PROXY = $env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -ArgumentList '--proxy-server=http://127.0.0.1:7890'
+```
+
 ### Güncelleme ve Kaldırma
 
 - **Uygulama içi güncellemeler**: **Powertools -> Ayarlar -> Hakkında -> Güncellemeleri denetle** yolunu açın ve **Güncellemeyi yükle** seçeneğine tıklayın. Paketler SHA-256 ile doğrulanır ve başlatma başarısız olursa otomatik olarak geri alınır.
@@ -327,6 +334,96 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.21.0-beta.35
+
+**Yeni Özellikler**
+- **ai** İstem geliştirme, gönderilmiş bir mesaj düzenlenirken veya konuşma çalışırken de kullanılabilir. Yeniden yazma sırasında başka bir konuşmaya geçerseniz sonuç, geri döndüğünüzde eklenir
+- **subagents** Çalışan bir Codex alt aracısına, bitmesini beklemeden yönlendirme gönderebilirsiniz (PR #916)
+- **conversation** Düşünme bloklarını otomatik açma ve MCP araç kartlarını otomatik daraltma artık alt aracı ve yan soru panellerinde de geçerli (PR #917)
+- **quota** Kota sıfırlamaları hem geri sayımı hem de kesin saati gösterir (PR #920)
+- **sidebar** Kenar çubuğundaki devam edenler grubunda okunmuş konuşmalar, çalışan konuşmaların altında yer alır (#933)
+- **plugins** Yardımcı eklenti dizinine Family Usage eklendi. Aile grubundaki cihazların kullanımını bir araya getirir (PR #925)
+
+**Hata Düzeltmeleri**
+- **accounts** Başka konuşmalar çalışırken geri sayım bittiğinde otomatik hesap geçişinin açıklama olmadan yapılmaması düzeltildi. Artık beklediği gösterilir ve konuşmalar bitince geçiş yapılır
+- **accounts** Otomatik geçiş 5 saatlik kotayı, haftalık kotayı ve planı birlikte değerlendirir; 5 saatlik kotası biraz yüksek diye haftalık kotası az olan hesabı seçmez
+- **pricing** Konuşmalardaki ve genel bakıştaki maliyetler, Fiyatlandırma sayfasındaki fiyatlarla hesaplanır. Carbon varsayılan olarak resmi API fiyatının 3 katıyla hesaplanır ve değiştirilebilir
+- **subagents** Konuşma değiştirildikten sonra sağda açık olan alt aracı panelinin kaybolması düzeltildi (#919, PR #926)
+- **overview** Görev ilerlemesi ve kota kartlarının bazen Antigravity’nin kendi bölümlerinin üstünde görünmesi düzeltildi (PR #921)
+- **quota** Kota döngü ortasında %100’e döndüğünde sıfırlama zamanının gösterilmemesi düzeltildi (PR #920)
+- **composer** Giriş kutusunun yanındaki uzun alt aracı adlarının üç nokta olmadan kesilmesi düzeltildi (PR #913)
+- **files** Windows’ta bir dosya VS Code veya başka bir düzenleyicide açılırken pencerenin bazen gizli kalması düzeltildi (#927, PR #932)
+- **wsl** WSL’de bir dosyanın klasörünü açma seçeneğinin her zaman Belgeler klasörünü açması düzeltildi (#929)
+- **macos** macOS ve Linux’ta otomatik yeniden başlatmanın bazen yeni açılan pencereyi kapatması düzeltildi (#934)
+
+### v2.21.0-beta.34
+
+**Yeni Özellikler**
+- **ai** İstem geliştirme, sıralamayı ve ifadeyi seçilen modele göre ayarlayabilir. Varsayılan olarak kapalıdır (PR #904)
+- **ai** Yapay zekâ hizmetlerine gönderilen içerikte daha fazla anahtar biçimi gizlenir (PR #905)
+
+**Hata Düzeltmeleri**
+- **update** Windows’ta başka bir program eklenti klasörünü kullanırken uygulama içi güncellemenin başarısız olup eski sürüme dönmesi düzeltildi. Bu sürüme güncelleme de başarısız olursa bir kez elle yükleyin (#910)
+- **accounts** Kota bitti mesajı İngilizce olmadığında hesabın bazen otomatik olarak değişmemesi düzeltildi
+- **subagents** Kimi K3, GLM-5.4, MiniMax M4 ve Qwen4 için bağlam uzunluğunun çok küçük gösterilmesi ve konuşmanın erken sıkıştırılabilmesi düzeltildi (#912)
+- **subagents** Yardımcı eklenti yavaş başladığında alt ajan modellerinin yüklenmemesi düzeltildi (#909)
+
+### v2.21.0-beta.33
+
+**Yeni Özellikler**
+- **composer** Birden fazla dosya yapıştırıldığında yalnızca ilki değil, tümü eklenir. 5 eki aşan yerel dosyalar başvuru olarak eklenir (PR #899)
+- **composer** Klasörler giriş kutusuna yapıştırılabilir ve klasör başvurusu olarak eklenir (PR #899)
+
+**Hata Düzeltmeleri**
+- **quota** Kota erken sıfırlandıktan sonra plan kotası geçmişi grafiğinde önceki döngünün tarihinin ve sırasının yanlış gösterilmesi düzeltildi
+
+<details>
+<summary>v2.21.0-beta.32 / v2.20.0</summary>
+
+### v2.21.0-beta.32
+
+**Yeni Özellikler**
+- **plugins** Token kullanımının dökümünü gösteren Token Stats, yardımcı eklenti listesine eklendi (PR #895)
+- **pricing** Çok küçük maliyetler sıfır yerine `< $0.0001` olarak gösterilir (PR #893)
+
+**Hata Düzeltmeleri**
+- **overview** Sabitlenmiş Genel Bakış paneli kısayol veya düğmeyle daraltıldıktan sonra sağda görünmeyen ama tıklanabilen bir alan kalması düzeltildi (PR #889)
+- **overview** Genel Bakış’a kart ekleyen başka bir yardımcı eklentiyle kullanıldığında kartların sürekli yer değiştirmesi düzeltildi (PR #887)
+- **quota** Kota sıfırlanmadan önceki kullanımın bazen hâlâ bu haftaya sayılması düzeltildi (PR #898)
+- **quota** Kota başka bir cihazda kullanıldıktan sonra haftalık kota tahmininin `-` olarak kalabilmesi düzeltildi (#896)
+- **wsl** Başka bir bilgisayar WSL’ye SSH ile bağlandığında veya WSL’de Antigravity’nin Linux sürümü çalıştığında Windows penceresinde bağlam ve hızın tekrar tekrar kaybolması düzeltildi (#897)
+- **files** Geçerli proje klasörünün dışındaki bir Office dosyası önizlenemediğinde nedeni gösterilir (#829)
+- **perf** Pencere gizliyken başlık çubuğundaki hızlı genel bakış artık yenilenmez (PR #892)
+
+### v2.21.0-beta.31
+
+**Yeni Özellikler**
+- **subagents** Alt ajan paneli Claude Code ve Codex’in düşünmesini, yanıtlarını ve süren işlemlerini anlık olarak gösterir (PR #875)
+- **subagents** Çalışan bir Claude Code alt ajanına yönlendirme gönderilebilir. Codex gibi bunu desteklemeyenlerde "Sıraya al", mesajı geçerli görev tamamlanınca gönderir (PR #877)
+- **providers** Tek tıkla içe aktarılan Magpie sağlayıcıları model listesini otomatik eşitler, yapılandırılmış yerel sağlayıcılar da tek tıkla güncellenebilir. Modelleri elle seçilen sağlayıcılar otomatik değiştirilmez (#867, PR #868)
+
+**Hata Düzeltmeleri**
+- **subagents** Tamamlanan alt ajanların, başlattıkları bir program hâlâ çalıştığı için beklemeye devam etmesi veya zaman aşımına uğrayıp sonucu kaybetmesi düzeltildi
+- **sidebar** Antigravity 2.43 ve sonrasında kenar çubuğunda proje başına gösterilen sohbet sayısını değiştirmenin etkisiz kalması düzeltildi (PR #880)
+- **subagents** Alt ajan oturumları arasında geçiş yapınca gönderilmemiş metnin başka bir oturumda görünmesi düzeltildi (PR #875)
+
+### v2.21.0-beta.30
+
+**Yeni Özellikler**
+- **subagents** Bağlam ayrıntıları otomatik sıkıştırmanın başlayacağı noktayı ve bağlamın kaç kez sıkıştırıldığını gösterir (PR #873)
+- **subagents** Aynı işlemi sonuç değişmeden yineleyen özel sağlayıcı alt ajanları önce uyarılır, değişiklik olmazsa durdurulur
+- **subagents** "Adım başına süre sınırı" ayarı eklendi; bir adım çok uzun sürerse özel sağlayıcı alt ajanı durdurulur, varsayılan olarak sınırsızdır
+
+**Hata Düzeltmeleri**
+- **startup** Eklentinin başlangıç süresi kısaltıldı ve yavaş bilgisayarlarda bazı özelliklerin yüklenmemesi sorunu azaltıldı (#858, PR #883)
+- **sidebar** Kenar çubuğunu da değiştiren bir yardımcı eklentiyle kullanıldığında tüm arayüzün hata vermesi düzeltildi (#872, PR #878)
+- **subagents** 1M bağlamlı Claude Code modellerinin 200k olarak gösterilmesi düzeltildi (PR #873)
+- **subagents** Yardımcı eklenti alt ajanlarının yanıt bekleyen soruyu göstermemesi ve yanlış bekleme süresi kullanması düzeltildi (PR #873)
+- **quota** Yeni döngü başladıktan veya kota döngü ortasında geri yüklendikten sonra tahminlerin hâlâ aşırı yüksek çıkabilmesi düzeltildi (#885)
+- **updates** Bazı Node.js sürümlerinde güncellemelerin proxy üzerinden indirilememesi düzeltildi. Bu sürüme güncelleme yine başarısız olursa proxy’yi geçici olarak kapatıp yeniden deneyin veya elle kurun (#886)
+- **proxy** IP adresi olarak girilen HTTPS adreslerine proxy üzerinden bağlanılamaması düzeltildi (#874, PR #876)
+- **subagents** Codex alt ajanlarının bir çalıştırmanın toplam kullanımını bağlam kullanımı gibi gösterip yanlışlıkla %100 yazması düzeltildi (#871)
+
 ### v2.21.0-beta.29
 
 **Yeni Özellikler**
@@ -360,9 +457,6 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **sidebar** Kenar çubuğuna projeleri, sohbetleri, sabitlenmiş ve devam eden sohbetleri cihaza göre filtreleyen bir cihaz seçici eklendi; varsayılan olarak kapalı (#805, PR #846)
 - **quota** Yerel çevrimdışı kota kayıtları tek tek kaldırılabilir. Yalnızca bu cihazdaki kayıt silinir ve o hesapla yeniden oturum açıldığında tekrar görünür (#842)
 - **subagents** “Her zaman yukarıdaki izni kullan” anahtarı eklendi. Alt ajanlar Ayarlar’da seçilen izinde kalır ve ana sohbet bunu düşüremez; varsayılan olarak kapalı (#836)
-
-<details>
-<summary>v2.21.0-beta.26 / v2.20.0</summary>
 
 ### v2.21.0-beta.26
 

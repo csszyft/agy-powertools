@@ -152,7 +152,7 @@ The following features from `v2.20.0-beta.x` are now included in `v2.20.0` Stabl
 - **Workspace and offline previews**: Composer Git status and branch switcher bar (open workspace folder, search and switch local branches, inspect worktree checkouts, off by default); offline Office preview for `.xlsx`, `.csv`, `.tsv`, and `.docx` (off by default); local HTML preview in the built-in browser (off by default).
 - **AI helpers and external subagents**: Local **Claude Code CLI** backend for external subagents; unified multi-column provider, model, and reasoning-effort picker; composer prompt enhancer (`Alt+Shift+E` by default with custom hotkey recording and one-click restore, off by default); separate translation target language and custom sidebar title translation prompt.
 - **Quota planning and extra sources**: Local 7-day weekly quota pace line and daily budget guidance; offline quota snapshots, account notes, and click-to-open burn curves; configurable extra usage sources (toggle `agy` CLI merging, include local T3 Code / Orca Antigravity ACP sessions, and optionally include safety precheck models); actual response model and routing variant observation across stats and request events.
-- **Themes, sync, and UI toggles**: Multi-theme custom CSS manager (4 built-in presets including `pixel-mascots`, per-theme `.css` files, and preset reset); WebDAV sync for non-secret settings, CSS themes, custom dictionaries, and account notes; macOS animation frame rate cap (15 to 60 FPS); sidebar creation-date prefixes, auto-expand main thinking blocks, auto-collapse MCP tool cards; curated companion extensions directory with local detection.
+- **Themes, sync, and UI toggles**: Multi-theme custom CSS manager (4 built-in presets including `pixel-mascots`, per-theme `.css` files, and preset reset); WebDAV sync for non-secret settings, CSS themes, custom dictionaries, and account notes; macOS animation frame rate cap (15 to 60 FPS); sidebar creation-date prefixes, auto-expand thinking blocks, auto-collapse MCP tool cards; curated companion extensions directory with local detection.
 
 ---
 
@@ -205,6 +205,13 @@ sh ./install.sh
 Reinstalling keeps saved settings and does not force-close Antigravity. Restart Antigravity after finishing your task; **Powertools** will appear in the left sidebar. On macOS, opening the original app automatically relaunches once with the debug flag when needed, or you can create a direct-launch app at `~/Applications/Antigravity (Powertools).app` from Settings (if pinned to the Dock, the original signed app opens as a separate Dock tile due to macOS bundle ID matching; remove the launcher anytime from **Settings -> System** or by moving it to the Trash).
 
 On the first launch after an upgrade, Powertools moves usage caches for enabled sources to `db-events-cache.sqlite` and `usage-history-cache.sqlite`. After each successful migration, it keeps the original JSON file as a `*.json.migrated.bak` backup for systems without SQLite. If migration is interrupted or the folder is read-only, Powertools retries on a later launch or refresh. The original conversation databases stay unchanged.
+
+**If Antigravity cannot get online on the first start and Powertools does not appear** (no TUN or system proxy): Antigravity turns plugins off while it is offline. On Windows, quit Antigravity completely and run this in PowerShell with your own port. Then turn on the built-in proxy in the Powertools account and network settings.
+
+```powershell
+$env:HTTP_PROXY = $env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -ArgumentList '--proxy-server=http://127.0.0.1:7890'
+```
 
 ### Updates and uninstall
 
@@ -260,7 +267,7 @@ All options apply live across the 6 categorized tabs in **Powertools -> Settings
 | Task progress / Overview quota | On / Off | 3D orb (individually toggleable), 20-dot progress bar, step list, and account/Codex quotas |
 | Subagent stats / Turn duration / Footer | On / On / Off | Per-subagent usage, turn duration headers (click for tools), and reply footer stats |
 | Stage updates / Parallel search & read | Off / Off | Brief progress updates folded on completion; optional guidance to batch file reads |
-| Auto-expand thinking blocks (Beta) | Off | Keeps main-chat thinking blocks expanded while respecting manual collapse |
+| Auto-expand thinking blocks (Beta) | Off | Keeps thinking blocks expanded in main conversations, subagent panes, and Side Question panes while respecting manual collapse |
 | Auto-collapse MCP tool cards (Beta) | Off | Collapses finished (or default) MCP tool cards without hiding active, pending, or failed cards |
 | Full-text search in native picker | On | Searches message bodies, code blocks, and terminal commands inside native search |
 | Branching / Edit / Export / File menu | On | Session forking, inline edit, Markdown export, **Open with >**, and `ssh` paste parsing |
@@ -327,6 +334,96 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.35
+
+**Features**
+- **ai** Prompt enhancement also works while editing a sent message or while a conversation is running. If you switch conversations during a rewrite, the result is filled in when you return
+- **subagents** You can send guidance to a Codex subagent while it is running, without waiting for it to finish (PR #916)
+- **conversation** Expanding thinking blocks and collapsing MCP tool cards automatically now also apply to subagent and side question panes (PR #917)
+- **quota** Quota reset times show both a countdown and the exact time (PR #920)
+- **sidebar** In the sidebar group of running conversations, read conversations are placed below running ones (#933)
+- **plugins** Add Family Usage to the companion plugin directory. It combines usage from the devices in a family group (PR #925)
+
+**Bug Fixes**
+- **accounts** Fix automatic account switching doing nothing after its countdown, without explanation, when other conversations were still running. It now says that it is waiting and switches after they finish
+- **accounts** Automatic switching weighs the 5-hour quota, the weekly quota and the plan, instead of choosing an account with little weekly quota because its 5-hour quota is slightly higher
+- **pricing** Costs in conversations and Overview use the prices set on the Pricing page. Carbon is counted at 3x the official API price by default, which you can change
+- **subagents** Fix the subagent panel docked on the right disappearing after switching conversations (#919, PR #926)
+- **overview** Fix the task progress and quota cards sometimes appearing above Antigravity’s own sections (PR #921)
+- **quota** Fix the reset time being hidden when a quota returns to 100% in the middle of a cycle (PR #920)
+- **composer** Fix long subagent names next to the input box being cut off without an ellipsis (PR #913)
+- **files** Fix the editor window sometimes staying hidden when opening a file in VS Code or another editor on Windows (#927, PR #932)
+- **wsl** Fix the option to open a file’s folder always opening Documents in WSL (#929)
+- **macos** Fix automatic restarts on macOS and Linux sometimes closing a window that was just opened (#934)
+
+### v2.21.0-beta.34
+
+**Features**
+- **ai** Prompt enhancement can adjust the order and wording to suit the selected model. Off by default (PR #904)
+- **ai** Hide more kinds of secret keys in content sent to AI services (PR #905)
+
+**Bug Fixes**
+- **update** Fix in-app updates on Windows failing and returning to the old version when another program is using the plugin folder. If updating to this version still fails, install it manually once (#910)
+- **accounts** Fix accounts sometimes not switching automatically when the message about used up quota is not in English
+- **subagents** Fix the context length of Kimi K3, GLM-5.4, MiniMax M4 and Qwen4 shown too small, which could also compact the conversation too early (#912)
+- **subagents** Fix subagent models from a companion plugin not loading when the plugin starts slowly (#909)
+
+### v2.21.0-beta.33
+
+**Features**
+- **composer** Pasting several files at once attaches all of them instead of only the first. Past 5 attachments, the other local files are inserted as references (PR #899)
+- **composer** Folders can be pasted into the input box and are inserted as folder references (PR #899)
+
+**Bug Fixes**
+- **quota** Fix the wrong date and order of the previous cycle in the "Plan quota history" chart after an early quota reset
+
+<details>
+<summary>v2.21.0-beta.32 / v2.20.0</summary>
+
+### v2.21.0-beta.32
+
+**Features**
+- **plugins** Add Token Stats, which shows a breakdown of token usage, to the companion plugin list (PR #895)
+- **pricing** Very small costs are shown as `< $0.0001` instead of zero (PR #893)
+
+**Bug Fixes**
+- **overview** Fix an invisible but clickable area left on the right after collapsing a pinned Overview panel with the shortcut or button (PR #889)
+- **overview** Fix cards repeatedly changing position when used with a companion plugin that also adds cards to Overview (PR #887)
+- **quota** Fix usage from before a quota reset still being counted in the current week in some cases (PR #898)
+- **quota** Fix the weekly quota estimate staying at `-` in some cases after quota was used on another device (#896)
+- **wsl** Fix context and speed repeatedly disappearing in the Windows window when another computer connects to WSL over SSH, or when the Linux version of Antigravity runs in WSL (#897)
+- **files** Explain why an Office file outside the current project folder cannot be previewed (#829)
+- **perf** Stop refreshing the title bar quick overview while the window is hidden (PR #892)
+
+### v2.21.0-beta.31
+
+**Features**
+- **subagents** The subagent panel shows the thinking, replies and running actions of Claude Code and Codex as they happen (PR #875)
+- **subagents** Send guidance to a Claude Code subagent while it runs. For subagents that cannot take guidance, such as Codex, use "Queue" to send the message when the current task completes (PR #877)
+- **providers** Magpie providers added with one-click import keep their model list in sync, and configured local providers can be updated in one click. Providers with hand-picked models are not changed automatically (#867, PR #868)
+
+**Bug Fixes**
+- **subagents** Fix finished subagents still waiting, or timing out and losing the result, because a program they started was still running
+- **sidebar** Fix changes to the number of conversations shown per project in the sidebar having no effect on Antigravity 2.43 and later (PR #880)
+- **subagents** Fix unsent text appearing in another session after switching between subagent sessions (PR #875)
+
+### v2.21.0-beta.30
+
+**Features**
+- **subagents** Context details now mark where auto-compact starts and show how many times the context was compacted (PR #873)
+- **subagents** Custom provider subagents that repeat the same action with unchanged results get a reminder first, then stop if nothing changes
+- **subagents** Add a "Time limit per step" setting that stops a custom provider subagent when one step takes too long; no limit by default
+
+**Bug Fixes**
+- **startup** Shorten plugin startup and reduce cases where some features did not load on slower computers (#858, PR #883)
+- **sidebar** Fix the whole interface failing with an error when used with a companion plugin that also changes the sidebar (#872, PR #878)
+- **subagents** Fix Claude Code models with a 1M context being shown as 200k (PR #873)
+- **subagents** Fix companion plugin subagents not showing a question waiting for an answer, and using the wrong waiting time (PR #873)
+- **quota** Fix quota estimates that could still be far too high after a new cycle starts or quota is restored mid-cycle (#885)
+- **updates** Fix updates failing to download through a proxy on some Node.js versions. If updating to this version still fails, turn the proxy off and try again, or install manually (#886)
+- **proxy** Fix HTTPS endpoints entered as an IP address failing to connect through a proxy (#874, PR #876)
+- **subagents** Fix Codex subagents showing the total usage of a run as context usage, which could read 100% (#871)
+
 ### v2.21.0-beta.29
 
 **Features**
@@ -360,9 +457,6 @@ The extensions below are maintained and published independently by community aut
 - **sidebar** Add a sidebar device switcher that filters projects, conversations, pinned and running chats by device; off by default (#805, PR #846)
 - **quota** Local offline quota snapshots can now be removed one by one. Only the local record is deleted, and it returns after you sign in to that account again (#842)
 - **subagents** Add an "Always use the permission above" switch that keeps subagents on the permission chosen in Settings, so the main chat cannot lower it; off by default (#836)
-
-<details>
-<summary>v2.21.0-beta.26 / v2.20.0</summary>
 
 ### v2.21.0-beta.26
 

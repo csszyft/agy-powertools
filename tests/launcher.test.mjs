@@ -35,6 +35,8 @@ import {
   openLocalFile,
   copyLocalFile,
   readLocalFileForAttach,
+  statLocalComposerPaths,
+  readClipboardLocalFiles,
   parseFileUriAnchor,
   discoverOpenWithApps,
   openFileWithApp,
@@ -420,10 +422,20 @@ function macRelaunchTestShell() {
   return spawnSync(shell, ['-c', 'test -x /usr/bin/awk']).status === 0 ? shell : '';
 }
 
+// Starting processes is slow in Git Bash, so the simulated runs wait fewer rounds than the real script.
+function shortenRelaunchWaits(script) {
+  const short = script.replace(/\$i -lt (\d+) \]/g, (_, rounds) => `$i -lt ${rounds > 20 ? 4 : 2} ]`);
+  assert.notEqual(short, script);
+  return short;
+}
+
 function stubMacRelaunchScript(script, setup) {
   const syncScript = script.replace(/\)\s*<\/dev\/null >\/dev\/null 2>&1 &$/, ')');
   assert.notEqual(syncScript, script);
-  return `${setup}\n${syncScript
+  // By default every process keeps one start time and belongs to launchd.
+  const identities = 'fake_identities() { fake_ps | sed "s/^ *\\([0-9]*\\) .*/\\1 1 Mon Dec 29 10:00:00 2026/"; }';
+  return `${identities}\n${setup}\n${shortenRelaunchWaits(syncScript)
+    .replaceAll('/bin/ps -axww -o pid=,ppid=,lstart=', 'fake_identities')
     .replaceAll('/bin/ps ', 'fake_ps ')
     .replaceAll('/usr/bin/open ', 'fake_open ')
     .replaceAll(/\bkill -/g, 'fake_kill -')}`;
@@ -502,13 +514,16 @@ if (phase === 'restore') process.exitCode = Number(process.env.RESTORE_STATUS ||
     assert.equal(syntax.status, 0, syntax.stderr);
     const harness = stubMacRelaunchScript(script, `
 fake_ps() {
+  if [ -n "$PS_FAILS" ]; then return 1; fi
   printf '%s /bin/sh\n' "$$"
+  if [ -n "$REOPENED" ]; then printf '99900%s %s/Contents/MacOS/Antigravity\n' "$((1 + waited))" "$target"; fi
   if [ -n "$LATE_WRITER" ] && [ -s "$TRACE_FILE" ]; then
     printf '999001 %s/Contents/MacOS/Antigravity\n' "$target"
   fi
 }
-fake_kill() { return 1; }
-sleep() { :; }
+waited=0
+fake_kill() { echo "kill $*" >> "$TRACE_FILE"; return 1; }
+sleep() { waited=1; }
 fake_open() {
   test "$1" = -n || return 3
   test -z "$AGY_SWITCH_EMAIL$AGY_SWITCH_HASH$AGY_ONBOARDING_EMAIL$AGY_RELAUNCH_TARGET" || return 3
@@ -520,7 +535,10 @@ fake_open() {
       [{ RESTORE_STATUS: '1' }, 1, ['restore', 'open']],
       [{ RESTORE_STATUS: '2' }, 2, ['restore']],
       [{ FAIL_OPEN: '1' }, 1, ['restore', 'open', 'failedlaunch-failed']],
-      [{ LATE_WRITER: '1' }, 1, ['restore', 'failedlaunch-failed']]
+      [{ LATE_WRITER: '1' }, 1, ['restore', 'failedlaunch-failed']],
+      // A window opened during the drain is left alone and no credential is written.
+      [{ REOPENED: '1' }, 1, ['kill -TERM 999001', 'failedwriters-still-running']],
+      [{ PS_FAILS: '1' }, 1, ['failedprocess-list-unavailable']]
     ];
     for (const [index, [flags, status, phases]] of cases.entries()) {
       const traceFile = join(root, `${index}.log`);
@@ -585,14 +603,14 @@ test('macOS relaunch drains the full bundle, scrubs env, and requests a fresh La
     assert.match(script, /\(\n[\s\S]+\n\) <\/dev\/null >\/dev\/null 2>&1 &$/);
     assert.ok(script.includes('-v self="$$"'));
     assert.ok(script.includes('pid != self'));
-    assert.ok(script.includes('main_pids=$(bundle_pids "$AGY_RELAUNCH_TARGET/Contents/MacOS/")'));
+    assert.ok(script.indexOf('main_pids=$(') < script.indexOf('kill -TERM'));
     assert.ok(script.includes('if [ -n "$main_pids" ]; then kill -TERM $main_pids >/dev/null 2>&1 || true; fi'));
-    assert.ok(script.includes('$AGY_RELAUNCH_TARGET/Contents/'));
-    assert.ok(script.includes('while [ $i -lt 40 ] && bundle_alive; do sleep 0.25;'));
+    assert.ok(script.includes('"/Contents/"'));
+    assert.ok(script.includes('while [ $i -lt 40 ] && app_alive; do sleep 0.25;'));
     assert.ok(script.includes('sleep 1.0'));
     assert.ok(!script.includes('pgrep -f'));
     assert.ok(!script.includes('osascript'));
-    assert.ok(script.includes('if bundle_alive; then exit 1; fi\n/usr/bin/open -n -a "$target" --args --remote-debugging-port=0 >/dev/null 2>&1'));
+    assert.ok(script.includes('if app_alive; then exit 1; fi\n/usr/bin/open -n -a "$target" --args --remote-debugging-port=0 >/dev/null 2>&1'));
     assert.ok(!script.includes('--remote-debugging-port=0 >/dev/null 2>&1 &'));
 
     // The proxy launch and its compatibility fallback both require a drained bundle.
@@ -608,8 +626,8 @@ test('macOS relaunch drains the full bundle, scrubs env, and requests a fresh La
     const proxyScript = proxySpawned[0].args[1];
     assert.ok(proxyScript.includes('/bin/ps -axww -o pid=,comm='));
     assert.match(proxyScript, /\(\n[\s\S]+\n\) <\/dev\/null >\/dev\/null 2>&1 &$/);
-    assert.ok(proxyScript.includes('if bundle_alive; then exit 1; fi\n/usr/bin/open -n -a "$target" "$@" --args --remote-debugging-port=0'));
-    assert.ok(proxyScript.includes('|| {\nif bundle_alive; then exit 1; fi\n/usr/bin/open -n -a "$target" --args --remote-debugging-port=0'));
+    assert.ok(proxyScript.includes('if app_alive; then exit 1; fi\n/usr/bin/open -n -a "$target" "$@" --args --remote-debugging-port=0'));
+    assert.ok(proxyScript.includes('|| {\nif app_alive; then exit 1; fi\n/usr/bin/open -n -a "$target" --args --remote-debugging-port=0'));
 
     // Verify sidecars/inspector/main.mjs waits until missingPortPolls >= 2 before cold-start macAutoRelaunch
     const mainSrc = readFileSync(join(process.cwd(), 'sidecars', 'inspector', 'main.mjs'), 'utf8');
@@ -723,6 +741,127 @@ fake_open() {
   }
 });
 
+// Rows are [pid, start, first tick, signal that ends it, kind, parent]; every sleep in the script is one tick.
+function relaunchTimelineShell(rows, commands) {
+  return `
+tick=0; gone=" "
+each_row() {
+  action=$*
+  for row in ${rows.map(([pid, start, from, dies, kind, parent = 1]) => [pid, parent, start, from, dies, kind].join(':')).join(' ')}; do
+    IFS=:; set -- $row; unset IFS
+    pid=$1; parent=$2; start=$3; from=$4; dies=$5; kind=$6
+    [ "$tick" -ge "$from" ] || continue
+    case "$gone" in *" $pid@$start "*) continue ;; esac
+    $action
+  done
+}
+show_command() {
+  case "$kind" in
+${Object.entries(commands).map(([kind, command]) => `    ${kind}) printf '%s %s\\n' "$pid" "${command}" ;;`).join('\n')}
+  esac
+}
+show_identity() { printf '%s %s %s\n' "$pid" "$parent" "$start"; }
+show_stat() { printf '%s (a) b) S %s 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 %s 21\n' "$pid" "$parent" "$start"; }
+end_row() {
+  [ "$pid" = "$1" ] || return 0
+  if [ "$dies" = "$2" ] || [ "$2" = -KILL ]; then gone="$gone$pid@$start "; fi
+}
+fake_ps() { echo "1 /sbin/init"; case "$*" in *pid=*) each_row show_command ;; *) each_row show_command | sed 's/^[0-9]* //' ;; esac; }
+fake_identities() { echo "1 0 boot"; each_row show_identity; }
+fake_stat() { each_row show_stat; }
+fake_kill() {
+  signal=$1; shift
+  echo "$signal" $(printf '%s\n' "$@" | sort) >> "$TRACE_FILE"
+  for victim in "$@"; do each_row end_row "$victim" "$signal"; done
+}
+sleep() { tick=$((tick+1)); }
+`;
+}
+
+const relaunchTimelines = [
+  { name: 'relaunches after the old app exits', rows: [[101, 'old', 0, '-TERM', 'main']], trace: ['-TERM 101', 'open'] },
+  { name: 'leaves a window opened during the wait alone', rows: [[101, 'old', 0, '-TERM', 'main'], [102, 'old', 0, '-TERM', 'helper'], [201, 'new', 1, '', 'main'], [202, 'new', 1, '', 'helper', 201]],
+    trace: ['-TERM 101'], status: 1 },
+  { name: 'recognizes a new window that reuses the old PID', rows: [[101, 'old', 0, '-TERM', 'main'], [102, 'old', 0, '-TERM', 'helper'], [101, 'new', 1, '', 'main']],
+    trace: ['-TERM 101'], status: 1 },
+  { name: 'does not escalate once a window opens after the second TERM', rows: [[101, 'old', 0, '-TERM', 'main'], [102, 'old', 0, '-KILL', 'helper'], [201, 'new', 5, '', 'main']],
+    trace: ['-TERM 101', '-TERM 102'], status: 1 },
+  { name: 'cleans up what the old app started while closing', rows: [[101, 'old', 0, '-TERM', 'main'], [102, 'old', 0, '-KILL', 'server'], [103, 'late', 2, '-TERM', 'sidecar', 102], [104, 'late', 2, '-TERM', 'helper']],
+    trace: ['-TERM 101', '-TERM 102 103 104', '-KILL 102', 'open'] }
+];
+
+test('macOS relaunch only stops the app it replaces, never a window opened meanwhile (Issue #934)', async t => {
+  const shell = macRelaunchTestShell();
+  if (!shell) return t.skip('POSIX shell and awk required');
+  const root = mkdtempSync(join(tmpdir(), 'agy-mac-reopened-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const binDir = join(root, 'Antigravity Test.app', 'Contents', 'Resources', 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const lsExe = join(binDir, 'language_server');
+  writeFileSync(lsExe, '');
+  let captured;
+  scheduleRelaunchWithDebugPort({
+    home: root, platform: 'darwin', env: { ANTIGRAVITY_AGENTAPI_EXE: lsExe },
+    spawnProcess(_command, args, opts) { captured = { script: args[1], env: opts.env }; return { unref() {} }; }
+  });
+  for (const [index, { name, rows, trace, status = 0 }] of relaunchTimelines.entries()) {
+    await t.test(name, () => {
+      const traceFile = join(root, `${index}.log`);
+      const harness = stubMacRelaunchScript(captured.script, `${relaunchTimelineShell(rows, {
+        main: '$target/Contents/MacOS/Antigravity',
+        sidecar: '$target/Contents/MacOS/Antigravity',
+        server: '$target/Contents/Resources/bin/language_server',
+        helper: '$target/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper'
+      })}
+fake_open() { echo open >> "$TRACE_FILE"; }`);
+      const run = spawnSync(shell, ['-c', harness], {
+        env: { ...process.env, ...captured.env, TRACE_FILE: traceFile }, encoding: 'utf8', timeout: 120_000
+      });
+      assert.ifError(run.error);
+      assert.deepEqual(readFileSync(traceFile, 'utf8').trimEnd().split('\n'), trace, run.stderr);
+      assert.equal(run.status, status, run.stderr);
+    });
+  }
+});
+
+test('Linux relaunch only stops the app it replaces, never a window opened meanwhile (Issue #934)', async t => {
+  const shell = macRelaunchTestShell();
+  if (!shell) return t.skip('POSIX shell and awk required');
+  const root = mkdtempSync(join(tmpdir(), 'agy-linux-reopened-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const exe = join(root, 'antigravity');
+  writeFileSync(exe, '');
+  const target = '/opt/Antigravity/antigravity';
+  let captured;
+  scheduleRelaunchWithDebugPort({
+    home: root, platform: 'linux', env: { APPIMAGE: exe },
+    spawnProcess(_command, args, opts) { captured = { script: args[1], env: opts.env }; return { unref() {} }; }
+  });
+  for (const [index, { name, rows, trace, status = 0 }] of relaunchTimelines.entries()) {
+    await t.test(name, () => {
+      const traceFile = join(root, `${index}.log`);
+      const harness = `${relaunchTimelineShell(rows, {
+        main: '$target', sidecar: '$target main.mjs', server: '$target --type=utility', helper: '$target --type=renderer'
+      })}
+target="$AGY_RELAUNCH_TARGET"
+fake_nohup() { echo open >> "$TRACE_FILE"; }
+${shortenRelaunchWaits(captured.script)
+        .replaceAll('cat /proc/[0-9]*/stat', 'fake_stat')
+        .replaceAll(/\bps -eo /g, 'fake_ps ')
+        .replaceAll(/\bkill -/g, 'fake_kill -')
+        .replaceAll(/^nohup /gm, 'fake_nohup ')}
+wait`;
+      const run = spawnSync(shell, ['-c', harness], {
+        env: { ...process.env, ...captured.env, AGY_RELAUNCH_TARGET: target, AGY_RELAUNCH_REAL: target, TRACE_FILE: traceFile },
+        encoding: 'utf8', timeout: 120_000
+      });
+      assert.ifError(run.error);
+      assert.deepEqual(readFileSync(traceFile, 'utf8').trimEnd().split('\n'), trace, run.stderr);
+      assert.equal(run.status, status, run.stderr);
+    });
+  }
+});
+
 test('Linux relaunch script protects against HUP/TERM and matches executable via ps/awk without pgrep -f', () => {
   const root = mkdtempSync(join(tmpdir(), 'agy-relaunch-linux-'));
   try {
@@ -740,7 +879,7 @@ test('Linux relaunch script protects against HUP/TERM and matches executable via
     assert.equal(res.target, exe);
     const script = spawned[0].args[1];
     assert.ok(script.includes("trap '' HUP TERM"));
-    assert.ok(script.includes('ps -eo args='));
+    assert.ok(script.includes('ps -eo pid=,args='));
     assert.ok(!script.includes('pgrep -f'));
     assert.ok(script.includes('--remote-debugging-port=0'));
     if (process.platform !== 'win32') {
@@ -1097,6 +1236,132 @@ test('copyLocalFile on macOS surfaces launch errors, failed writes, and timeouts
     return child;
   }, 5), /操作超时/);
   assert.equal(killed, true);
+});
+
+test('statLocalComposerPaths and readClipboardLocalFiles distinguish folders and files across macOS, Windows, and Linux', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-composer-stat-'));
+  const subDir = join(dir, 'nested folder');
+  const filePath = join(dir, 'readme.md');
+  mkdirSync(subDir);
+  writeFileSync(filePath, 'hello world');
+  try {
+    const statted = await statLocalComposerPaths([
+      subDir,
+      pathToFileURL(subDir).href,
+      filePath,
+      join(dir, 'missing-entry'),
+      'relative/path',
+      '/bad/\x00/path'
+    ]);
+    assert.equal(statted.length, 3);
+    assert.equal(statted[0].isDirectory, true);
+    assert.equal(statted[0].exists, true);
+    assert.equal(statted[0].name, 'nested folder');
+    assert.equal(statted[1].isDirectory, false);
+    assert.equal(statted[1].exists, true);
+    assert.equal(statted[1].size, 11);
+    assert.equal(statted[2].exists, false);
+
+    // Mocked macOS NSPasteboard (including file:///.file/id=... resolved via filePathURL)
+    const macCalls = [];
+    const macResult = await readClipboardLocalFiles({
+      platform: 'darwin',
+      spawnProcess(cmd, args, opts) {
+        macCalls.push({ cmd, args, opts });
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        queueMicrotask(() => {
+          child.stdout.emit('data', JSON.stringify([subDir, filePath]));
+          child.emit('close', 0);
+        });
+        return child;
+      }
+    });
+    assert.equal(macCalls[0].cmd, 'osascript');
+    assert.equal(macCalls[0].args[0], '-l');
+    assert.equal(macCalls[0].args[1], 'JavaScript');
+    assert.ok(macCalls[0].args[3].includes('filePathURL'));
+    assert.ok(macCalls[0].args[3].includes('NSFilenamesPboardType'));
+    assert.deepEqual(macResult.entries.map(e => [e.name, e.isDirectory]), [
+      ['nested folder', true],
+      ['readme.md', false]
+    ]);
+
+    // Verify JXA script body executes with filePathURL resolution and NSFilenamesPboardType fallback
+    const jxaFn = runInNewContext(macCalls[0].args[3] + '\nrun', {
+      ObjC: { import() {}, unwrap: v => v },
+      $: Object.assign(v => v, {
+        NSPasteboardURLReadingFileURLsOnlyKey: 'only-file-urls',
+        NSFilenamesPboardType: 'NSFilenamesPboardType',
+        NSURL: { class: 'NSURL' },
+        NSArray: { arrayWithObject: x => [x] },
+        NSDictionary: { dictionaryWithObjectForKey: (v, k) => ({ [k]: v }) },
+        NSPasteboard: {
+          generalPasteboard: {
+            readObjectsForClassesOptions: () => ({
+              isNil: () => false,
+              count: 1,
+              objectAtIndex: () => ({
+                isNil: () => false,
+                filePathURL: { isNil: () => false, path: { isNil: () => false, toString: () => subDir } },
+                path: { isNil: () => false, toString: () => '/.file/id=123.456' }
+              })
+            })
+          }
+        }
+      })
+    });
+    assert.equal(jxaFn(), JSON.stringify([subDir]));
+
+    // Mocked Windows PowerShell -STA GetFileDropList
+    const winCalls = [];
+    const winResult = await readClipboardLocalFiles({
+      platform: 'win32',
+      spawnProcess(cmd, args) {
+        winCalls.push({ cmd, args });
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        queueMicrotask(() => {
+          child.stdout.emit('data', JSON.stringify(['C:\\Projects\\My Folder']));
+          child.emit('close', 0);
+        });
+        return child;
+      },
+      stat: async () => ({ isDirectory: () => true, size: 0 })
+    });
+    assert.equal(winCalls[0].cmd, 'powershell.exe');
+    assert.ok(winCalls[0].args.includes('-STA'));
+    assert.equal(winResult.entries.length, 1);
+    assert.equal(winResult.entries[0].isDirectory, true);
+    assert.equal(winResult.entries[0].uri, 'file:///c%3A/Projects/My%20Folder');
+
+    // Mocked Linux wl-paste fallback to xclip text/uri-list
+    const linuxCalls = [];
+    const linuxResult = await readClipboardLocalFiles({
+      platform: 'linux',
+      spawnProcess(cmd, args) {
+        linuxCalls.push({ cmd, args });
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        queueMicrotask(() => {
+          if (cmd === 'wl-paste') {
+            child.emit('close', 1);
+          } else {
+            child.stdout.emit('data', `# comment\n${pathToFileURL(subDir).href}\n`);
+            child.emit('close', 0);
+          }
+        });
+        return child;
+      }
+    });
+    assert.deepEqual(linuxCalls.map(c => c.cmd), ['wl-paste', 'xclip']);
+    assert.deepEqual(linuxResult.entries.map(e => [e.name, e.isDirectory]), [['nested folder', true]]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('isRemoteSshEnvironment detects headless SSH remote hosts without false positives on local desktop', () => {
@@ -1619,7 +1884,7 @@ test('relaunch scripts escalate lingering POSIX processes to SIGKILL, resolve Li
     assert.equal(linSpawned[0].opts.env.AGY_RELAUNCH_REAL, realpathSync(realExe));
     const linScript = linSpawned[0].args[1];
     assert.ok(linScript.includes('index($0, " --type=") == 0 && index($0, " --import=") == 0'));
-    assert.ok(linScript.includes('kill -KILL $rem_pids'));
+    assert.ok(linScript.includes('kill -KILL $remaining'));
     assert.ok(linScript.includes('if [ -n "$AGY_POWERTOOLS_PROXY_SPEC" ]; then unset HTTP_PROXY'));
     assert.ok(linScript.includes('unset AGY_RELAUNCH_TARGET AGY_RELAUNCH_REAL'));
     if (process.platform !== 'win32') {
@@ -1641,9 +1906,9 @@ test('relaunch scripts escalate lingering POSIX processes to SIGKILL, resolve Li
     });
     const macScript = macSpawned[0].args[1];
     assert.ok(macScript.includes('kill -TERM $main_pids'));
-    assert.ok(macScript.includes('kill -TERM $pids'));
-    assert.ok(macScript.includes('kill -KILL $pids'));
-    assert.ok(macScript.includes('$AGY_RELAUNCH_TARGET/Contents/'));
+    assert.ok(macScript.includes('kill -TERM $remaining'));
+    assert.ok(macScript.includes('kill -KILL $remaining'));
+    assert.ok(macScript.includes('"/Contents/"'));
     assert.ok(macScript.includes('/usr/bin/open -n -a'));
     assert.ok(macScript.includes('if [ -n "$AGY_POWERTOOLS_PROXY_SPEC" ]; then unset HTTP_PROXY'));
     if (process.platform !== 'win32') {
@@ -3211,6 +3476,38 @@ test('openLocalFile and openFileWithApp sanitize Electron and Antigravity env va
   }
 });
 
+test('openFileWithApp never asks Windows to hide the window of the app it opens (#927)', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-open-visible-'));
+  try {
+    const file = join(root, 'notes.md');
+    const editorExe = join(root, 'Programs', 'Microsoft VS Code', 'Code.exe');
+    const editorCmd = join(root, 'bin', 'cursor.cmd');
+    const terminal = join(root, 'Microsoft', 'WindowsApps', 'wt.exe');
+    writeFileSync(file, '# hello\n');
+
+    const seen = [];
+    for (const appId of ['vscode', 'cursor', 'terminal']) {
+      await openFileWithApp(pathToFileURL(file).href, appId, {
+        home: root,
+        platform: 'win32',
+        env: { LOCALAPPDATA: root, PATH: join(root, 'bin'), ComSpec: 'cmd.exe' },
+        exists: p => [file, editorExe, editorCmd, terminal].includes(p),
+        readdir: () => [],
+        spawnProcess(command, args, options) { seen.push({ command, detached: options.detached, windowsHide: options.windowsHide }); }
+      });
+    }
+    // A hidden start makes the first window of a GUI editor invisible. The .cmd fallback needs
+    // detached: true so that cmd.exe gets no console window of its own.
+    assert.deepEqual(seen, [
+      { command: editorExe, detached: true, windowsHide: false },
+      { command: 'cmd.exe', detached: true, windowsHide: false },
+      { command: terminal, detached: true, windowsHide: false }
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('Issues #444 & #453: inspector sidecar timestamps status logs and skips launcher healing when enabled is false', () => {
   const mainSrc = readFileSync(join(process.cwd(), 'sidecars', 'inspector', 'main.mjs'), 'utf8');
   assert.match(mainSrc, /onStatus:\s*message\s*=>\s*console\.log\(`\[\$\{new Date\(\)\.toISOString\(\)\}\] \$\{message\}`\)/);
@@ -3218,7 +3515,7 @@ test('Issues #444 & #453: inspector sidecar timestamps status logs and skips lau
   assert.match(mainSrc, /onMissingDebugPort\(\) \{\s*if \(remoteSsh \|\| everConnectedDebugPort\) return;\s*const current = settings\.get\(\);\s*if \(current\.enabled === false\) return;\s*missingPortPolls\+\+;\s*scheduleHealLaunchers\(\);/);
 });
 
-test('WSL reveal selects files with Explorer and opens directories and drive roots directly', async () => {
+test('WSL reveal opens the folder of a file with Explorer and selects it on Windows drives (Issue #929)', async () => {
   const calls = [];
   const options = {
     action: 'reveal', platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu', PATH: '/untrusted' },
@@ -3241,9 +3538,26 @@ test('WSL reveal selects files with Explorer and opens directories and drive roo
   await openLocalFile('file:///mnt/d/a%20b.txt#L42', options);
   await openLocalFile('file:///win/c/docs', options);
   await openLocalFile('file:///mnt/d', options);
-  assert.deepEqual(calls, [`/select,${unc}`, '/select,D:\\a b.txt', 'C:\\docs', 'D:\\'].map(arg => [
-    '/win/c/Windows/explorer.exe', [arg], undefined
-  ]));
+  await openLocalFile('file:///mnt/d/资料/r&d.txt', options);
+  // Without ASCII whitespace WSL would leave these unquoted and Explorer would split them.
+  await openLocalFile('file:///mnt/d/a,b/x=　y.txt', options);
+  await openLocalFile('file:///mnt/d/a,%20b.txt', options);
+  await openLocalFile('file:///mnt/d/a,b/docs', options);
+  for (const path of [String.raw`\\wsl.localhost\Ubuntu\srv\a,b\c.txt`, String.raw`\\wsl.localhost\Ubuntu\c.txt`]) {
+    await openLocalFile('file:///srv/c.txt', { ...options, runSpawn: () => ({ status: 0, stdout: path }) });
+  }
+  assert.deepEqual(calls, [
+    [String.raw`\\wsl.localhost\Ubuntu\home\dev`],
+    ['/select,', 'D:\\a b.txt'],
+    ['C:\\docs'],
+    ['D:\\'],
+    ['/select,', 'D:\\资料\\r&d.txt'],
+    ['/select,', 'D:\\a,b\\x=　y.txt '],
+    ['/select,', 'D:\\a, b.txt'],
+    ['D:\\a,b\\docs '],
+    [String.raw`\\wsl.localhost\Ubuntu\srv\a,b `],
+    ['\\\\wsl.localhost\\Ubuntu\\']
+  ].map(args => ['/win/c/Windows/explorer.exe', args, undefined]));
   await assert.rejects(openLocalFile('file:///home/dev/a', options), /wslpath/);
   await assert.rejects(openLocalFile('file:///mnt/d/a', { ...options, exists: p => !p.endsWith('.exe') }), /explorer.exe/);
   await assert.rejects(openLocalFile('file:///mnt/d/a', { ...options, spawnProcess() {

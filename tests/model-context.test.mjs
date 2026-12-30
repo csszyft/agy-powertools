@@ -162,3 +162,13 @@ test('a context length set by the user replaces estimates and reported limits', 
   assert.deepEqual(store.upsert({ ...base, id: saved.provider.id, modelMeta: {} }).provider.contextWindows, { 'my-model': 1000000 });
   assert.equal(store.upsert({ ...base, id: saved.provider.id, contextWindows: {} }).provider.contextWindows, undefined);
 });
+
+test('estimateModelContextWindow parses bracketed [k|m] suffixes without disturbing plain family estimates', () => {
+  assert.equal(estimateModelContextWindow('claude-opus-4-6[1m]'), 1_000_000);
+  assert.equal(estimateModelContextWindow('claude::claude-sonnet-4-6[1m]'), 1_000_000);
+  assert.equal(estimateModelContextWindow('anthropic/claude-sonnet-4-6[512k]'), 512_000);
+  assert.equal(estimateModelContextWindow('claude-opus-4-6[200K]'), 200_000);
+  assert.equal(estimateModelContextWindow('anthropic/claude-sonnet-4'), 200_000);
+  assert.equal(estimateModelContextWindow('claude-sonnet-4-6[500]'), 200_000);
+  assert.equal(estimateModelContextWindow('claude-sonnet-4-6[999m]'), 200_000);
+});

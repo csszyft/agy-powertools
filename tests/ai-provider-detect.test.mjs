@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { detectLocalAiProviders, MAX_RESPONSE_BYTES, parseLoopbackHostPort, probeLocalProvider, readBoundedJson } from '../lib/ai-provider-detect.mjs';
+import { createAiProvidersStore } from '../lib/ai-providers-store.mjs';
+import { detectLocalAiProviders, isMagpieStoredProvider, MAX_RESPONSE_BYTES, parseLoopbackHostPort, probeLocalProvider, readBoundedJson, stripModelMetaFetchedAt, syncMagpieProvidersLive } from '../lib/ai-provider-detect.mjs';
 
 function makeJsonResponse(status, body) {
   return {
@@ -237,4 +240,238 @@ test('readBoundedJson rejects oversized Content-Length upfront and cancels overs
     body: validStream
   });
   assert.deepEqual(validResult, { data: [{ id: '中文-model' }] });
+});
+
+function makeMemoryProvidersStore(initialProviders) {
+  let providers = structuredClone(initialProviders);
+  let upsertCalls = 0;
+  return {
+    get upsertCalls() { return upsertCalls; },
+    list() { return structuredClone(providers); },
+    upsert(input) {
+      upsertCalls += 1;
+      const idx = providers.findIndex(p => p.id === input.id);
+      const record = {
+        ...input,
+        createdAt: idx >= 0 ? providers[idx].createdAt : 1,
+        updatedAt: Date.now()
+      };
+      if (idx >= 0) providers[idx] = record;
+      else providers.push(record);
+      return { ok: true, provider: structuredClone(record), providers: structuredClone(providers) };
+    }
+  };
+}
+
+test('syncMagpieProvidersLive updates stale models and changed loopback port while preserving unrelated providers', async () => {
+  const store = makeMemoryProvidersStore([
+    {
+      id: 'prov_magpie',
+      name: 'Magpie',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      apiKey: '',
+      enableProviderWebSearch: true,
+      headers: {},
+      models: ['old/model-a', 'old/model-b'],
+      autoSyncModels: true,
+      modelMeta: { 'old/model-a': { contextWindow: 8192, fetchedAt: 100 } },
+      createdAt: 1,
+      updatedAt: 1
+    },
+    {
+      id: 'prov_other',
+      name: 'Other',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:9999/v1',
+      apiKey: '',
+      enableProviderWebSearch: true,
+      headers: {},
+      models: ['keep/me'],
+      createdAt: 1,
+      updatedAt: 1
+    }
+  ]);
+
+  let queriedUrl = '';
+  const res = await syncMagpieProvidersLive({
+    aiProviders: store,
+    readFileFn: async () => JSON.stringify({ addr: '127.0.0.1:4567' }),
+    listModelsFn: async ({ baseUrl }) => {
+      queriedUrl = baseUrl;
+      return {
+        ok: true,
+        models: ['live/model-1', 'live/model-2'],
+        modelMeta: { 'live/model-1': { contextWindow: 128000, fetchedAt: 999 } }
+      };
+    }
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.updated, true);
+  assert.equal(queriedUrl, 'http://127.0.0.1:4567/v1');
+  assert.equal(store.upsertCalls, 1);
+
+  const magpie = res.providers.find(p => p.id === 'prov_magpie');
+  assert.equal(magpie.baseUrl, 'http://127.0.0.1:4567/v1');
+  assert.deepEqual(magpie.models, ['live/model-1', 'live/model-2']);
+
+  const other = res.providers.find(p => p.id === 'prov_other');
+  assert.equal(other.baseUrl, 'http://127.0.0.1:9999/v1');
+  assert.deepEqual(other.models, ['keep/me']);
+});
+
+test('syncMagpieProvidersLive skips writes when only fetchedAt changes and preserves cache on offline errors', async () => {
+  const store = makeMemoryProvidersStore([
+    {
+      id: 'prov_magpie',
+      name: 'Magpie',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      apiKey: '',
+      enableProviderWebSearch: true,
+      headers: {},
+      models: ['live/model-1'],
+      autoSyncModels: true,
+      modelMeta: { 'live/model-1': { contextWindow: 128000, fetchedAt: 100 } },
+      createdAt: 1,
+      updatedAt: 1
+    }
+  ]);
+
+  const sameRes = await syncMagpieProvidersLive({
+    aiProviders: store,
+    readFileFn: async () => JSON.stringify({ addr: '127.0.0.1:3425' }),
+    listModelsFn: async () => ({
+      ok: true,
+      models: ['live/model-1'],
+      modelMeta: { 'live/model-1': { contextWindow: 128000, fetchedAt: 999999 } }
+    })
+  });
+  assert.equal(sameRes.ok, true);
+  assert.equal(sameRes.updated, false);
+  assert.equal(store.upsertCalls, 0);
+  assert.deepEqual(stripModelMetaFetchedAt({ a: { fetchedAt: 1, x: 2 } }), { a: { x: 2 } });
+
+  const errRes = await syncMagpieProvidersLive({
+    aiProviders: store,
+    readFileFn: async () => JSON.stringify({ addr: '127.0.0.1:3425' }),
+    listModelsFn: async () => { throw new Error('ECONNREFUSED'); }
+  });
+  assert.equal(errRes.ok, true);
+  assert.equal(errRes.updated, false);
+  assert.equal(store.upsertCalls, 0);
+  assert.deepEqual(errRes.providers[0].models, ['live/model-1']);
+});
+
+test('syncMagpieProvidersLive preserves manually curated models unless the provider opted into auto-sync', async () => {
+  const store = makeMemoryProvidersStore([
+    {
+      id: 'prov_manual',
+      name: 'Magpie',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      apiKey: '',
+      enableProviderWebSearch: true,
+      headers: {},
+      models: ['picked/model-a', 'picked/model-b'],
+      createdAt: 1,
+      updatedAt: 1
+    }
+  ]);
+  let listCalls = 0;
+
+  const res = await syncMagpieProvidersLive({
+    aiProviders: store,
+    readFileFn: async () => JSON.stringify({ addr: '127.0.0.1:3425' }),
+    listModelsFn: async () => {
+      listCalls += 1;
+      return { ok: true, models: ['full/model-a', 'full/model-b', 'full/model-c'] };
+    }
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.updated, false);
+  assert.equal(listCalls, 0);
+  assert.equal(store.upsertCalls, 0);
+  assert.deepEqual(res.providers[0].models, ['picked/model-a', 'picked/model-b']);
+});
+
+test('syncMagpieProvidersLive treats an empty live model list as a failed sync and preserves saved models', async () => {
+  const store = makeMemoryProvidersStore([
+    {
+      id: 'prov_magpie',
+      name: 'Magpie',
+      protocol: 'openai',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      apiKey: '',
+      enableProviderWebSearch: true,
+      headers: {},
+      models: ['saved/model'],
+      autoSyncModels: true,
+      createdAt: 1,
+      updatedAt: 1
+    }
+  ]);
+
+  const res = await syncMagpieProvidersLive({
+    aiProviders: store,
+    readFileFn: async () => JSON.stringify({ addr: '127.0.0.1:3425' }),
+    listModelsFn: async () => ({ ok: true, models: [], modelMeta: {} })
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.updated, false);
+  assert.equal(store.upsertCalls, 0);
+  assert.deepEqual(res.providers[0].models, ['saved/model']);
+});
+
+test('syncMagpieProvidersLive keeps edits, opt-outs and removals made while the model list is loading', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-magpie-race-'));
+  try {
+    const store = createAiProvidersStore(join(dir, 'ai-providers.json'));
+    const add = apiKey => {
+      const saved = store.upsert({ name: 'Magpie', protocol: 'openai', baseUrl: 'http://127.0.0.1:3425/v1', apiKey, models: ['old/model'], autoSyncModels: true });
+      assert.equal(saved.ok, true);
+      return store.list().find(p => p.apiKey === apiKey).id;
+    };
+    const edited = add('old-key');
+    const optedOut = add('opt-out');
+    const removed = add('removed');
+    const save = (id, patch) => {
+      const { name, protocol, baseUrl, apiKey, models } = store.list().find(p => p.id === id);
+      assert.equal(store.upsert({ id, name, protocol, baseUrl, apiKey, models, ...patch }).ok, true);
+    };
+    const res = await syncMagpieProvidersLive({
+      aiProviders: store,
+      readFileFn: async () => JSON.stringify({ addr: '127.0.0.1:3425' }),
+      listModelsFn: async () => {
+        save(edited, { name: 'My Magpie', apiKey: 'new-key' });
+        save(optedOut, { autoSyncModels: false, models: ['picked/model'] });
+        assert.equal(store.remove(removed).ok, true);
+        return { ok: true, models: ['new/model'], modelMeta: {} };
+      }
+    });
+    assert.equal(res.updated, true);
+    const after = store.list();
+    assert.deepEqual(res.providers, after);
+    assert.equal(after.length, 2);
+    const kept = after.find(p => p.id === edited);
+    assert.equal(kept.name, 'My Magpie');
+    assert.equal(kept.apiKey, 'new-key');
+    assert.deepEqual(kept.models, ['new/model']);
+    const manual = after.find(p => p.id === optedOut);
+    assert.notEqual(manual.autoSyncModels, true);
+    assert.deepEqual(manual.models, ['picked/model']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('isMagpieStoredProvider excludes non-loopback and non-OpenAI providers', () => {
+  const cand = { baseUrl: 'http://127.0.0.1:3425/v1' };
+  assert.equal(isMagpieStoredProvider({ name: 'Magpie', protocol: 'anthropic', baseUrl: 'http://127.0.0.1:3425/v1' }, cand), false);
+  assert.equal(isMagpieStoredProvider({ name: 'Magpie', protocol: 'openai', baseUrl: 'https://api.example.com/v1' }, cand), false);
+  assert.equal(isMagpieStoredProvider({ name: 'Custom Local', protocol: 'openai', baseUrl: 'http://127.0.0.1:3425/v1' }, cand), true);
+  assert.equal(isMagpieStoredProvider({ name: 'Magpie', protocol: 'openai', baseUrl: 'http://127.0.0.1:9999/v1' }, cand), true);
 });

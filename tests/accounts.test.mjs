@@ -9,11 +9,14 @@ import {
   resolveCurrentAccount,
   quotaGroupMeta,
   resolveModelQuotaGroup,
+  resolveBucketResetTimeMs,
   accountBucketStatus,
   summarizeAccountQuota,
   formatRelativeTime,
   formatResetCountdown,
   formatCompactCountdown,
+  formatResetClock,
+  formatResetDetail,
   accountInitials,
   accountSupportsModel,
   rankAutoSwitchCandidates,
@@ -69,6 +72,25 @@ test('ordinary observations cannot overwrite a newer identity or backdated switc
   tracker.recordAccount('a@example.com', 3001);
   assert.equal(tracker.emailAt(3001), 'a@example.com');
   assert.equal(tracker.timeline().length, 3);
+});
+
+test('automatic switching picks the account with the most quota left, counting the week and the plan', async () => {
+  const { planQuotaWeight } = await import('../lib/dashboard.mjs');
+  const now = 1_795_700_000_000;
+  const acct = (id, fiveHour, weekly, tier = { name: 'Google AI Pro' }) => ({
+    id, hasCredential: true, tier,
+    groups: [{ displayName: 'Gemini Models', buckets: [
+      { bucketId: 'gemini-5h', window: '5h', remainingFraction: fiveHour, resetTimeMs: now + 3600_000 },
+      { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: weekly, resetTimeMs: now + 3 * 86400_000 }
+    ] }]
+  });
+  const order = (...list) => rankAutoSwitchCandidates(list, 'active', 'gemini', now, 0.05, { planWeight: planQuotaWeight }).map(item => item.acct.id);
+  assert.deepEqual(order(acct('low-week', 0.8, 0.4), acct('full-week', 0.8, 0.9)), ['full-week', 'low-week']);
+  assert.deepEqual(order(acct('low-week', 0.81, 0.2), acct('full-week', 0.8, 0.9)), ['full-week', 'low-week']);
+  assert.deepEqual(order(acct('nearly-used', 0.2, 0.9), acct('fresh', 0.95, 0.5)), ['fresh', 'nearly-used']);
+  assert.deepEqual(order(acct('pro', 0.9, 0.9), acct('ultra5', 0.6, 0.6, { name: 'Google AI Ultra 5x' }), acct('ultra20', 0.4, 0.4, { name: 'Google AI Ultra 20x' })), ['ultra20', 'ultra5', 'pro']);
+  assert.deepEqual(order(acct('free', 0.9, 0.9, { id: 'free-tier' }), acct('pro', 0.5, 0.5)), ['pro', 'free']);
+  assert.equal(planQuotaWeight(null), 1);
 });
 
 test('accountBucketStatus, countdowns, and selectAutoSwitchCandidate work accurately without middle dots', () => {
@@ -487,7 +509,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     mT: 'select-menu',
     nT: 'select-item'
   });
-  vm.runInContext(`(() => { ${dashboardCode}\n${helperCode}\nglobalThis.__agyDashboard = { modelIdentity, timestampToMs, resolveWeeklyQuotaWindow, dateRange, summarizeRequests, subscriptionIdentity, distributionModels, summarizeDevices, distributionDevices, projectIdentity, summarizeProjects, distributionProjects }; globalThis.__agyAccounts = { resolveCurrentAccount, quotaGroupMeta, resolveModelQuotaGroup, accountBucketStatus, summarizeAccountQuota, formatRelativeTime, formatResetCountdown, formatCompactCountdown, accountInitials, selectAutoSwitchCandidate, weeklyPaceSummary }; globalThis.__agyQuota = { weeklyPaceSummary }; })();`, context);
+  vm.runInContext(`(() => { ${dashboardCode}\n${helperCode}\nglobalThis.__agyDashboard = { modelIdentity, timestampToMs, resolveWeeklyQuotaWindow, dateRange, summarizeRequests, subscriptionIdentity, distributionModels, summarizeDevices, distributionDevices, projectIdentity, summarizeProjects, distributionProjects }; globalThis.__agyAccounts = { resolveCurrentAccount, quotaGroupMeta, resolveModelQuotaGroup, resolveBucketResetTimeMs, accountBucketStatus, summarizeAccountQuota, formatRelativeTime, formatResetCountdown, formatCompactCountdown, formatResetClock, formatResetDetail, accountInitials, selectAutoSwitchCandidate, weeklyPaceSummary }; globalThis.__agyQuota = { weeklyPaceSummary }; })();`, context);
   vm.runInContext(panelsCode, context);
   const currentOpts = { enabled: true, language: 'zh-CN', overviewRange: 'weeklyQuota', titlebarQuickPanel: true, multiAccount: true, accountSwitcher: true, accountViewMode: 'list', accountQuotaWindow: '5h', autoSwitchAccount: false, autoSwitchQuotaGroup: 'any', proxyEnabled: false, ...opts };
   const panels = context.__agyPanels({
@@ -554,7 +576,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     canRestartAntigravity: () => Boolean(hooks.canRestartAntigravity?.()),
     restartAntigravity: () => hooks.restartAntigravity?.(),
     betaProviders: () => (typeof hooks.betaProviders === 'function' ? hooks.betaProviders() : hooks.betaProviders),
-    betaProvidersList: () => (hooks.betaProvidersList ? hooks.betaProvidersList() : Promise.resolve({ ok: true, providers: [] })),
+    betaProvidersList: opts => (hooks.betaProvidersList ? hooks.betaProvidersList(opts) : Promise.resolve({ ok: true, providers: [] })),
     betaDetectLocalProviders: hooks.betaDetectLocalProviders,
     betaProviderSave: payload => (hooks.betaProviderSave ? hooks.betaProviderSave(payload) : Promise.resolve({ ok: true, provider: payload, providers: [payload] })),
     betaProviderDelete: id => (hooks.betaProviderDelete ? hooks.betaProviderDelete(id) : Promise.resolve({ ok: true, removed: true, providers: [] })),
@@ -566,8 +588,8 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     listExternalWorkers: opts => (hooks.listExternalWorkers ? hooks.listExternalWorkers(opts) : Promise.resolve({ ok: true, enabled: false, codex: { available: false, version: '', source: '', path: '', defaultModel: '', defaultEffort: '', models: [] }, providers: [], activeWorkers: [], recentWorkers: [] })),
     getExternalWorkerStatus: opts => (hooks.getExternalWorkerStatus ? hooks.getExternalWorkerStatus(opts) : Promise.resolve({ ok: true, active: [], recent: [] })),
     getExternalWorkerDetail: id => (hooks.getExternalWorkerDetail ? hooks.getExternalWorkerDetail(id) : Promise.resolve({ ok: true, session: null })),
-    sendExternalWorkerMessage: (id, prompt, permission) => (hooks.sendExternalWorkerMessage ? hooks.sendExternalWorkerMessage(id, prompt, permission) : Promise.resolve({ ok: true, started: true, sessionId: id })),
-    steerExternalWorker: (sessionId, message, replyTo = '') => (hooks.steerExternalWorker ? hooks.steerExternalWorker(sessionId, message, replyTo) : Promise.resolve({ ok: true, sessionId, queued: true, messageId: 'msg_stub', resolvedQuestionId: replyTo || '', pendingSteeringCount: 1, message })),
+    sendExternalWorkerMessage: (id, prompt, permission, images) => (hooks.sendExternalWorkerMessage ? hooks.sendExternalWorkerMessage(id, prompt, permission, images) : Promise.resolve({ ok: true, started: true, sessionId: id })),
+    steerExternalWorker: (sessionId, message, replyTo = '', runId) => (hooks.steerExternalWorker ? hooks.steerExternalWorker(sessionId, message, replyTo, runId) : Promise.resolve({ ok: true, sessionId, queued: true, messageId: 'msg_stub', resolvedQuestionId: replyTo || '', pendingSteeringCount: 1, message })),
     abortExternalWorker: id => (hooks.abortExternalWorker ? hooks.abortExternalWorker(id) : Promise.resolve({ ok: true, sessionId: id, signaled: true })),
     clearExternalWorkers: opts => (hooks.clearExternalWorkers ? hooks.clearExternalWorkers(opts) : Promise.resolve({ ok: true, cleared: 0 })),
     deleteExternalWorker: id => (hooks.deleteExternalWorker ? hooks.deleteExternalWorker(id) : Promise.resolve({ ok: true, deleted: true })),
@@ -789,6 +811,53 @@ test('Issue #275 pauses dashboard polling while hidden or outside dashboard tabs
   assertPaused(0);
   assert.equal(loads.length, previousLoads);
   unmount();
+});
+
+test('titlebar quick overview pauses dashboard and proxy polling while hidden, resumes once, and stops on close', () => {
+  const document = Object.assign(new EventTarget(), {
+    hidden: false, createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} }, querySelector: () => null
+  });
+  const timers = new Map(), effects = [], loads = [];
+  const ui = createPanelHarness(null, { enabled: true, titlebarQuickPanel: true }, {
+    document,
+    useEffect: effect => effects.push(effect),
+    setInterval: (fn, delay) => { timers.set(fn, delay); return fn; },
+    clearInterval: fn => timers.delete(fn),
+    onLoadDashboard: () => loads.push('dashboard'),
+    onLoadProxyStatus: () => loads.push('proxy')
+  });
+  const toggle = () => ui.find(ui.renderQuickPopover(), 'agy-titlebar-quick-trigger').props.onClick();
+  const mountEffects = () => {
+    effects.length = 0;
+    ui.renderQuickPopover();
+    const cleanups = effects.map(effect => effect());
+    return () => cleanups.forEach(cleanup => cleanup?.());
+  };
+  const setHidden = hidden => { document.hidden = hidden; document.dispatchEvent(new Event('visibilitychange')); };
+  const pollTimers = () => [...timers].filter(([, delay]) => delay === 15000).map(([fn]) => fn);
+
+  toggle();
+  const cleanupOpen = mountEffects();
+  assert.deepEqual(loads, ['dashboard', 'proxy'], 'Opening starts one initial load');
+  assert.equal(pollTimers().length, 1);
+  const [tick] = pollTimers();
+  document.hidden = true;
+  tick(); // A timer already queued before the visibility event must also stay quiet.
+  setHidden(true);
+  assert.deepEqual(loads, ['dashboard', 'proxy'], 'Hidden windows do not call the sidecar');
+  assert.equal(pollTimers().length, 0);
+  setHidden(false);
+  setHidden(false);
+  assert.deepEqual(loads, ['dashboard', 'proxy', 'dashboard', 'proxy']);
+  assert.equal(pollTimers().length, 1);
+  toggle();
+  cleanupOpen();
+  const cleanupClosed = mountEffects();
+  setHidden(true);
+  setHidden(false);
+  assert.equal(pollTimers().length, 0);
+  assert.equal(loads.length, 4);
+  cleanupClosed();
 });
 
 test('AccountSwitcher, Quotas, and Settings implement master switch risk warning, Argon group, integrated native settings, and refresh controls', () => {
@@ -3005,6 +3074,9 @@ test('Token unit (compact/zh), silent live FX currency display (USD/CNY with 6.7
   assert.ok(usdOvText.includes('1.18B'));
   assert.ok(usdOvText.includes('费用 (USD)'));
   assert.ok(usdOvText.includes('$10.00'));
+  const smallRequest = { ...sampleDash.requests[0], costUsd: 0.00003 };
+  const smallTable = usdUi.renderEventTable({ ...sampleDash, requests: [smallRequest] }, false);
+  assert.ok(usdUi.collectText(smallTable).includes('< $0.0001'));
   const usdPrice = usdUi.renderPricing(sampleDash);
   const usdPriceText = usdUi.collectText(usdPrice);
   assert.ok(usdPriceText.includes('每百万 Token 单价 (USD)'));
@@ -11198,6 +11270,28 @@ test('PR #433 audit edge cases: partial syncActive preserves enrichment, 5x->20x
   }
 });
 
+test('Settings renders the step time limit for subagents, saves it as a number, resets it, and is translated', () => {
+  const defaults = { enabled: true, language: 'zh-CN', externalSubagents: false, externalWorkerTarget: '', externalPermission: 'read-only', externalStepTimeoutMinutes: 0 };
+  const changes = [];
+  const ui = createPanelHarness(null, { ...defaults, externalSubagents: true }, { defaults, onChange: patch => changes.push(patch) });
+  ui.find(ui.renderSettings(), 'agy-settings-cat-beta').props.onClick();
+  const row = ui.find(ui.renderSettings(), 'agy-setting-row-externalStepTimeoutMinutes');
+  assert.ok(ui.collectText(row).includes('单步时间上限'));
+  assert.ok(ui.collectText(row).includes('不限制'));
+  ui.find(row, 'agy-setting-externalStepTimeoutMinutes-15').props.onClick();
+  assert.deepEqual({ ...changes.at(-1) }, { externalStepTimeoutMinutes: 15 });
+  ui.setOptions({ externalSubagents: false, externalStepTimeoutMinutes: 15 });
+  changes.length = 0;
+  ui.find(ui.renderSettings(), 'agy-section-reset-beta-assist').props.onClick();
+  assert.deepEqual(changes.map(c => ({ ...c })), [{ externalStepTimeoutMinutes: 0 }]);
+
+  const panels = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
+  const keys = [/stepTimeoutLabel=text\('[^']+','([^']+)'\)/, /stepTimeoutDesc=text\('[^']+','([^']+)'\)/].map(re => re.exec(panels)[1]).concat('No limit', '5 min', '60 min');
+  for (const lang of SUPPORTED_LANGUAGES.filter(item => !['en', 'zh-CN', 'zh-TW'].includes(item))) for (const key of keys) {
+    assert.ok(getLocalePack(lang).uiEntries[key], `${lang}: ${key}`);
+  }
+});
+
 test('Issue #836: Settings renders the forced permission switch, saves it, resets it, and warns with full access', () => {
   const defaults = { enabled: true, language: 'zh-CN', externalSubagents: false, externalWorkerTarget: '', externalPermission: 'read-only', externalForcePermission: false, externalAllowModelOverride: false };
   const changes = [];
@@ -11595,7 +11689,7 @@ test('Live mid-flight steering: running direct-API workers accept composer input
   assert.equal(ui.collectText(ui.find(tree, 'agy-ext-subagent-error')).trim(), 'Failed to send message');
 });
 
-test('Live steering stays disabled for running non-API workers (codex/claude/companion)', () => {
+test('Live steering stays disabled for running non-steering workers while composer unlocks for queuing', () => {
   const codexWorker = {
     sessionId: 'sub_steer_codex',
     parentConversationId: 'conv-codex',
@@ -11619,11 +11713,242 @@ test('Live steering stays disabled for running non-API workers (codex/claude/com
 
   const input = ui.find(tree, 'agy-ext-subagent-input');
   assert.ok(input);
-  assert.equal(input.props.disabled, true, 'running Codex worker keeps the composer disabled');
-  assert.equal(input.props.placeholder, '向子智能体发消息…');
-  assert.equal(ui.find(tree, 'agy-ext-subagent-steer'), null, 'no Steer button for native CLI backends');
+  assert.equal(input.props.disabled, false, 'running resumable Codex worker unlocks composer for queued follow-up');
+  assert.equal(input.props.placeholder, '完成后自动发送下一条…');
+  assert.equal(ui.find(tree, 'agy-ext-subagent-steer'), null, 'no Steer button for native CLI backends without supportsSteering');
+  assert.ok(ui.find(tree, 'agy-ext-subagent-queue'), 'Queue button renders for running resumable non-steering workers');
   assert.ok(ui.find(tree, 'agy-ext-subagent-stop'), 'Stop remains available for native CLI backends');
   assert.equal(ui.find(tree, 'agy-ext-subagent-send'), null);
+
+  // Ephemeral / non-resumable non-steering workers keep the composer disabled.
+  const ephWorker = { ...codexWorker, sessionId: 'sub_steer_codex_eph', ephemeral: true, resumable: false };
+  const ephUi = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    useEffect: () => {},
+    externalWorkers: () => ({ ok: true, active: [ephWorker], recent: [], conversationId: 'conv-codex' }),
+    externalWorkerDetail: () => ephWorker,
+    getExternalWorkerStatus: async () => ({ ok: true, active: [ephWorker], recent: [], conversationId: 'conv-codex' }),
+    getExternalWorkerDetail: async () => ({ ok: true, session: ephWorker }),
+    steerExternalWorker: async () => { throw new Error('ephemeral workers must never be steered'); }
+  });
+  const ephTree = ephUi.renderSubagentWorkspace({ initialSessionId: ephWorker.sessionId, conversationId: 'conv-codex', mode: 'docked' });
+  const ephInput = ephUi.find(ephTree, 'agy-ext-subagent-input');
+  assert.equal(ephInput.props.disabled, true, 'ephemeral non-steering worker keeps composer disabled');
+  assert.equal(ephInput.props.placeholder, '向子智能体发消息…');
+  assert.equal(ephUi.find(ephTree, 'agy-ext-subagent-steer'), null);
+  assert.equal(ephUi.find(ephTree, 'agy-ext-subagent-queue'), null);
+});
+
+test('Claude workers with supportsSteering enable Steer while older remotes without it fall back to Queue', async () => {
+  const steerCalls = [];
+  const claudeLive = {
+    sessionId: 'sub_claude_steer',
+    runId: 'run_cl_1',
+    parentConversationId: 'conv-cl',
+    role: 'Claude Live Worker',
+    backend: 'claude',
+    supportsSteering: true,
+    model: 'claude-sonnet-4-6',
+    status: 'running',
+    phase: 'thinking',
+    permission: 'workspace-write',
+    turns: [{ id: 't1', prompt: 'Inspect repo', status: 'running', steps: [{ text: 'Reading' }] }]
+  };
+  const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    useEffect: () => {},
+    externalWorkers: () => ({ ok: true, active: [claudeLive], recent: [], conversationId: 'conv-cl' }),
+    externalWorkerDetail: () => claudeLive,
+    getExternalWorkerStatus: async () => ({ ok: true, active: [claudeLive], recent: [], conversationId: 'conv-cl' }),
+    getExternalWorkerDetail: async () => ({ ok: true, session: claudeLive }),
+    steerExternalWorker: async (sessionId, message, replyTo, runId) => {
+      steerCalls.push({ sessionId, message, replyTo, runId });
+      return { ok: true, sessionId, queued: true, messageId: 'm1', resolvedQuestionId: '', pendingSteeringCount: 1, message };
+    }
+  });
+  const render = () => ui.renderSubagentWorkspace({ initialSessionId: claudeLive.sessionId, conversationId: 'conv-cl', mode: 'docked' });
+  let tree = render();
+  assert.ok(ui.find(tree, 'agy-ext-subagent-steer'));
+  assert.equal(ui.find(tree, 'agy-ext-subagent-queue'), null);
+  assert.equal(ui.find(tree, 'agy-ext-subagent-input').props.placeholder, '运行中插话纠偏或回复子智能体…');
+  ui.find(tree, 'agy-ext-subagent-input').props.onChange({ target: { value: 'Skip generated files' } });
+  tree = render();
+  await ui.find(tree, 'agy-ext-subagent-steer').props.onClick();
+  assert.deepEqual(steerCalls, [{ sessionId: 'sub_claude_steer', message: 'Skip generated files', replyTo: '', runId: 'run_cl_1' }]);
+
+  // Older SSH remote Claude worker without supportsSteering falls back cleanly to Queue.
+  const oldRemoteClaude = { ...claudeLive, sessionId: 'sub_claude_old_ssh', supportsSteering: undefined };
+  const oldUi = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    useEffect: () => {},
+    externalWorkers: () => ({ ok: true, active: [oldRemoteClaude], recent: [], conversationId: 'conv-cl' }),
+    externalWorkerDetail: () => oldRemoteClaude,
+    getExternalWorkerStatus: async () => ({ ok: true, active: [oldRemoteClaude], recent: [], conversationId: 'conv-cl' }),
+    getExternalWorkerDetail: async () => ({ ok: true, session: oldRemoteClaude }),
+    steerExternalWorker: async () => { throw new Error('legacy remote Claude must not be steered'); }
+  });
+  const oldTree = oldUi.renderSubagentWorkspace({ initialSessionId: oldRemoteClaude.sessionId, conversationId: 'conv-cl', mode: 'docked' });
+  assert.equal(oldUi.find(oldTree, 'agy-ext-subagent-steer'), null);
+  assert.ok(oldUi.find(oldTree, 'agy-ext-subagent-queue'));
+  assert.equal(oldUi.find(oldTree, 'agy-ext-subagent-input').props.disabled, false);
+});
+
+test('Queued follow-ups support add/remove, auto-dispatch on completed, and skip aborted/failed', async () => {
+  const sendCalls = [];
+  const pendingEffects = [];
+  const intervals = [];
+  let workerState = {
+    sessionId: 'sub_queue_codex',
+    parentConversationId: 'conv-q-follow',
+    role: 'Codex Queue Worker',
+    backend: 'codex',
+    model: 'gpt-6.2-sol',
+    status: 'running',
+    phase: 'tool',
+    permission: 'workspace-exec',
+    turns: [{ id: 't1', prompt: 'Initial run', status: 'running', steps: [{ text: 'Working' }] }]
+  };
+  const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    useEffect: fn => pendingEffects.push(fn),
+    setInterval: fn => { intervals.push(fn); return intervals.length; },
+    externalWorkers: () => ({
+      ok: true,
+      active: workerState.status === 'running' ? [workerState] : [],
+      recent: workerState.status === 'running' ? [] : [workerState],
+      conversationId: 'conv-q-follow'
+    }),
+    externalWorkerDetail: () => workerState,
+    getExternalWorkerStatus: async () => ({
+      ok: true,
+      active: workerState.status === 'running' ? [workerState] : [],
+      recent: workerState.status === 'running' ? [] : [workerState],
+      conversationId: 'conv-q-follow'
+    }),
+    getExternalWorkerDetail: async () => ({ ok: true, session: workerState }),
+    sendExternalWorkerMessage: async (id, prompt, permission, images) => {
+      sendCalls.push({ id, prompt, permission, images });
+      return { ok: true, started: true, sessionId: id };
+    }
+  });
+  const render = () => ui.renderSubagentWorkspace({ initialSessionId: workerState.sessionId, conversationId: 'conv-q-follow', mode: 'docked' });
+  const flushEffects = () => { for (const fn of pendingEffects.splice(0)) fn(); };
+
+  let tree = render();
+  flushEffects();
+
+  // Enqueue 3 messages and remove the middle one.
+  for (const msg of ['First follow-up', 'Drop this', 'Second follow-up']) {
+    ui.find(tree, 'agy-ext-subagent-input').props.onChange({ target: { value: msg } });
+    tree = render();
+    await ui.find(tree, 'agy-ext-subagent-queue').props.onClick();
+    tree = render();
+  }
+  assert.ok(ui.find(tree, 'agy-ext-subagent-queued-item-0'));
+  assert.ok(ui.find(tree, 'agy-ext-subagent-queued-item-1'));
+  assert.ok(ui.find(tree, 'agy-ext-subagent-queued-item-2'));
+  ui.find(tree, 'agy-ext-subagent-queued-rm-1').props.onClick();
+  tree = render();
+  assert.equal(ui.find(tree, 'agy-ext-subagent-queued-item-2'), null);
+  assert.equal(ui.collectText(ui.find(tree, 'agy-ext-subagent-queued-text-1')), 'Second follow-up');
+
+  // Flush effects registered while running so prevRunningBySessionRef records running=true.
+  flushEffects();
+  await new Promise(resolve => setImmediate(resolve));
+
+  // Transition running -> completed (via poll refresh updating externalStatusByScope) auto-dispatches combined queued prompts.
+  workerState = { ...workerState, status: 'completed', phase: 'completed' };
+  for (const tick of intervals) tick();
+  await new Promise(resolve => setImmediate(resolve));
+  tree = render();
+  flushEffects();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sendCalls.length, 1);
+  assert.equal(sendCalls[0].id, 'sub_queue_codex');
+  assert.equal(sendCalls[0].prompt, 'First follow-up\n\nSecond follow-up');
+
+  // Aborted and failed transitions must NEVER auto-dispatch queued follow-ups.
+  for (const badStatus of ['aborted', 'failed']) {
+    const beforeCount = sendCalls.length;
+    workerState = { ...workerState, sessionId: `sub_queue_${badStatus}`, status: 'running', phase: 'tool' };
+    const badEffects = [];
+    const badIntervals = [];
+    const badUi = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+      useEffect: fn => badEffects.push(fn),
+      setInterval: fn => { badIntervals.push(fn); return badIntervals.length; },
+      externalWorkers: () => ({
+        ok: true,
+        active: workerState.status === 'running' ? [workerState] : [],
+        recent: workerState.status === 'running' ? [] : [workerState],
+        conversationId: 'conv-q-follow'
+      }),
+      externalWorkerDetail: () => workerState,
+      getExternalWorkerStatus: async () => ({
+        ok: true,
+        active: workerState.status === 'running' ? [workerState] : [],
+        recent: workerState.status === 'running' ? [] : [workerState],
+        conversationId: 'conv-q-follow'
+      }),
+      getExternalWorkerDetail: async () => ({ ok: true, session: workerState }),
+      sendExternalWorkerMessage: async (id, prompt) => {
+        sendCalls.push({ id, prompt });
+        return { ok: true, started: true, sessionId: id };
+      }
+    });
+    const badRender = () => badUi.renderSubagentWorkspace({ initialSessionId: workerState.sessionId, conversationId: 'conv-q-follow', mode: 'docked' });
+    let badTree = badRender();
+    for (const fn of badEffects.splice(0)) fn();
+    badUi.find(badTree, 'agy-ext-subagent-input').props.onChange({ target: { value: 'Do not send' } });
+    badTree = badRender();
+    await badUi.find(badTree, 'agy-ext-subagent-queue').props.onClick();
+    badTree = badRender();
+    for (const fn of badEffects.splice(0)) fn();
+    await new Promise(resolve => setImmediate(resolve));
+    workerState = { ...workerState, status: badStatus, phase: badStatus };
+    for (const tick of badIntervals) tick();
+    await new Promise(resolve => setImmediate(resolve));
+    badTree = badRender();
+    for (const fn of badEffects.splice(0)) fn();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(badUi.find(badTree, 'agy-ext-subagent-stop'), null, `UI must have exited running state for ${badStatus}`);
+    assert.ok(badUi.find(badTree, 'agy-ext-subagent-queued-item-0'), `queued follow-up stays visible for ${badStatus}`);
+    assert.equal(sendCalls.length, beforeCount, `queued follow-up must not dispatch on ${badStatus}`);
+  }
+});
+
+test('Timeline renders inline steering bubbles with subtle attribution only for parent sender', () => {
+  const worker = {
+    sessionId: 'sub_steer_timeline',
+    parentConversationId: 'conv-tl',
+    role: 'API Worker',
+    backend: 'api',
+    model: 'gpt-6.2-astra',
+    status: 'completed',
+    phase: 'completed',
+    turns: [{
+      id: 't1',
+      prompt: 'Audit auth',
+      status: 'completed',
+      steps: [
+        { index: 1, startedAt: 1000, text: 'Initial check' },
+        { index: 2, startedAt: 1500, steering: { id: 'm1', sender: 'user', body: 'Check CSRF too', createdAt: 1500 } },
+        { index: 3, startedAt: 2000, steering: { id: 'm2', sender: 'parent', body: 'Keep report brief', createdAt: 2000 } }
+      ],
+      finalText: 'Done'
+    }]
+  };
+  const ui = createPanelHarness(null, { enabled: true, language: 'zh-CN', externalSubagents: true }, {
+    useEffect: () => {},
+    externalWorkers: () => ({ ok: true, active: [], recent: [worker], conversationId: 'conv-tl' }),
+    externalWorkerDetail: () => worker
+  });
+  const tree = ui.renderSubagentWorkspace({ initialSessionId: worker.sessionId, conversationId: 'conv-tl', mode: 'docked' });
+  const userSteer = ui.find(tree, 'agy-subws-steer-0-steer-1');
+  const parentSteer = ui.find(tree, 'agy-subws-steer-0-steer-2');
+  assert.ok(userSteer);
+  assert.ok(parentSteer);
+  assert.equal(userSteer.props['data-steer-sender'], 'user');
+  assert.equal(ui.find(userSteer, 'agy-subws-steer-sender-0-steer-1'), null, 'user steering bubble has no noisy sender label');
+  assert.equal(ui.collectText(userSteer).trim(), 'Check CSRF too');
+  assert.equal(parentSteer.props['data-steer-sender'], 'parent');
+  assert.equal(ui.collectText(ui.find(parentSteer, 'agy-subws-steer-sender-0-steer-2')), '来自父智能体');
+  assert.match(ui.collectText(parentSteer), /Keep report brief/);
 });
 
 test('Pending question banner renders in SubagentWorkspaceView and option buttons steer immediately', async () => {
@@ -12580,27 +12905,33 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
     }
   ];
 
+  let listCalls = 0;
+  let lastListOpts = null;
   const ui = createPanelHarness(
     null,
     { enabled: true, language: 'zh-CN', betaPromptEnhance: true, betaAiModel: '', betaAiEnhanceModel: '' },
     {
       onChange: patch => changes.push(patch),
       betaProviders: () => providers,
-      betaProvidersList: async () => ({ ok: true, providers }),
+      betaProvidersList: async opts => { listCalls++; lastListOpts = opts || null; return { ok: true, providers }; },
       betaDetectLocalProviders: async () => { detectCalls++; return { ok: true, providers: detectedList }; },
       betaProviderSave: async payload => {
         savedPayloads.push(payload);
+        const existingId = typeof payload.id === 'string' && payload.id.trim() ? payload.id.trim() : '';
         const saved = {
-          id: `prov-local-${savedPayloads.length}`,
+          id: existingId || `prov-local-${savedPayloads.length}`,
           name: payload.name,
           protocol: payload.protocol,
           baseUrl: payload.baseUrl,
           apiKey: payload.apiKey || '',
           enableProviderWebSearch: payload.enableProviderWebSearch !== false,
           models: payload.models || [],
+          ...(payload.autoSyncModels === true ? { autoSyncModels: true } : {}),
           ...(payload.modelMeta ? { modelMeta: payload.modelMeta } : {})
         };
-        providers = [...providers, saved];
+        providers = existingId && providers.some(p => p.id === existingId)
+          ? providers.map(p => (p.id === existingId ? saved : p))
+          : [...providers, saved];
         return { ok: true, provider: saved, providers };
       }
     }
@@ -12626,6 +12957,7 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
   tree = ui.renderSettings();
   assert.equal(savedPayloads.length, 1);
   assert.equal(savedPayloads[0].baseUrl, 'http://127.0.0.1:3425/v1');
+  assert.equal(savedPayloads[0].autoSyncModels, true);
   assert.deepEqual({ ...changes.at(-1) }, { betaAiEnhanceModel: 'prov-local-1::workbuddy-ai/deepseek-v4.1-flash' });
 
   // 2. BetaCustomAiSection detect button -> opens modal and populates detected list on manual click
@@ -12641,14 +12973,74 @@ test('PR #738: AiProviderModal and UnifiedModelPicker support one-click local AI
   tree = ui.renderSettings();
   assert.equal(ui.find(tree, 'agy-provider-name').props.value, 'LM Studio');
   assert.equal(ui.find(tree, 'agy-provider-base-url').props.value, 'http://127.0.0.1:1234/v1');
-  // Already-configured Magpie must NOT offer an active one-click import button that creates duplicates
+  // Already-configured Magpie with live models must offer one-click Update (never Import) to avoid duplicates
   assert.equal(ui.find(tree, 'agy-provider-detected-import-magpie'), null);
-  const configuredBtn = ui.find(tree, 'agy-provider-detected-configured-magpie');
-  assert.ok(configuredBtn);
-  assert.equal(configuredBtn.props.disabled, true);
-  assert.equal(ui.collectText(configuredBtn), '已配置');
+  assert.equal(ui.find(tree, 'agy-provider-detected-configured-magpie'), null);
+  const updateBtn = ui.find(tree, 'agy-provider-detected-update-magpie');
+  assert.ok(updateBtn);
+  assert.equal(updateBtn.props.disabled, false);
+  assert.equal(ui.collectText(updateBtn), '一键更新');
   // Unconfigured Ollama still offers one-click import
   assert.ok(ui.find(tree, 'agy-provider-detected-import-ollama'));
+
+  // Clicking one-click Update overwrites the existing provider in place instead of creating a duplicate
+  await updateBtn.props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(savedPayloads.length, 2);
+  assert.equal(savedPayloads[1].id, 'prov-local-1');
+  assert.equal(savedPayloads[1].autoSyncModels, true);
+  assert.equal(providers.length, 1);
+
+  // Fill + Save on an already-configured Magpie provider also updates in place (no duplicate created)
+  ui.find(tree, 'agy-ai-provider-detect').props.onClick();
+  tree = ui.renderSettings();
+  await ui.find(tree, 'agy-provider-detect-local').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-provider-detected-fill-magpie').props.onClick();
+  tree = ui.renderSettings();
+  await ui.find(tree, 'agy-provider-save').props.onClick?.();
+  if (savedPayloads.length < 3) {
+    await ui.find(tree, 'agy-ai-provider-modal').children?.find?.(c => c?.type === 'form')?.props?.onSubmit?.({ preventDefault() {} });
+  }
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(savedPayloads.length, 3);
+  assert.equal(savedPayloads[2].id, 'prov-local-1');
+  assert.equal(savedPayloads[2].autoSyncModels, true);
+  assert.equal(providers.length, 1);
+
+  // Manually changing the model selection opts the provider out of automatic full-list sync
+  ui.find(tree, 'agy-ai-provider-edit-prov-local-1').props.onClick();
+  tree = ui.renderSettings();
+  ui.find(tree, 'agy-provider-models').props.onChange({ target: { value: 'workbuddy-ai/deepseek-v4.1-flash, picked/only' } });
+  tree = ui.renderSettings();
+  await ui.find(tree, 'agy-provider-save').props.onClick?.();
+  if (savedPayloads.length < 4) {
+    await ui.find(tree, 'agy-ai-provider-modal').children?.find?.(c => c?.type === 'form')?.props?.onSubmit?.({ preventDefault() {} });
+  }
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.equal(savedPayloads.length, 4);
+  assert.equal(savedPayloads[3].autoSyncModels, false);
+
+  // Close the picker (kept open after importing into an effort-enabled slot), then re-open to verify live refresh
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  const prevListCalls = listCalls;
+  ui.find(tree, 'agy-model-assign-trigger-enhance').props.onClick();
+  await new Promise(r => setImmediate(r));
+  tree = ui.renderSettings();
+  assert.ok(listCalls > prevListCalls);
+  assert.deepEqual({ ...lastListOpts }, { force: true });
+  const refreshBtn = ui.find(tree, 'agy-model-picker-refresh-enhance');
+  assert.ok(refreshBtn);
+  const beforeManualRefresh = listCalls;
+  refreshBtn.props.onClick();
+  await new Promise(r => setImmediate(r));
+  assert.equal(listCalls, beforeManualRefresh + 1);
 });
 
 test('SSH remote windows hide local AI provider detection controls and handle SSH_UNSUPPORTED responses cleanly', async () => {
@@ -12736,4 +13128,261 @@ test('Issue #833: auto-switch matches orchestrators, ignores disabled models, an
   assert.deepEqual(rank('Orchestrator (Neon)', { autoSwitchQuotaGroup: 'active' }), ['pro']);
   assert.deepEqual(rank('Gemini Neon (High)'), ['pro']);
   assert.deepEqual(rank('DeepSeek V4').sort(), ['pro', 'trial']);
+});
+
+test('Queued follow-ups are sent after the panel closes, keep every image, and stay queued when sending fails', async () => {
+  const setup = () => {
+    const state = { sent: [], reply: { ok: true }, intervals: [] };
+    state.worker = { sessionId: 'sub_queue_bg', runId: 'run_1', parentConversationId: 'conv-bg', role: 'Codex', backend: 'codex', status: 'running', phase: 'tool', permission: 'read-only', turns: [] };
+    const lists = () => ({ ok: true, active: state.worker.status === 'running' ? [state.worker] : [], recent: state.worker.status === 'running' ? [] : [state.worker], conversationId: 'conv-bg' });
+    const ui = createPanelHarness(null, { enabled: true, language: 'en', externalSubagents: true }, {
+      useEffect: () => {},
+      setInterval: fn => state.intervals.push(fn),
+      browserGlobals: { FileReader: class { readAsDataURL() { this.result = 'data:image/png;base64,QUJD'; this.onload(); } } },
+      externalWorkers: lists,
+      externalWorkerDetail: () => state.worker,
+      getExternalWorkerStatus: async opts => (opts?.sessionId ? { ok: true, found: true, worker: state.worker } : lists()),
+      getExternalWorkerDetail: async () => ({ ok: true, session: state.worker }),
+      sendExternalWorkerMessage: async (id, prompt, permission, images) => { state.sent.push({ prompt, images: images?.length || 0 }); return state.reply; }
+    });
+    const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
+    return {
+      state, ui,
+      render: () => ui.renderSubagentWorkspace({ initialSessionId: 'sub_queue_bg', conversationId: 'conv-bg', mode: 'docked' }),
+      async queue(value, images = 0) {
+        const input = () => ui.find(this.render(), 'agy-ext-subagent-input').props;
+        input().onChange({ target: { value } });
+        if (images > 0) {
+          input().onPaste({ clipboardData: { files: Array.from({ length: images }, () => ({ type: 'image/png', size: 3 })) }, preventDefault() {} });
+          await settle();
+        }
+        await ui.find(this.render(), 'agy-ext-subagent-queue').props.onClick();
+      },
+      // Effects never run here, as after the panel is closed: only the shared timer can send.
+      async tick() { state.intervals[0](); await settle(); }
+    };
+  };
+
+  const a = setup();
+  await a.queue('one', 3);
+  await a.queue('two', 1);
+  await a.queue('three', 2);
+  assert.equal(a.state.intervals.length, 1);
+  await a.tick();
+  assert.equal(a.state.sent.length, 0, 'nothing is sent while the subagent runs');
+  a.state.worker = { ...a.state.worker, status: 'completed' };
+  await a.tick();
+  assert.deepEqual(a.state.sent, [{ prompt: 'one\n\ntwo', images: 4 }]);
+  await a.tick();
+  assert.equal(a.state.sent.length, 1, 'the finished run is not mistaken for the new one');
+  a.state.worker = { ...a.state.worker, runId: 'run_2', status: 'running' };
+  await a.tick();
+  a.state.worker = { ...a.state.worker, status: 'completed' };
+  await a.tick();
+  assert.deepEqual(a.state.sent[1], { prompt: 'three', images: 2 });
+  assert.equal(a.ui.find(a.render(), 'agy-ext-subagent-queued-item-0'), null);
+
+  const b = setup();
+  await b.queue('keep me');
+  b.state.reply = { ok: false, code: 'invalid-permission' };
+  b.state.worker = { ...b.state.worker, status: 'completed' };
+  await b.tick();
+  await b.tick();
+  assert.equal(b.state.sent.length, 1, 'a failed send is not repeated on its own');
+  assert.ok(b.ui.find(b.render(), 'agy-ext-subagent-queued-item-0'));
+  assert.match(b.ui.collectText(b.ui.find(b.render(), 'agy-ext-subagent-error')), /Invalid workspace permission/);
+});
+
+test('resolveBucketResetTimeMs keeps locked reset times on mid-cycle 100% restores while stripping untouched full-window placeholders', () => {
+  const now = Date.parse('2026-12-29T02:18:00Z');
+  const FIVE_H = 5 * 3600_000;
+  const SEVEN_D = 7 * 86400_000;
+
+  // 1. Untouched full-window placeholders (including ~5m LS cache lag) and expired 100% buckets strip to null
+  assert.equal(resolveBucketResetTimeMs({ bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: now + FIVE_H, description: '' }, now), null);
+  assert.equal(resolveBucketResetTimeMs({ bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: now + FIVE_H - 5 * 60_000, description: '' }, now), null);
+  assert.equal(resolveBucketResetTimeMs({ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: now + SEVEN_D, description: '' }, now), null);
+  assert.equal(resolveBucketResetTimeMs({ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: now + SEVEN_D - 10 * 60_000, description: '' }, now), null);
+  assert.equal(resolveBucketResetTimeMs({ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: now - 1000, description: '' }, now), null);
+
+  // 2. Mid-cycle official restore back to 100% (description: '' but locked reset strictly inside window) preserves resetTimeMs
+  const restoredWeeklyReset = now + 8 * 3600_000 + 26 * 60_000;
+  const restored5hReset = now + 2 * 3600_000;
+  assert.equal(
+    resolveBucketResetTimeMs({ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: restoredWeeklyReset, description: '' }, now),
+    restoredWeeklyReset
+  );
+  assert.equal(
+    resolveBucketResetTimeMs({ bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: restored5hReset, description: '' }, now),
+    restored5hReset
+  );
+
+  // 3. Offline syncedAtMs prevents a 2-hour-old untouched 5h placeholder from masquerading as a mid-cycle restore
+  const syncedAt = now - 2 * 3600_000;
+  assert.equal(
+    accountBucketStatus(
+      { bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: syncedAt + FIVE_H, description: '' },
+      now,
+      { isActive: false, syncedAtMs: syncedAt }
+    ).resetTimeMs,
+    null
+  );
+  assert.equal(
+    accountBucketStatus(
+      { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: restoredWeeklyReset, description: '' },
+      now,
+      { isActive: false, syncedAtMs: syncedAt }
+    ).resetTimeMs,
+    restoredWeeklyReset
+  );
+
+  // 4. createAccountsStore and createQuotaTracker persist restored 100% resetTimeMs while still stripping untouched placeholders
+  const dir = mkdtempSync(join(tmpdir(), 'agy-restored-reset-'));
+  const vault = createFakeVault({ 'gemini:antigravity': 'tok-a' });
+  try {
+    const store = createAccountsStore(dir, { now: () => now, vault });
+    const synced = store.syncActive({
+      email: 'alpha@example.com',
+      name: 'Alpha',
+      groups: [{
+        displayName: 'Gemini Models',
+        buckets: [
+          { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: restoredWeeklyReset, description: '' },
+          { bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: now + FIVE_H - 3 * 60_000, description: '' }
+        ]
+      }]
+    });
+    const buckets = synced.accounts[0].groups[0].buckets;
+    assert.equal(buckets[0].resetTimeMs, restoredWeeklyReset);
+    assert.equal(buckets[1].resetTimeMs, null);
+
+    const tracker = createQuotaTracker(dir);
+    tracker.observe([{
+      displayName: 'Gemini Models',
+      buckets: [
+        { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: restoredWeeklyReset, description: '' },
+        { bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: now + FIVE_H, description: '' }
+      ]
+    }], [], [], now, 'alpha@example.com');
+    const snap = tracker.snapshots(now)['alpha@example.com'];
+    assert.equal(snap.groups[0].buckets[0].resetTimeMs, restoredWeeklyReset);
+    assert.equal(snap.groups[0].buckets[1].resetTimeMs, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('formatResetDetail and quota surfaces show both reset countdown and concrete local clock time across all views', () => {
+  const now = Date.now();
+  const restoredWeeklyReset = now + 8 * 3600_000 + 26 * 60_000;
+  const untouched5hReset = now + 5 * 3600_000;
+  const active5hReset = now + 3 * 3600_000 + 12 * 60_000;
+
+  // 1. formatResetDetail combines countdown + clock across all 13 locales with zero forbidden middle dots
+  assert.equal(formatResetDetail(now - 1000, now, 'zh-CN'), '');
+  const zhDetail = formatResetDetail(restoredWeeklyReset, now, 'zh-CN');
+  const zhClock = formatResetClock(restoredWeeklyReset, 'zh-CN');
+  assert.ok(zhDetail.includes('8 小时 26 分钟后重置'));
+  assert.ok(zhDetail.includes(zhClock));
+  const enDetail = formatResetDetail(restoredWeeklyReset, now, 'en');
+  assert.ok(enDetail.includes('Resets in 8h 26m'));
+  assert.ok(enDetail.includes(formatResetClock(restoredWeeklyReset, 'en')));
+  for (const lang of SUPPORTED_LANGUAGES) {
+    const detail = formatResetDetail(restoredWeeklyReset, now, lang);
+    assert.ok(detail.length > 0, `Empty reset detail for ${lang}`);
+    assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(detail), false, `Forbidden middle dot in ${lang}: ${detail}`);
+  }
+
+  // 2. Quotas top card, list view tooltip, card view, OverviewQuota tooltip, AccountSwitcher tooltip, and Overview weekly summary
+  const liveGroups = [{
+    displayName: 'Gemini Models',
+    buckets: [
+      { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: restoredWeeklyReset, description: '' },
+      { bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: untouched5hReset, description: '' }
+    ]
+  }];
+  const accountsData = {
+    activeId: 'acct-1',
+    accounts: [
+      {
+        id: 'acct-1', email: 'alice@example.com', name: 'Alice',
+        tier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+        syncedAtMs: now, lastUsedAtMs: now,
+        groups: [{
+          displayName: 'Gemini Models',
+          buckets: [
+            { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: restoredWeeklyReset },
+            { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.72, resetTimeMs: active5hReset }
+          ]
+        }]
+      },
+      {
+        id: 'acct-2', email: 'bob@example.com', name: 'Bob',
+        tier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+        syncedAtMs: now, lastUsedAtMs: now,
+        groups: [{
+          displayName: 'Gemini Models',
+          buckets: [
+            { bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.5, resetTimeMs: restoredWeeklyReset },
+            { bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.8, resetTimeMs: active5hReset }
+          ]
+        }]
+      }
+    ]
+  };
+
+  const ui = createPanelHarness(
+    accountsData,
+    { multiAccount: true, accountViewMode: 'list', accountQuotaWindow: 'weekly', overviewQuota: true, language: 'zh-CN' },
+    { account: { groups: liveGroups }, accountFetchedAt: now, capabilities: { email: 'alice@example.com', name: 'Alice', planId: 'g1-pro-tier', plan: 'Google AI Pro' } }
+  );
+
+  // Quotas top card shows countdown + clock for restored 100% weekly, omits untouched 5h placeholder
+  const qTree = ui.renderQuotas();
+  const weeklyResetNode = ui.find(qTree, 'agy-quota-panel-reset-0-0');
+  const untouched5hResetNode = ui.find(qTree, 'agy-quota-panel-reset-0-1');
+  assert.ok(weeklyResetNode);
+  const weeklyResetText = ui.collectText(weeklyResetNode);
+  assert.ok(weeklyResetText.includes('小时') && weeklyResetText.includes('后重置'), `Expected countdown in top card: ${weeklyResetText}`);
+  assert.ok(weeklyResetText.includes(zhClock), `Expected concrete clock ${zhClock} in top card: ${weeklyResetText}`);
+  assert.equal(ui.collectText(untouched5hResetNode), '');
+
+  // Accounts list view quota chip includes full reset detail (countdown + clock) in tooltip
+  const bobRow = ui.find(qTree, 'agy-account-row-acct-2');
+  const bobChip = ui.findAll(bobRow, n => n.props?.className === 'pt-acct-quota-chip')[0];
+  assert.ok(bobChip.props['data-pt-tip']?.includes('后重置') && bobChip.props['data-pt-tip']?.includes(zhClock));
+
+  // OverviewQuota pill tooltip includes countdown + clock without nested parens or middle dots
+  const ovTree = ui.renderOverviewQuota();
+  const ovPills = ui.findAll(ovTree, n => n.props?.className === 'pt-ov-qpill');
+  const weeklyPill = ovPills.find(p => ui.collectText(p).includes('周'));
+  assert.ok(weeklyPill);
+  const weeklyPillTip = weeklyPill.props['data-pt-tip'];
+  assert.ok(weeklyPillTip.includes('后重置') && weeklyPillTip.includes(zhClock), `Unexpected OverviewQuota tip: ${weeklyPillTip}`);
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(weeklyPillTip), false);
+
+  // AccountSwitcher popover tooltip includes countdown + clock
+  let swTree = ui.renderSwitcher();
+  ui.find(swTree, 'agy-account-switcher-trigger').props.onClick();
+  swTree = ui.renderSwitcher();
+  const swRow1 = ui.find(swTree, 'agy-account-row-acct-1');
+  const miniGroup = ui.findAll(swRow1, n => n.props?.className === 'pt-acct-mini-group')[0];
+  assert.ok(miniGroup.props['data-pt-tip']?.includes('后重置') && miniGroup.props['data-pt-tip']?.includes(zhClock));
+
+  // Overview weeklyQuota range summary treats restored 100% weekly as active and shows countdown + clock
+  const overviewTree = ui.renderOverview({ requests: [] });
+  const rangeText = ui.collectText(ui.find(overviewTree, 'agy-range-summary'));
+  assert.equal(rangeText.includes('尚未开始消耗'), false);
+  assert.ok(rangeText.includes('后重置') && rangeText.includes(zhClock), `Expected active countdown+clock in range summary: ${rangeText}`);
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(rangeText), false);
+
+  // Card view shows countdown + clock directly under each quota bar
+  const cardUi = createPanelHarness(
+    accountsData,
+    { multiAccount: true, accountViewMode: 'card', language: 'zh-CN' },
+    { account: { groups: liveGroups }, accountFetchedAt: now, capabilities: { email: 'alice@example.com', name: 'Alice', planId: 'g1-pro-tier', plan: 'Google AI Pro' } }
+  );
+  const cardText = cardUi.collectText(cardUi.find(cardUi.renderQuotas(), 'agy-account-card-acct-2'));
+  assert.ok(cardText.includes('后重置') && cardText.includes(zhClock), `Expected countdown+clock in card view: ${cardText}`);
+  assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(cardText), false);
 });

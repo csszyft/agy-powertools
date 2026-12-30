@@ -206,6 +206,13 @@ La réinstallation conserve les paramètres enregistrés et ne ferme pas Antigra
 
 Au premier démarrage après une mise à jour, Powertools transfère le cache d’utilisation des sources activées vers `db-events-cache.sqlite` et `usage-history-cache.sqlite`. Après chaque transfert réussi, le fichier JSON d’origine est conservé avec le suffixe `*.json.migrated.bak` pour les systèmes sans SQLite. En cas d’interruption ou si le dossier est en lecture seule, Powertools réessaie au prochain démarrage ou à la prochaine actualisation. Les bases de données des conversations restent intactes.
 
+**Si Antigravity ne peut pas se connecter au premier démarrage et que Powertools n’apparaît pas** (sans TUN ni proxy système) : Antigravity désactive les plugins hors ligne. Sous Windows, quittez complètement Antigravity, exécutez cette commande dans PowerShell avec votre port, puis activez le proxy intégré dans les réglages de compte et de réseau de Powertools.
+
+```powershell
+$env:HTTP_PROXY = $env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -ArgumentList '--proxy-server=http://127.0.0.1:7890'
+```
+
 ### Mises à jour et désinstallation
 
 - **Mises à jour dans l'application** : ouvrez **Powertools -> Paramètres -> À propos -> Vérifier les mises à jour** puis cliquez sur **Installer la mise à jour**. Les paquets sont vérifiés par SHA-256 et restaurés automatiquement en cas d'échec au démarrage.
@@ -327,6 +334,96 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 
 ## Historique des versions
 
+### v2.21.0-beta.35
+
+**Nouveautés**
+- **ai** L’amélioration des prompts fonctionne aussi lors de la modification d’un message envoyé ou pendant qu’une conversation est en cours. Si vous changez de conversation pendant la réécriture, le résultat est inséré à votre retour
+- **subagents** Vous pouvez envoyer des consignes à un sous-agent Codex pendant son exécution, sans attendre la fin (PR #916)
+- **conversation** Le dépliage automatique des blocs de réflexion et le repli des cartes d’outils MCP s’appliquent aussi aux volets de sous-agent et de question annexe (PR #917)
+- **quota** Les réinitialisations de quota affichent à la fois un compte à rebours et l’heure exacte (PR #920)
+- **sidebar** Dans le groupe des conversations en cours de la barre latérale, les conversations lues passent sous celles en cours (#933)
+- **plugins** Ajout de Family Usage au répertoire des plugins compagnons. Il regroupe l’utilisation des appareils d’un groupe familial (PR #925)
+
+**Corrections**
+- **accounts** Correction du changement automatique de compte qui ne faisait rien à la fin du compte à rebours, sans explication, si d’autres conversations étaient en cours. L’attente est désormais indiquée et le changement a lieu ensuite
+- **accounts** Le changement automatique tient compte du quota de 5 heures, du quota hebdomadaire et du forfait, au lieu de choisir un compte presque épuisé pour la semaine parce que son quota de 5 heures est un peu plus élevé
+- **pricing** Les coûts des conversations et de la vue d’ensemble utilisent les prix définis dans la page Tarifs. Carbon est compté par défaut à 3 fois le prix officiel de l’API, ce que vous pouvez modifier
+- **subagents** Correction du volet de sous-agent ancré à droite qui disparaissait après un changement de conversation (#919, PR #926)
+- **overview** Correction des cartes de progression et de quota parfois affichées au-dessus des sections d’Antigravity (PR #921)
+- **quota** Correction de l’heure de réinitialisation masquée lorsqu’un quota revient à 100 % en cours de cycle (PR #920)
+- **composer** Correction des noms longs de sous-agent coupés sans points de suspension près de la zone de saisie (PR #913)
+- **files** Correction de la fenêtre de l’éditeur parfois masquée à l’ouverture d’un fichier dans VS Code ou un autre éditeur sous Windows (#927, PR #932)
+- **wsl** Correction de l’ouverture du dossier contenant un fichier, qui ouvrait toujours Documents sous WSL (#929)
+- **macos** Correction des redémarrages automatiques qui fermaient parfois une fenêtre venant d’être ouverte sous macOS et Linux (#934)
+
+### v2.21.0-beta.34
+
+**Nouveautés**
+- **ai** L’amélioration des prompts peut adapter l’ordre et la formulation au modèle sélectionné. Désactivé par défaut (PR #904)
+- **ai** Davantage de formats de clés sont masqués dans les contenus envoyés aux services d’IA (PR #905)
+
+**Corrections**
+- **update** Correction des mises à jour intégrées sous Windows qui échouaient et revenaient à l’ancienne version lorsqu’un autre programme utilise le dossier du plugin. Si la mise à jour vers cette version échoue encore, installez-la une fois manuellement (#910)
+- **accounts** Correction du compte qui pouvait ne pas changer automatiquement lorsque le message de quota épuisé n’est pas en anglais
+- **subagents** Correction de la longueur de contexte trop faible affichée pour Kimi K3, GLM-5.4, MiniMax M4 et Qwen4, qui pouvait aussi provoquer une compression trop précoce (#912)
+- **subagents** Correction des modèles de sous-agents d’un plugin compagnon qui ne se chargeaient pas lorsque celui-ci démarre lentement (#909)
+
+### v2.21.0-beta.33
+
+**Nouveautés**
+- **composer** Le collage de plusieurs fichiers les joint tous, et plus seulement le premier. Au-delà de 5 pièces jointes, les autres fichiers locaux sont insérés comme références (PR #899)
+- **composer** Les dossiers peuvent être collés dans la zone de saisie et sont insérés comme références de dossier (PR #899)
+
+**Corrections**
+- **quota** Correction de la date et de l’ordre erronés du cycle précédent dans le graphique d’évolution du quota après une réinitialisation anticipée
+
+<details>
+<summary>v2.21.0-beta.32 / v2.20.0</summary>
+
+### v2.21.0-beta.32
+
+**Nouveautés**
+- **plugins** Ajout de Token Stats, qui détaille l’utilisation des tokens, à la liste des plugins compagnons (PR #895)
+- **pricing** Les coûts très faibles s’affichent comme `< $0.0001` au lieu de zéro (PR #893)
+
+**Corrections**
+- **overview** Correction d’une zone invisible mais cliquable qui restait à droite après avoir replié l’aperçu épinglé avec le raccourci ou le bouton (PR #889)
+- **overview** Correction des cartes qui changeaient sans cesse de position avec un plugin compagnon ajoutant aussi des cartes à l’aperçu (PR #887)
+- **quota** Correction de l’utilisation antérieure à une réinitialisation du quota, parfois encore comptée dans la semaine en cours (PR #898)
+- **quota** Correction de l’estimation du quota hebdomadaire qui pouvait rester à `-` après une utilisation sur un autre appareil (#896)
+- **wsl** Correction du contexte et de la vitesse qui disparaissaient à répétition dans la fenêtre Windows lorsqu’un autre ordinateur se connecte à WSL en SSH, ou lorsque la version Linux d’Antigravity s’exécute dans WSL (#897)
+- **files** La raison est indiquée lorsqu’un fichier Office situé hors du dossier du projet actuel ne peut pas être prévisualisé (#829)
+- **perf** L’aperçu rapide de la barre de titre ne s’actualise plus lorsque la fenêtre est masquée (PR #892)
+
+### v2.21.0-beta.31
+
+**Nouveautés**
+- **subagents** Le panneau des sous-agents affiche en direct la réflexion, les réponses et les actions en cours de Claude Code et Codex (PR #875)
+- **subagents** Vous pouvez envoyer des consignes à un sous-agent Claude Code pendant son exécution. Pour ceux qui ne le permettent pas, comme Codex, « Mettre en file » envoie le message à la fin de la tâche en cours (PR #877)
+- **providers** Les fournisseurs Magpie importés en un clic synchronisent leur liste de modèles, et les fournisseurs locaux déjà configurés peuvent être mis à jour en un clic. Ceux dont les modèles ont été choisis à la main ne sont pas modifiés automatiquement (#867, PR #868)
+
+**Corrections**
+- **subagents** Correction des sous-agents terminés qui restaient en attente, voire expiraient en perdant le résultat, parce qu'un programme qu'ils avaient lancé tournait encore
+- **sidebar** Correction du nombre de conversations affichées par projet dans la barre latérale, dont la modification restait sans effet avec Antigravity 2.43 et versions ultérieures (PR #880)
+- **subagents** Correction du texte non envoyé qui apparaissait dans une autre session après un changement de session de sous-agent (PR #875)
+
+### v2.21.0-beta.30
+
+**Nouveautés**
+- **subagents** Les détails du contexte indiquent le seuil de compactage automatique et le nombre de compactages effectués (PR #873)
+- **subagents** Un sous-agent de fournisseur personnalisé qui répète la même action sans nouveau résultat reçoit d'abord un rappel, puis s'arrête si rien ne change
+- **subagents** Ajout du réglage « Limite de temps par étape », qui arrête un sous-agent de fournisseur personnalisé lorsqu'une étape dure trop longtemps ; sans limite par défaut
+
+**Corrections**
+- **startup** Démarrage du plugin plus court et moins de fonctions non chargées sur les ordinateurs moins puissants (#858, PR #883)
+- **sidebar** Correction de l'interface entière en erreur avec un plugin compagnon qui modifie aussi la barre latérale (#872, PR #878)
+- **subagents** Correction des modèles Claude Code à contexte 1M affichés comme 200k (PR #873)
+- **subagents** Correction des sous-agents de plugins compagnons qui n'affichaient pas une question en attente de réponse et utilisaient un délai d'attente incorrect (PR #873)
+- **quota** Correction des estimations de quota qui pouvaient rester très surévaluées après le début d'un nouveau cycle ou une restauration en cours de cycle (#885)
+- **updates** Correction du téléchargement des mises à jour via un proxy avec certaines versions de Node.js. Si la mise à jour vers cette version échoue encore, désactivez le proxy et réessayez, ou installez-la manuellement (#886)
+- **proxy** Correction de la connexion via un proxy aux adresses HTTPS saisies sous forme d'adresse IP (#874, PR #876)
+- **subagents** Correction des sous-agents Codex qui affichaient l'utilisation totale d'une exécution comme occupation du contexte, parfois à 100 % (#871)
+
 ### v2.21.0-beta.29
 
 **Nouveautés**
@@ -360,9 +457,6 @@ Les extensions ci-dessous sont maintenues et publiées indépendamment par des a
 - **sidebar** Ajout d'un sélecteur d'appareil dans la barre latérale pour filtrer par appareil les projets, les conversations, les éléments épinglés et en cours ; désactivé par défaut (#805, PR #846)
 - **quota** Chaque instantané local hors ligne des quotas peut être supprimé séparément. Seul l'enregistrement local est effacé et il réapparaît après une nouvelle connexion à ce compte (#842)
 - **subagents** Ajout de l'option « Toujours utiliser l’autorisation ci-dessus », qui maintient les sous-agents sur l'autorisation choisie dans les paramètres sans que la conversation principale puisse la réduire ; désactivée par défaut (#836)
-
-<details>
-<summary>v2.21.0-beta.26 / v2.20.0</summary>
 
 ### v2.21.0-beta.26
 

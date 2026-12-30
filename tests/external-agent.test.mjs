@@ -977,6 +977,7 @@ test('Direct-API worker gates disabled setting, executes parallel read-only tool
       externalAllowModelOverride: false,
       externalPermission: 'read-only',
       externalForcePermission: false,
+      externalStepTimeoutMinutes: 0,
       externalWorkerEffort: '',
       externalCodexEffort: '',
       externalClaudeEffort: '',
@@ -1108,7 +1109,8 @@ test('Direct-API worker gates disabled setting, executes parallel read-only tool
       cacheHitPercent: 50,
       maxSource: 'estimate',
       limitKind: 'total',
-      usageSource: 'measured'
+      usageSource: 'measured',
+      autoCompactTokens: 846518
     });
     assert.equal(runRes.speedTps, 139.3);
     assert.deepEqual(seenToolNames[0], ['list_dir', 'glob_files', 'search_files', 'read_file', 'edit_file', 'write_file']);
@@ -2381,7 +2383,8 @@ test('Direct-API Anthropic worker sums separated cache_read_input_tokens into si
       cacheHitPercent: 96,
       maxSource: 'estimate',
       limitKind: 'total',
-      usageSource: 'measured'
+      usageSource: 'measured',
+      autoCompactTokens: 156073
     });
     // Final contextWindow is Step 2 ONLY (61,500), NEVER cumulative (111,500)
     assert.deepEqual(res.contextWindow, {
@@ -2393,7 +2396,8 @@ test('Direct-API Anthropic worker sums separated cache_read_input_tokens into si
       cacheHitPercent: 97.6,
       maxSource: 'estimate',
       limitKind: 'total',
-      usageSource: 'measured'
+      usageSource: 'measured',
+      autoCompactTokens: 156073
     });
     assert.equal(res.usage.inputTokens, 111500);
     assert.equal(res.usage.cachedInputTokens, 108000);
@@ -4001,7 +4005,7 @@ test('Direct API workers run past 32 steps by default with unbounded progress', 
   const progress = [];
   const { cwd, service, readSession } = makeDirectWorkerFixture(t, {
     completeAgentTurnFn: async () => ++modelTurns <= 36
-      ? { toolCalls: [{ name: 'list_dir', arguments: { path: '.' } }] }
+      ? { toolCalls: [{ name: 'list_dir', arguments: { path: '.', maxEntries: modelTurns } }] }
       : { text: 'Finished after 36 tool steps' }
   });
   const result = await service.runWorker({
@@ -4061,6 +4065,73 @@ test('Direct API workers stop after five identical all-failing tool steps', asyn
   assert.equal(session.error, result.error);
   assert.equal(session.turns[0].steps.length, 5);
   assert.ok(session.turns[0].steps.every(step => step.toolCalls.every(call => call.ok === false)));
+});
+
+test('Direct API workers are reminded about identical steps with unchanged results, then stopped', async t => {
+  const seen = [];
+  const { cwd, service, readSession } = makeDirectWorkerFixture(t, {
+    completeAgentTurnFn: async ({ messages }) => {
+      seen.push(messages.filter(message => String(message.content).startsWith('[Automatic Reminder]')).length);
+      return { toolCalls: [{ name: 'list_dir', arguments: { path: '.' } }] };
+    }
+  });
+  const result = await service.runWorker({ prompt: 'List forever', cwd });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'repeated-tool-call');
+  assert.match(result.error, /unchanged results for 5 consecutive steps/);
+  assert.deepEqual(seen, [0, 0, 0, 1, 1]);
+  assert.equal(readSession(result.sessionId).status, 'failed');
+});
+
+test('Direct API workers keep going when repeated calls return new results or change after the reminder', async t => {
+  let step = 0;
+  const { cwd, service } = makeDirectWorkerFixture(t, {
+    completeAgentTurnFn: async () => {
+      step++;
+      if (step <= 7) writeFileSync(join(cwd, 'progress.txt'), `line ${step}`);
+      if (step === 16) return { text: 'Done' };
+      // Steps 7 to 10 repeat an unchanged read; the worker then moves on.
+      return { toolCalls: [{ name: 'read_file', arguments: { path: 'progress.txt', ...(step > 10 ? { startLine: 1, endLine: step } : {}) } }] };
+    }
+  });
+  const result = await service.runWorker({ prompt: 'Watch the file', cwd });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.text, 'Done');
+});
+
+test('A step time limit stops a direct API worker, skips time waiting for the parent, and is off by default', async t => {
+  const tool = { toolCalls: [{ name: 'list_dir', arguments: { path: '.' } }] };
+  const hang = signal => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  const { cwd, dataDir, providerStore } = makeDirectWorkerFixture(t, { completeAgentTurnFn: async () => ({ text: 'ok' }) });
+  const run = (sessionId, completeAgentTurnFn, extra = {}) => runDirectWorker({
+    target: 'prov_fix::gpt-6.2-sol', prompt: 'Work', cwd, dataDir, providerStore, sessionId, completeAgentTurnFn, ...extra
+  });
+
+  let turns = 0;
+  await assert.rejects(run('ext_step_limit', async ({ signal }) => ++turns === 1 ? tool : hang(signal), { stepTimeoutMs: 300 }),
+    err => err.code === 'TIMEOUT' && /^Step 2 exceeded/.test(err.message));
+  const session = JSON.parse(readFileSync(join(dataDir, 'external-workers', 'sessions', 'ext_step_limit.json'), 'utf8'));
+  assert.equal(session.status, 'timeout');
+
+  // Each step stays below the limit although the whole run takes longer.
+  turns = 0;
+  const slow = await run('ext_step_ok', async () => {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    return ++turns < 4 ? { toolCalls: [{ name: 'list_dir', arguments: { path: '.', maxEntries: turns } }] } : { text: 'finished' };
+  }, { stepTimeoutMs: 700 });
+  assert.equal(slow.text, 'finished');
+
+  turns = 0;
+  const waited = await run('ext_step_wait', async () => ++turns === 1
+    ? { toolCalls: [{ name: 'ask_parent', arguments: { question: 'Continue?', waitMs: 900 } }] }
+    : { text: 'went on' }, { stepTimeoutMs: 500, allowAskParent: true });
+  assert.equal(waited.text, 'went on');
+
+  assert.equal(readExternalSubagentSettings(dataDir).externalStepTimeoutMinutes, 0);
+  for (const [raw, expected] of [[15, 15], [999, 120], [-1, 0], ['15', 0]]) {
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ externalStepTimeoutMinutes: raw }));
+    assert.equal(readExternalSubagentSettings(dataDir).externalStepTimeoutMinutes, expected);
+  }
 });
 
 test('Direct API workers reset the failure streak on a mixed result or changed arguments', async t => {
@@ -6674,4 +6745,158 @@ test('Forced permission gives Direct API workers the highest tier they support, 
     assert.equal(result.effectivePermission, 'workspace-exec', JSON.stringify(args));
     assert.equal(readSession(result.sessionId).permission, 'workspace-exec');
   }
+});
+
+test('runClaudeWorker retains runtime 1M contextWindow and accumulates compactionCount across resume', async t => {
+  const tmp = makeTempDir('agy-ext-claude-1m-resume-');
+  t.after(tmp.clean);
+  const dataDir = join(tmp.dir, 'data');
+  const workspaceDir = join(tmp.dir, 'workspace');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(workspaceDir, { recursive: true });
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+    enabled: true,
+    externalSubagents: true,
+    externalPermission: 'workspace-write',
+    externalWorkerTarget: 'claude::opus',
+    externalAllowModelOverride: true
+  }), 'utf8');
+
+  let turn = 0;
+  const seenCalls = [];
+  const service = createExternalAgentService({
+    dataDir,
+    listCodexModelsFn: async () => ({ available: false, models: [] }),
+    listClaudeModelsFn: async () => ({
+      available: true,
+      probed: true,
+      version: '2.1.300',
+      source: 'claude-cli',
+      path: '/usr/local/bin/claude',
+      fromPath: true,
+      capabilities: { permissionPromptsNone: true },
+      defaultModel: 'opus',
+      defaultEffort: '',
+      models: [{ model: 'opus', isDefault: false, supportedReasoningEfforts: ['low', 'medium', 'high'] }]
+    }),
+    runClaudeExecFn: async opts => {
+      turn += 1;
+      seenCalls.push({
+        knownContextWindow: opts.knownContextWindow,
+        knownContextWindowSource: opts.knownContextWindowSource,
+        priorCompactionCount: opts.priorCompactionCount
+      });
+      if (turn === 1) {
+        return {
+          phase: 'completed',
+          step: 1,
+          steps: [],
+          text: 'turn 1',
+          model: 'claude-opus-5-5',
+          claudeSessionId: 'claude_1m_resume_01',
+          usage: { inputTokens: 120_000, outputTokens: 500, totalTokens: 120_500 },
+          contextWindow: {
+            usedTokens: 120_000,
+            maxTokens: 1_000_000,
+            usedPercent: 12,
+            cachedTokens: 80_000,
+            maxSource: 'runtime',
+            usageSource: 'reported',
+            autoCompactTokens: 700_000,
+            compactionCount: 1
+          },
+          touchedFiles: [],
+          durationMs: 100
+        };
+      }
+      // Simulate mid-turn progress snapshot lacking runtime window (estimate 200k)
+      opts.onProgress?.({
+        phase: 'thinking',
+        step: 1,
+        model: 'claude-opus-5-5',
+        contextWindow: {
+          usedTokens: 150_000,
+          maxTokens: 200_000,
+          usedPercent: 75,
+          cachedTokens: 90_000,
+          maxSource: 'estimate',
+          usageSource: 'reported',
+          autoCompactTokens: 700_000,
+          compactionCount: 2
+        }
+      });
+      const midDetail = service.getSessionDetail({ sessionId: firstRes.sessionId }).session;
+      assert.equal(midDetail.contextWindow.maxTokens, 1_000_000);
+      assert.equal(midDetail.contextWindow.maxSource, 'runtime');
+      assert.equal(midDetail.contextWindow.usedPercent, 15);
+      assert.equal(midDetail.contextWindow.autoCompactTokens, 700_000);
+      assert.equal(midDetail.contextWindow.compactionCount, 2);
+      return {
+        phase: 'completed',
+        step: 2,
+        steps: [],
+        text: 'turn 2',
+        model: 'claude-opus-5-5',
+        claudeSessionId: 'claude_1m_resume_01',
+        usage: { inputTokens: 180_000, outputTokens: 300, totalTokens: 180_300 },
+        contextWindow: {
+          usedTokens: 180_000,
+          maxTokens: 1_000_000,
+          usedPercent: 18,
+          cachedTokens: 100_000,
+          maxSource: 'runtime',
+          usageSource: 'reported',
+          autoCompactTokens: 700_000,
+          compactionCount: 2
+        },
+        touchedFiles: [],
+        durationMs: 120
+      };
+    }
+  });
+
+  const firstRes = await service.runWorker({ target: 'claude::opus', cwd: workspaceDir, prompt: 't1' });
+  assert.equal(firstRes.ok, true, firstRes.error);
+  assert.equal(firstRes.contextWindow.maxTokens, 1_000_000);
+  assert.equal(firstRes.contextWindow.compactionCount, 1);
+
+  const secondRes = await service.continueWorker({ sessionId: firstRes.sessionId, prompt: 't2' });
+  assert.equal(secondRes.ok, true, secondRes.error);
+  assert.equal(seenCalls[1].knownContextWindow, 1_000_000);
+  assert.equal(seenCalls[1].knownContextWindowSource, 'runtime');
+  assert.equal(seenCalls[1].priorCompactionCount, 1);
+  assert.equal(secondRes.contextWindow.maxTokens, 1_000_000);
+  assert.equal(secondRes.contextWindow.compactionCount, 2);
+});
+
+test('runDirectWorker surfaces autoCompactTokens and compactionCount on contextWindow', async t => {
+  const tmp = makeTempDir('agy-ext-direct-compact-');
+  t.after(tmp.clean);
+  const dataDir = join(tmp.dir, 'data');
+  const cwd = join(tmp.dir, 'ws');
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+  const res = await runDirectWorker({
+    dataDir,
+    cwd,
+    target: 'fixture::gpt-5',
+    prompt: 'hello',
+    contextWindow: 400_000,
+    enableProviderWebSearch: false,
+    resolvedProvider: { ok: true, model: 'gpt-5', protocol: 'openai', baseUrl: 'https://fixture.example' },
+    resumeSession: {
+      messages: [{ role: 'user', content: 'old' }],
+      compactions: [{ revision: 1, beforeTokens: 100_000, afterTokens: 20_000 }]
+    },
+    completeAgentTurnFn: async () => ({
+      text: 'ok',
+      usage: { inputTokens: 20_000, outputTokens: 50 },
+      toolCalls: [],
+      stopReason: 'stop'
+    })
+  });
+  assert.equal(res.ok, true, res.error);
+  assert.ok(res.contextWindow.autoCompactTokens > 0);
+  assert.ok(res.contextWindow.autoCompactTokens < res.contextWindow.maxTokens);
+  assert.equal(res.contextWindow.compactionCount, 1);
 });

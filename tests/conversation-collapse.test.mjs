@@ -6,9 +6,11 @@ import vm from 'node:vm';
 const uiSrc = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
 const panelsSrc = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
 
-function createHarness(initialSettings = {}, { pathname = '/c/conv-1' } = {}) {
+function createHarness(initialSettings = {}, { pathname = '/c/conv-1', captureTimers = false } = {}) {
   const observers = [];
   const fibers = new WeakMap();
+  const timers = new Map();
+  let nextTimerId = 1;
 
   const parseSimpleSelector = sel => {
     const s = sel.trim();
@@ -134,14 +136,23 @@ function createHarness(initialSettings = {}, { pathname = '/c/conv-1' } = {}) {
         for (let cur = target; cur; cur = cur.parentElement) if (cur === this) return true;
         return false;
       },
-      addEventListener(type, fn, capture = false) {
-        const key = `${type}:${Boolean(capture)}`;
+      addEventListener(type, fn, opts = false) {
+        const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
+        const key = `${type}:${capture}`;
         if (!listeners.has(key)) listeners.set(key, []);
         const list = listeners.get(key);
         if (!list.includes(fn)) list.push(fn);
+        if (opts && typeof opts === 'object' && opts.signal && typeof opts.signal.addEventListener === 'function') {
+          if (opts.signal.aborted) {
+            this.removeEventListener(type, fn, capture);
+          } else {
+            opts.signal.addEventListener('abort', () => this.removeEventListener(type, fn, capture), { once: true });
+          }
+        }
       },
-      removeEventListener(type, fn, capture = false) {
-        const key = `${type}:${Boolean(capture)}`;
+      removeEventListener(type, fn, opts = false) {
+        const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
+        const key = `${type}:${capture}`;
         const list = listeners.get(key);
         if (!list) return;
         const idx = list.indexOf(fn);
@@ -295,14 +306,27 @@ function createHarness(initialSettings = {}, { pathname = '/c/conv-1' } = {}) {
     },
     setInterval: () => 1,
     clearInterval() {},
-    setTimeout: () => 1,
-    clearTimeout() {}
+    setTimeout: (fn, ms = 0) => {
+      if (!captureTimers) return 1;
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout(id) {
+      if (captureTimers) timers.delete(id);
+    }
   });
 
-  const makeConversationView = () => {
-    const view = makeEl('div', { attrs: { 'data-testid': 'conversation-view' } });
+  const makeConversationView = (attrs = {}) => {
+    const view = makeEl('div', { attrs: { 'data-testid': 'conversation-view', ...attrs } });
     body.append(view);
     return view;
+  };
+
+  const makeSidePane = (testId = 'subagent-tab-conversation', attrs = {}) => {
+    const pane = makeEl('div', { attrs: { 'data-testid': testId, ...attrs } });
+    body.append(pane);
+    return pane;
   };
 
   const makeThinkingTrigger = ({ expanded = false, broken = false } = {}) => {
@@ -356,7 +380,20 @@ function createHarness(initialSettings = {}, { pathname = '/c/conv-1' } = {}) {
     return { step, header, title, bodyEl, sidePaneBtn };
   };
 
-  const viewObservers = () => observers.filter(o => o.target && o.target.getAttribute?.('data-testid') === 'conversation-view');
+  const FOLD_VIEW_TESTIDS = new Set([
+    'conversation-view',
+    'subagent-tab-conversation',
+    'side-question-tab-conversation'
+  ]);
+  const viewObservers = () => observers.filter(o => o.target && FOLD_VIEW_TESTIDS.has(o.target.getAttribute?.('data-testid')));
+  const pendingTimers = ms => [...timers.values()].filter(t => ms === undefined || t.ms === ms);
+  const flushTimers = ms => {
+    for (const [id, entry] of [...timers.entries()]) {
+      if (ms !== undefined && entry.ms !== ms) continue;
+      timers.delete(id);
+      entry.fn();
+    }
+  };
 
   const boot = () => {
     vm.runInContext(uiSrc, context);
@@ -395,9 +432,12 @@ function createHarness(initialSettings = {}, { pathname = '/c/conv-1' } = {}) {
     originalK0,
     makeEl,
     makeConversationView,
+    makeSidePane,
     makeThinkingTrigger,
     makeMcpStep,
     viewObservers,
+    pendingTimers,
+    flushTimers,
     boot,
     userClick,
     userKeydown,
@@ -406,22 +446,36 @@ function createHarness(initialSettings = {}, { pathname = '/c/conv-1' } = {}) {
 }
 
 test('Issue #218 defaults are off with zero conversation-view observer/listeners and never monkey-patch k0', () => {
-  const h = createHarness();
+  const h = createHarness({}, { captureTimers: true });
   const view = h.makeConversationView();
+  const subPane = h.makeSidePane('subagent-tab-conversation');
+  const sidePane = h.makeSidePane('side-question-tab-conversation');
   const trigger = h.makeThinkingTrigger({ expanded: false });
   const mcp = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
+  const subTrigger = h.makeThinkingTrigger({ expanded: false });
+  const sideTrigger = h.makeThinkingTrigger({ expanded: false });
+  const tabBtn = h.makeEl('button', { attrs: { role: 'tab' } });
   view.append(trigger, mcp.step);
+  subPane.append(subTrigger);
+  sidePane.append(sideTrigger);
+  h.body.append(tabBtn);
 
   h.boot();
   assert.equal(h.context.__agyPowertools.settings.sidebarTitleContext, false);
   assert.equal(h.context.__agyPowertools.settings.autoExpandThinking, false);
   assert.equal(h.context.__agyPowertools.settings.autoCollapseMcpTools, false);
   assert.equal(h.context.k0, h.originalK0, 'must never monkey-patch globalThis.k0');
-  assert.equal(h.viewObservers().length, 0, 'zero conversation-view MutationObserver when both toggles are off');
+  assert.equal(h.viewObservers().length, 0, 'zero fold MutationObservers when both toggles are off');
   assert.equal(view.listenerCount('click', true), 0);
   assert.equal(view.listenerCount('keydown', true), 0);
+  assert.equal(subPane.listenerCount('click', true), 0);
+  assert.equal(sidePane.listenerCount('click', true), 0);
+  tabBtn.click();
+  assert.equal(h.pendingTimers(60).length, 0, 'zero document tab click rescan when toggles are off');
   assert.equal(trigger.getAttribute('aria-expanded'), 'false');
   assert.equal(mcp.header.getAttribute('aria-expanded'), 'true');
+  assert.equal(subTrigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(sideTrigger.getAttribute('aria-expanded'), 'false');
 
   // Verify densityStyle includes PR #216 title prefix rule and panels include new toggles without forbidden dots
   const styleEls = h.document.head.children.filter(el => el.dataset?.agyDensityStyle === '');
@@ -433,7 +487,7 @@ test('Issue #218 defaults are off with zero conversation-view observer/listeners
   h.context.__agyPowertools.dispose();
 });
 
-test('autoExpandThinking expands collapsed triggers, re-expands on completion collapse, respects manual collapse, ignores subagent/side-question/powertools, and guards against loops', async () => {
+test('autoExpandThinking expands main and nested subagent/side-question triggers with single deduped observer, respects manual collapse, excludes powertools/ext roots, and guards against loops', async () => {
   const h = createHarness({ autoExpandThinking: true });
   const view = h.makeConversationView();
   const mainTrigger = h.makeThinkingTrigger({ expanded: false });
@@ -451,23 +505,30 @@ test('autoExpandThinking expands collapsed triggers, re-expands on completion co
   const ptTrigger = h.makeThinkingTrigger({ expanded: false });
   ptWrap.append(ptTrigger);
 
-  view.append(mainTrigger, brokenTrigger, subagentWrap, sideWrap, ptWrap);
+  const extWrap = h.makeEl('div', { attrs: { 'data-agy-ext-root': 'companion' } });
+  const extTrigger = h.makeThinkingTrigger({ expanded: false });
+  extWrap.append(extTrigger);
+
+  view.append(mainTrigger, brokenTrigger, subagentWrap, sideWrap, ptWrap, extWrap);
   h.boot();
   await Promise.resolve();
 
-  // Dedicated scoped observer connected with exact attributeFilter
+  // Nested subagent/side-question roots inside conversation-view are deduplicated to one top-level observer
   const obsList = h.viewObservers();
   assert.equal(obsList.length, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(obsList[0].opts)), { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded'] });
 
-  // Main trigger auto-expanded; excluded triggers untouched; broken trigger clicked only once (anti-loop)
+  // Main, nested subagent, and nested side-question triggers auto-expanded; powertools/ext roots untouched; broken trigger clicked once
   assert.equal(mainTrigger.getAttribute('aria-expanded'), 'true');
   assert.equal(mainTrigger.clickCount, 1);
   assert.equal(brokenTrigger.getAttribute('aria-expanded'), 'false');
   assert.equal(brokenTrigger.clickCount, 1);
-  assert.equal(subagentTrigger.getAttribute('aria-expanded'), 'false');
-  assert.equal(sideTrigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(subagentTrigger.getAttribute('aria-expanded'), 'true');
+  assert.equal(subagentTrigger.clickCount, 1);
+  assert.equal(sideTrigger.getAttribute('aria-expanded'), 'true');
+  assert.equal(sideTrigger.clickCount, 1);
   assert.equal(ptTrigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(extTrigger.getAttribute('aria-expanded'), 'false');
 
   // Untrusted synthetic click does NOT record user collapse intent
   mainTrigger.dispatchEvent({ type: 'click', isTrusted: false, button: 0 });
@@ -503,10 +564,14 @@ test('autoExpandThinking expands collapsed triggers, re-expands on completion co
   assert.equal(laterTrigger.getAttribute('aria-expanded'), 'true');
 
   // Disabling toggle disconnects observer & listeners WITHOUT force-collapsing currently open blocks
+  const docCaptureClicksBeforeDisable = h.document.documentElement.listenerCount('click', true);
+  const docCaptureKeydownsBeforeDisable = h.document.documentElement.listenerCount('keydown', true);
   await h.env.change({ autoExpandThinking: false });
   assert.equal(h.viewObservers().length, 0);
   assert.equal(view.listenerCount('click', true), 0);
   assert.equal(view.listenerCount('keydown', true), 0);
+  assert.equal(h.document.documentElement.listenerCount('click', true), docCaptureClicksBeforeDisable - 1, 'disabling removes document tab click listener');
+  assert.equal(h.document.documentElement.listenerCount('keydown', true), docCaptureKeydownsBeforeDisable - 1, 'disabling removes document tab keydown listener');
   assert.equal(laterTrigger.getAttribute('aria-expanded'), 'true', 'must not force-collapse open thinking blocks on disable');
 
   h.context.__agyPowertools.dispose();
@@ -938,4 +1003,490 @@ test('fold controller excludes and ignores mutations inside [data-agy-ext-root] 
   assert.equal(queryCalls, 0, 'mutations inside or adding [data-agy-ext-root] must not trigger fold scans');
 
   h.context.__agyPowertools.dispose();
+});
+
+test('sibling subagent and side-question panes auto-expand thinking, auto-collapse MCP cards (done & always), respect manual toggles, and exclude powertools/ext roots', async () => {
+  const h = createHarness({ autoExpandThinking: true, autoCollapseMcpTools: true, autoCollapseMcpMode: 'done' });
+  const mainView = h.makeConversationView();
+  const subPane = h.makeSidePane('subagent-tab-conversation', { 'data-cascade-id': 'sub-1' });
+  const sidePane = h.makeSidePane('side-question-tab-conversation', { 'data-cascade-id': 'side-1' });
+
+  const subThinking = h.makeThinkingTrigger({ expanded: false });
+  const subDoneMcp = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
+  const subRunningMcp = h.makeMcpStep({ expanded: true, fiberProps: { status: 2, loading: false, error: null, requestedInteraction: null } });
+  const subWaitingMcp = h.makeMcpStep({ expanded: true, fiberProps: { status: 9, loading: false, error: null, requestedInteraction: null } });
+  const subPtWrap = h.makeEl('div', { attrs: { 'data-agy-powertools-root': 'sub-overlay' } });
+  const subPtThinking = h.makeThinkingTrigger({ expanded: false });
+  const subPtMcp = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
+  subPtWrap.append(subPtThinking, subPtMcp.step);
+  subPane.append(subThinking, subDoneMcp.step, subRunningMcp.step, subWaitingMcp.step, subPtWrap);
+
+  const sideThinking = h.makeThinkingTrigger({ expanded: false });
+  const sideDoneMcp = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
+  const sideExtWrap = h.makeEl('div', { attrs: { 'data-agy-ext-root': 'side-ext' } });
+  const sideExtThinking = h.makeThinkingTrigger({ expanded: false });
+  const sideExtMcp = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
+  sideExtWrap.append(sideExtThinking, sideExtMcp.step);
+  sidePane.append(sideThinking, sideDoneMcp.step, sideExtWrap);
+
+  h.boot();
+  await Promise.resolve();
+
+  // Three independent top-level roots observed separately
+  assert.equal(h.viewObservers().length, 3);
+  assert.equal(mainView.listenerCount('click', true), 1);
+  assert.equal(subPane.listenerCount('click', true), 1);
+  assert.equal(sidePane.listenerCount('click', true), 1);
+
+  // Side panes auto-expand thinking and auto-collapse finished MCP cards while protecting running/waiting and excluding pt/ext roots
+  assert.equal(subThinking.getAttribute('aria-expanded'), 'true');
+  assert.equal(subDoneMcp.header.getAttribute('aria-expanded'), 'false');
+  assert.equal(subRunningMcp.header.getAttribute('aria-expanded'), 'true');
+  assert.equal(subWaitingMcp.header.getAttribute('aria-expanded'), 'true');
+  assert.equal(subPtThinking.getAttribute('aria-expanded'), 'false');
+  assert.equal(subPtMcp.header.getAttribute('aria-expanded'), 'true');
+
+  assert.equal(sideThinking.getAttribute('aria-expanded'), 'true');
+  assert.equal(sideDoneMcp.header.getAttribute('aria-expanded'), 'false');
+  assert.equal(sideExtThinking.getAttribute('aria-expanded'), 'false');
+  assert.equal(sideExtMcp.header.getAttribute('aria-expanded'), 'true');
+
+  // Manual collapse of thinking & manual expand of MCP inside side panes are preserved across subsequent mutations
+  h.userClick(subThinking);
+  assert.equal(subThinking.getAttribute('aria-expanded'), 'false');
+  subPane.append(h.makeEl('span', { textContent: 'stream chunk' }));
+  await Promise.resolve();
+  assert.equal(subThinking.getAttribute('aria-expanded'), 'false', 'manual thinking collapse in subagent pane must stick');
+
+  h.userClick(sideDoneMcp.header);
+  assert.equal(sideDoneMcp.header.getAttribute('aria-expanded'), 'true');
+  sidePane.append(h.makeEl('span', { textContent: 'side update' }));
+  await Promise.resolve();
+  assert.equal(sideDoneMcp.header.getAttribute('aria-expanded'), 'true', 'manual MCP expand in side-question pane must stick');
+
+  // Switching to "always" mode collapses running MCP cards in side panes immediately while still protecting WAITING (9) and manual expands
+  await h.env.change({ autoCollapseMcpMode: 'always' });
+  assert.equal(subRunningMcp.header.getAttribute('aria-expanded'), 'false', 'always mode collapses running MCP card in subagent pane');
+  assert.equal(subWaitingMcp.header.getAttribute('aria-expanded'), 'true', 'always mode still protects WAITING MCP card in subagent pane');
+  assert.equal(sideDoneMcp.header.getAttribute('aria-expanded'), 'true', 'always mode still respects manually expanded MCP card in side-question pane');
+
+  // Newly appended thinking trigger inside subagent pane auto-expands on microtask
+  const laterSubThinking = h.makeThinkingTrigger({ expanded: false });
+  subPane.append(laterSubThinking);
+  await Promise.resolve();
+  assert.equal(laterSubThinking.getAttribute('aria-expanded'), 'true');
+
+  h.context.__agyPowertools.dispose();
+  assert.equal(h.viewObservers().length, 0);
+  assert.equal(subPane.listenerCount('click', true), 0);
+  assert.equal(sidePane.listenerCount('click', true), 0);
+});
+
+test('main conversation switch resets only conversation-view while preserving live side-pane state; cascade-id switch resets only that pane; removed panes disconnect cleanly', async () => {
+  const h = createHarness({ autoExpandThinking: true, autoCollapseMcpTools: true }, { pathname: '/c/conv-a' });
+  const mainViewA = h.makeConversationView();
+  const mainThinkingA = h.makeThinkingTrigger({ expanded: false });
+  mainViewA.append(mainThinkingA);
+
+  const subPane = h.makeSidePane('subagent-tab-conversation', { 'data-cascade-id': 'sub-1' });
+  const subThinking = h.makeThinkingTrigger({ expanded: false });
+  const subMcp = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
+  subPane.append(subThinking, subMcp.step);
+
+  const sidePane = h.makeSidePane('side-question-tab-conversation', { 'data-cascade-id': 'side-1' });
+  const sideThinking = h.makeThinkingTrigger({ expanded: false });
+  sidePane.append(sideThinking);
+
+  h.boot();
+  await Promise.resolve();
+
+  // User manually collapses thinking in main + subagent + side-question, and manually expands MCP in subagent
+  h.userClick(mainThinkingA);
+  h.userClick(subThinking);
+  h.userClick(subMcp.header);
+  h.userClick(sideThinking);
+  assert.equal(mainThinkingA.getAttribute('aria-expanded'), 'false');
+  assert.equal(subThinking.getAttribute('aria-expanded'), 'false');
+  assert.equal(subMcp.header.getAttribute('aria-expanded'), 'true');
+  assert.equal(sideThinking.getAttribute('aria-expanded'), 'false');
+
+  // Switch main conversation (/c/conv-a -> /c/conv-b) while subPane & sidePane remain open
+  mainViewA.remove();
+  const mainViewB = h.makeConversationView();
+  const mainThinkingB = h.makeThinkingTrigger({ expanded: false });
+  mainViewB.append(mainThinkingB);
+  h.location.pathname = '/c/conv-b';
+  await h.env.change({ autoExpandThinking: true });
+
+  // Main view switched & reset; side panes stayed observed with manual fold/expand choices intact
+  assert.equal(mainViewA.listenerCount('click', true), 0, 'old main view listeners removed');
+  assert.equal(mainViewB.listenerCount('click', true), 1, 'new main view listeners attached');
+  assert.equal(mainThinkingB.getAttribute('aria-expanded'), 'true', 'new main view thinking expands');
+  assert.equal(subThinking.getAttribute('aria-expanded'), 'false', 'subagent manual thinking collapse survives main-chat switch');
+  assert.equal(subMcp.header.getAttribute('aria-expanded'), 'true', 'subagent manual MCP expand survives main-chat switch');
+  assert.equal(sideThinking.getAttribute('aria-expanded'), 'false', 'side-question manual thinking collapse survives main-chat switch');
+  assert.equal(subPane.listenerCount('click', true), 1);
+  assert.equal(sidePane.listenerCount('click', true), 1);
+  assert.equal(h.viewObservers().length, 3);
+
+  // Switching data-cascade-id on subPane resets ONLY subPane WeakSets, not sidePane
+  subPane.setAttribute('data-cascade-id', 'sub-2');
+  subPane.append(h.makeEl('span', { textContent: 'new subagent content' }));
+  await Promise.resolve();
+  assert.equal(subThinking.getAttribute('aria-expanded'), 'true', 'subagent cascade-id change resets its thinking WeakSet');
+  assert.equal(subMcp.header.getAttribute('aria-expanded'), 'false', 'subagent cascade-id change resets its MCP WeakSet');
+  assert.equal(sideThinking.getAttribute('aria-expanded'), 'false', 'other side pane state untouched by subagent cascade-id change');
+
+  // Removing sidePane and syncing disconnects its observer and listeners without leaking
+  sidePane.remove();
+  await h.env.change({ autoExpandThinking: true });
+  assert.equal(sidePane.listenerCount('click', true), 0, 'removed side pane click listener cleaned up');
+  assert.equal(sidePane.listenerCount('keydown', true), 0, 'removed side pane keydown listener cleaned up');
+  assert.equal(h.viewObservers().length, 2, 'only main + remaining subagent observers stay active');
+
+  h.context.__agyPowertools.dispose();
+  assert.equal(h.viewObservers().length, 0);
+});
+
+test('hidden side-pane tabs rescan cleanly when switched visible via [role="tab"] or button[data-tab-id], with debounced timer and full cleanup on dispose', async () => {
+  const h = createHarness({ autoExpandThinking: true, autoCollapseMcpTools: true }, { captureTimers: true });
+  h.makeConversationView();
+
+  // Hidden via display:none (will become visible synchronously during tab click)
+  const subTabPanel = h.makeEl('div', { attrs: { style: 'display: none' } });
+  const subPane = h.makeEl('div', { attrs: { 'data-testid': 'subagent-tab-conversation' } });
+  const subThinking = h.makeThinkingTrigger({ expanded: false });
+  const subMcp = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
+  subPane.append(subThinking, subMcp.step);
+  subTabPanel.append(subPane);
+  h.body.append(subTabPanel);
+
+  // Hidden via hidden attribute (will become visible asynchronously before the 60ms debounced rescan)
+  const sideTabPanel = h.makeEl('div', { attrs: { hidden: '' } });
+  const sidePane = h.makeEl('div', { attrs: { 'data-testid': 'side-question-tab-conversation' } });
+  const sideThinking = h.makeThinkingTrigger({ expanded: false });
+  sidePane.append(sideThinking);
+  sideTabPanel.append(sidePane);
+  h.body.append(sideTabPanel);
+
+  const subTabBtn = h.makeEl('button', {
+    attrs: { role: 'tab' },
+    onClick: () => { subTabPanel.removeAttribute('style'); }
+  });
+  const subTabLabel = h.makeEl('span', { textContent: 'Subagent' });
+  subTabBtn.append(subTabLabel);
+
+  const sideTabBtn = h.makeEl('button', { attrs: { 'data-tab-id': 'side-question-1' } });
+  const plainBtn = h.makeEl('button', { textContent: 'Not a tab' });
+  h.body.append(subTabBtn, sideTabBtn, plainBtn);
+
+  h.boot();
+  await Promise.resolve();
+
+  // Hidden panes are not toggled while invisible
+  assert.equal(subThinking.getAttribute('aria-expanded'), 'false');
+  assert.equal(subMcp.header.getAttribute('aria-expanded'), 'true');
+  assert.equal(sideThinking.getAttribute('aria-expanded'), 'false');
+
+  // Clicking an unrelated button does not schedule a tab rescan timer
+  plainBtn.click();
+  assert.equal(h.pendingTimers(60).length, 0);
+
+  // Clicking [role="tab"] reveals subTabPanel and triggers immediate microtask rescan
+  subTabBtn.click();
+  assert.equal(h.pendingTimers(60).length, 1);
+  await Promise.resolve();
+  assert.equal(subThinking.getAttribute('aria-expanded'), 'true', 'subagent thinking expands when hidden tab switches visible');
+  assert.equal(subMcp.header.getAttribute('aria-expanded'), 'false', 'subagent MCP collapses when hidden tab switches visible');
+
+  // Clicking button[data-tab-id] when DOM reveals asynchronously after microtask is caught by the 60ms timer
+  sideTabBtn.click();
+  assert.equal(h.pendingTimers(60).length, 1, 'debounced 60ms timer replaces prior pending timer');
+  await Promise.resolve();
+  assert.equal(sideThinking.getAttribute('aria-expanded'), 'false', 'still hidden during microtask');
+  sideTabPanel.removeAttribute('hidden');
+  h.flushTimers(60);
+  assert.equal(sideThinking.getAttribute('aria-expanded'), 'true', '60ms fallback rescan catches async tab reveal');
+
+  // Dispose removes document tab click/keydown listeners and cancels any pending 60ms rescan timer
+  subTabLabel.dispatchEvent({ type: 'click', isTrusted: true, button: 0 });
+  assert.equal(h.pendingTimers(60).length, 1);
+  h.context.__agyPowertools.dispose();
+  assert.equal(h.pendingTimers(60).length, 0, 'dispose cancels pending tab rescan timer');
+  assert.equal(h.document.documentElement.listenerCount('click', true), 0, 'dispose removes document tab click listener');
+  assert.equal(h.document.documentElement.listenerCount('keydown', true), 0, 'dispose removes document tab keydown listener');
+  subTabBtn.click();
+  subTabBtn.dispatchEvent({ type: 'keydown', isTrusted: true, key: 'ArrowRight' });
+  assert.equal(h.pendingTimers(60).length, 0, 'tab clicks and keydowns after dispose schedule no rescan');
+});
+
+test('multi-container fold scans coalesce into a single microtask and skip getComputedStyle for settled nodes across panes', async () => {
+  const h = createHarness({ autoExpandThinking: true, autoCollapseMcpTools: true });
+  const mainView = h.makeConversationView();
+  const subPane = h.makeSidePane('subagent-tab-conversation');
+  const mainThinking = h.makeThinkingTrigger({ expanded: true });
+  const mainMcp = h.makeMcpStep({ expanded: false });
+  const subThinking = h.makeThinkingTrigger({ expanded: true });
+  const subMcp = h.makeMcpStep({ expanded: false });
+  mainView.append(mainThinking, mainMcp.step);
+  subPane.append(subThinking, subMcp.step);
+
+  let styleCalls = 0;
+  h.context.getComputedStyle = el => {
+    if (el === mainThinking || el === mainMcp.header || el === subThinking || el === subMcp.header) styleCalls += 1;
+    return {};
+  };
+
+  h.boot();
+
+  let mainScans = 0;
+  let subScans = 0;
+  const origMainQuery = mainView.querySelectorAll.bind(mainView);
+  const origSubQuery = subPane.querySelectorAll.bind(subPane);
+  mainView.querySelectorAll = sel => { mainScans += 1; return origMainQuery(sel); };
+  subPane.querySelectorAll = sel => { subScans += 1; return origSubQuery(sel); };
+
+  // Burst mutations in both containers simultaneously -> coalesced into one single pass (2 queries per container)
+  for (let i = 0; i < 8; i++) {
+    mainView.append(h.makeEl('span'));
+    subPane.append(h.makeEl('span'));
+  }
+  assert.equal(mainScans, 0);
+  assert.equal(subScans, 0);
+  await Promise.resolve();
+  assert.equal(mainScans, 2, 'main view scanned once (thinking + mcp)');
+  assert.equal(subScans, 2, 'subagent pane scanned once (thinking + mcp)');
+  assert.equal(styleCalls, 0, 'zero getComputedStyle calls for settled nodes across all panes');
+
+  subPane.append(h.makeEl('span'));
+  h.context.__agyPowertools.dispose();
+  await Promise.resolve();
+  assert.equal(mainScans, 2);
+  assert.equal(subScans, 2);
+});
+
+test('main-chat streaming updates never scan hidden side panes or trigger getComputedStyle / MCP Fiber walks on them', async () => {
+  const h = createHarness({ autoExpandThinking: true, autoCollapseMcpTools: true });
+  const mainView = h.makeConversationView();
+  mainView.append(h.makeThinkingTrigger({ expanded: true }), h.makeMcpStep({ expanded: false }).step);
+
+  // Hidden subagent side pane with 3 unsettled thinking blocks + 3 unsettled finished MCP cards
+  const hiddenWrap = h.makeEl('div', { attrs: { style: 'display: none' } });
+  const subPane = h.makeEl('div', { attrs: { 'data-testid': 'subagent-tab-conversation' } });
+  for (let i = 0; i < 3; i++) {
+    subPane.append(
+      h.makeThinkingTrigger({ expanded: false }),
+      h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } }).step
+    );
+  }
+  hiddenWrap.append(subPane);
+  h.body.append(hiddenWrap);
+
+  let styleCalls = 0;
+  let fiberCalls = 0;
+  h.context.getComputedStyle = () => { styleCalls += 1; return {}; };
+  const origFiber = h.context.__agyNativeAdapter.fiber;
+  h.context.__agyNativeAdapter.fiber = el => { fiberCalls += 1; return origFiber(el); };
+
+  h.boot();
+  await new Promise(resolve => setImmediate(resolve));
+
+  // Even initial boot sync incurs zero getComputedStyle / Fiber walks on the display:none side pane
+  assert.equal(styleCalls, 0, 'boot sync must not invoke getComputedStyle for display:none side pane');
+  assert.equal(fiberCalls, 0, 'boot sync must not walk MCP Fibers for display:none side pane');
+
+  let subQueryCalls = 0;
+  const origSubQueryAll = subPane.querySelectorAll.bind(subPane);
+  subPane.querySelectorAll = sel => { subQueryCalls += 1; return origSubQueryAll(sel); };
+
+  // 10 separate streaming ticks in mainView -> dirty-view scheduling never touches hidden subPane
+  for (let i = 0; i < 10; i++) {
+    mainView.append(h.makeEl('span', { textContent: `chunk-${i}` }));
+    await Promise.resolve();
+  }
+
+  assert.equal(subQueryCalls, 0, 'main-chat streaming must not querySelectorAll inside untouched hidden side pane');
+  assert.equal(styleCalls, 0, 'main-chat streaming must incur zero getComputedStyle calls');
+  assert.equal(fiberCalls, 0, 'main-chat streaming must incur zero MCP Fiber reads on hidden side pane');
+
+  // Even a full sync() pass skips inline-hidden side panes before querySelectorAll / getComputedStyle / Fiber walks
+  await h.env.change({ autoExpandThinking: true });
+  assert.equal(styleCalls, 0, 'full sync must still incur zero getComputedStyle on display:none side pane');
+  assert.equal(fiberCalls, 0, 'full sync must still incur zero Fiber walks on display:none side pane');
+
+  h.context.__agyPowertools.dispose();
+});
+
+test('streaming updates inside hidden side panes (display:none and hidden) skip getComputedStyle and MCP Fiber walks, then settle once shown', async () => {
+  const h = createHarness({ autoExpandThinking: true, autoCollapseMcpTools: true }, { captureTimers: true });
+  h.makeConversationView();
+
+  const hiddenStyleWrap = h.makeEl('div', { attrs: { style: 'display: none' } });
+  const subPane = h.makeEl('div', { attrs: { 'data-testid': 'subagent-tab-conversation' } });
+  const subThinking = h.makeThinkingTrigger({ expanded: false });
+  const subMcp = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
+  subPane.append(subThinking, subMcp.step);
+  hiddenStyleWrap.append(subPane);
+
+  const hiddenAttrWrap = h.makeEl('div', { attrs: { hidden: '' } });
+  const sidePane = h.makeEl('div', { attrs: { 'data-testid': 'side-question-tab-conversation' } });
+  const sideMcp = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
+  sidePane.append(sideMcp.step);
+  hiddenAttrWrap.append(sidePane);
+
+  const tabBtn = h.makeEl('button', {
+    attrs: { role: 'tab' },
+    onClick: () => {
+      hiddenStyleWrap.removeAttribute('style');
+      hiddenAttrWrap.removeAttribute('hidden');
+    }
+  });
+  h.body.append(hiddenStyleWrap, hiddenAttrWrap, tabBtn);
+
+  let styleCalls = 0;
+  let fiberCalls = 0;
+  h.context.getComputedStyle = () => { styleCalls += 1; return {}; };
+  const origFiber = h.context.__agyNativeAdapter.fiber;
+  h.context.__agyNativeAdapter.fiber = el => { fiberCalls += 1; return origFiber(el); };
+
+  h.boot();
+  await Promise.resolve();
+
+  // Stream nodes directly into both hidden side panes (including sidePane with ONLY MCP card, no thinking trigger)
+  for (let i = 0; i < 5; i++) {
+    subPane.append(h.makeEl('span', { textContent: `sub-${i}` }));
+    sidePane.append(h.makeEl('span', { textContent: `side-${i}` }));
+    await Promise.resolve();
+  }
+
+  assert.equal(styleCalls, 0, 'hidden side panes must short-circuit via Pass 1 with zero getComputedStyle');
+  assert.equal(fiberCalls, 0, 'hidden side panes must short-circuit before MCP Fiber walks');
+  assert.equal(subThinking.getAttribute('aria-expanded'), 'false');
+  assert.equal(subMcp.header.getAttribute('aria-expanded'), 'true');
+  assert.equal(sideMcp.header.getAttribute('aria-expanded'), 'true');
+
+  // Switch tabs visible -> thinking expands and both MCP cards collapse immediately
+  tabBtn.click();
+  await Promise.resolve();
+  assert.equal(subThinking.getAttribute('aria-expanded'), 'true');
+  assert.equal(subMcp.header.getAttribute('aria-expanded'), 'false');
+  assert.equal(sideMcp.header.getAttribute('aria-expanded'), 'false');
+
+  // Also verify computed-style-only hiding (non-inline CSS display:none) short-circuits container before MCP Fiber walks
+  const cssHiddenWrap = h.makeEl('div', { className: 'tab-inactive' });
+  const cssPane = h.makeEl('div', { attrs: { 'data-testid': 'subagent-tab-conversation' } });
+  const cssThinking = h.makeThinkingTrigger({ expanded: false });
+  const cssMcp1 = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
+  const cssMcp2 = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
+  cssPane.append(cssThinking, cssMcp1.step, cssMcp2.step);
+  cssHiddenWrap.append(cssPane);
+  h.body.append(cssHiddenWrap);
+
+  let cssHidden = true;
+  fiberCalls = 0;
+  h.context.getComputedStyle = el => (cssHidden && el === cssHiddenWrap ? { display: 'none' } : {});
+  await h.env.change({ autoExpandThinking: true });
+  assert.equal(fiberCalls, 0, 'computed display:none container short-circuits before any MCP Fiber walks');
+  assert.equal(cssThinking.getAttribute('aria-expanded'), 'false');
+  assert.equal(cssMcp1.header.getAttribute('aria-expanded'), 'true');
+
+  cssHidden = false;
+  tabBtn.click();
+  await Promise.resolve();
+  assert.equal(cssThinking.getAttribute('aria-expanded'), 'true');
+  assert.equal(cssMcp1.header.getAttribute('aria-expanded'), 'false');
+  assert.equal(cssMcp2.header.getAttribute('aria-expanded'), 'false');
+
+  h.context.__agyPowertools.dispose();
+});
+
+test('non-tab side-pane entry clicks, [role="tab"] keyboard switching, and multi-container overlay dismissal recovery all rescan reliably', async () => {
+  const h = createHarness({ autoExpandThinking: true, autoCollapseMcpTools: true }, { captureTimers: true });
+  const mainView = h.makeConversationView();
+
+  // 1. Subagent pane revealed by clicking [data-testid="subagent-node"]
+  const subWrap = h.makeEl('div', { attrs: { style: 'display: none' } });
+  const subPane = h.makeEl('div', { attrs: { 'data-testid': 'subagent-tab-conversation' } });
+  const subThinking = h.makeThinkingTrigger({ expanded: false });
+  const subMcp = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
+  subPane.append(subThinking, subMcp.step);
+  subWrap.append(subPane);
+
+  // 2. Side Question pane revealed by clicking [data-testid="side-question-row"]
+  const sideWrap = h.makeEl('div', { attrs: { hidden: '' } });
+  const sidePane = h.makeEl('div', { attrs: { 'data-testid': 'side-question-tab-conversation' } });
+  const sideThinking = h.makeThinkingTrigger({ expanded: false });
+  sidePane.append(sideThinking);
+  sideWrap.append(sidePane);
+
+  // 3. Second subagent pane revealed by ArrowRight keydown on [role="tab"]
+  const kbWrap = h.makeEl('div', { attrs: { style: 'display: none' } });
+  const kbPane = h.makeEl('div', { attrs: { 'data-testid': 'subagent-tab-conversation' } });
+  const kbThinking = h.makeThinkingTrigger({ expanded: false });
+  kbPane.append(kbThinking);
+  kbWrap.append(kbPane);
+
+  const subNodeEntry = h.makeEl('div', {
+    attrs: { 'data-testid': 'subagent-node' },
+    onClick: () => { subWrap.removeAttribute('style'); }
+  });
+  const sideRowEntry = h.makeEl('div', {
+    attrs: { 'data-testid': 'side-question-row' },
+    onClick: () => { sideWrap.removeAttribute('hidden'); }
+  });
+  const tabEl = h.makeEl('button', { attrs: { role: 'tab' } });
+  h.body.append(subWrap, sideWrap, kbWrap, subNodeEntry, sideRowEntry, tabEl);
+
+  h.boot();
+  await Promise.resolve();
+
+  assert.equal(subThinking.getAttribute('aria-expanded'), 'false');
+  assert.equal(subMcp.header.getAttribute('aria-expanded'), 'true');
+  assert.equal(sideThinking.getAttribute('aria-expanded'), 'false');
+  assert.equal(kbThinking.getAttribute('aria-expanded'), 'false');
+
+  // Click [data-testid="subagent-node"] -> reveals and settles subPane
+  subNodeEntry.click();
+  await Promise.resolve();
+  assert.equal(subThinking.getAttribute('aria-expanded'), 'true', 'subagent-node click triggers rescan');
+  assert.equal(subMcp.header.getAttribute('aria-expanded'), 'false', 'subagent-node click collapses finished MCP card');
+
+  // Click [data-testid="side-question-row"] -> reveals and settles sidePane
+  sideRowEntry.click();
+  await Promise.resolve();
+  assert.equal(sideThinking.getAttribute('aria-expanded'), 'true', 'side-question-row click triggers rescan');
+
+  // Non-navigation key on [role="tab"] does not schedule rescan; ArrowRight reveals & settles kbPane
+  h.flushTimers(60);
+  tabEl.dispatchEvent({ type: 'keydown', isTrusted: true, key: 'Escape' });
+  assert.equal(h.pendingTimers(60).length, 0, 'unrelated keydown on tab must not schedule rescan');
+
+  kbWrap.removeAttribute('style');
+  tabEl.dispatchEvent({ type: 'keydown', isTrusted: true, key: 'ArrowRight' });
+  assert.equal(h.pendingTimers(60).length, 1);
+  await Promise.resolve();
+  assert.equal(kbThinking.getAttribute('aria-expanded'), 'true', 'ArrowRight on [role="tab"] triggers rescan');
+
+  // Multi-container overlay pause & recovery: mutations across main + side pane while dialog is open both settle on dismissal
+  const openDialog = h.makeEl('div', { attrs: { role: 'dialog' } });
+  h.body.append(openDialog);
+  const delayedMainThinking = h.makeThinkingTrigger({ expanded: false });
+  const delayedSubThinking = h.makeThinkingTrigger({ expanded: false });
+  const delayedSubMcp = h.makeMcpStep({ expanded: true, fiberProps: { status: 3, loading: false, error: null, requestedInteraction: null } });
+  mainView.append(delayedMainThinking);
+  subPane.append(delayedSubThinking, delayedSubMcp.step);
+  await Promise.resolve();
+
+  assert.equal(delayedMainThinking.getAttribute('aria-expanded'), 'false', 'dialog pauses main view');
+  assert.equal(delayedSubThinking.getAttribute('aria-expanded'), 'false', 'dialog pauses side pane thinking');
+  assert.equal(delayedSubMcp.header.getAttribute('aria-expanded'), 'true', 'dialog pauses side pane MCP');
+
+  openDialog.remove();
+  assert.equal(delayedMainThinking.getAttribute('aria-expanded'), 'true', 'dialog dismissal resumes main view');
+  assert.equal(delayedSubThinking.getAttribute('aria-expanded'), 'true', 'dialog dismissal resumes side pane thinking');
+  assert.equal(delayedSubMcp.header.getAttribute('aria-expanded'), 'false', 'dialog dismissal resumes side pane MCP');
+
+  h.context.__agyPowertools.dispose();
+  assert.equal(h.document.documentElement.listenerCount('click', true), 0);
+  assert.equal(h.document.documentElement.listenerCount('keydown', true), 0);
 });

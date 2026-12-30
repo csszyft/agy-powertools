@@ -419,7 +419,7 @@ export const TOOLS = [
   },
   {
     name: 'external_steer_worker',
-    description: 'As the verified owning conversation, send guidance to a running Direct-API worker without restarting it. Guidance arrives before its next model step. Supply replyTo to answer exactly the pending question from external_worker_question; a stale ID is rejected. If the worker finished, continue it with external_worker_run({ sessionId, prompt }).',
+    description: 'As the verified owning conversation, send guidance to a running Direct-API, Claude Code, Codex app-server, or steering-capable companion worker without restarting it. Guidance arrives before its next model step or on its open input stream. Supply replyTo to answer exactly the pending question from external_worker_question; a stale ID is rejected. If the worker finished, continue it with external_worker_run({ sessionId, prompt }).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -427,7 +427,7 @@ export const TOOLS = [
           type: 'string',
           minLength: 4,
           maxLength: 128,
-          description: 'Session ID of the running Direct-API worker, as returned by external_worker_run or an external_worker_question wakeup.'
+          description: 'Session ID of the running Direct-API, Claude Code, Codex app-server, or steering-capable companion worker, as returned by external_worker_run or an external_worker_question wakeup.'
         },
         message: {
           type: 'string',

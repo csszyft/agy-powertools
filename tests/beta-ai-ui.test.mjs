@@ -2930,10 +2930,10 @@ test('Composer Prompt Enhancer mounts next to Send, rewrites in place, restores 
   timers.advance(5100);
   assert.equal(errEl.style.display, 'none');
 
-  // 9. Turn running disables button; dispose removes all injected nodes cleanly
+  // 9. A running turn leaves the button usable; dispose removes all injected nodes cleanly
   harness.setRunning(true);
   controller.sync();
-  assert.equal(btn.disabled, true);
+  assert.equal(btn.disabled, false);
   controller.dispose();
   assert.equal(document.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
   assert.equal(timers.pendingCount(), 0);
@@ -3088,7 +3088,7 @@ test('Composer Prompt Enhancer escapes painted flex wrappers around Voice/Send/S
   assert.equal(bar.parentElement, rightGroup);
   assert.equal(bar.nextSibling, stopPill);
   assert.equal(stopPill.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
-  assert.equal(btn.disabled, true);
+  assert.equal(btn.disabled, false);
 
   // 3. When rightGroup contains only painted sendPill (no Turbo/Mic siblings), stays inside rightGroup instead of jumping to toolbarRow
   harness.setRunning(false);
@@ -3149,7 +3149,7 @@ test('Composer Prompt Enhancer escapes painted flex wrappers around Voice/Send/S
   assert.equal(document.querySelector('[data-testid="agy-composer-enhance-bar"]'), null);
 });
 
-function createEnhancementHarness(t, options = {}) {
+function createEnhancementHarness(t, options = {}, adapter = {}) {
   const harness = createHarness({ betaPromptEnhance: true, ...options }, { useFakeTimers: true });
   const { h, document, flushMicrotasks } = harness;
   const editor = h('div', { contenteditable: 'true', role: 'textbox' }, '  Fix login  ');
@@ -3180,7 +3180,8 @@ function createEnhancementHarness(t, options = {}) {
       if (style) el.setAttribute('data-draft-format', style);
       else el.removeAttribute('data-draft-format');
       return true;
-    }
+    },
+    ...adapter
   };
 
   const pending = [];
@@ -3204,26 +3205,357 @@ function createEnhancementHarness(t, options = {}) {
     req.resolve({ ok: true, enhanced });
     await flushMicrotasks();
   }
-  return { ...harness, editor, inputBox, history, writes, restores, controller, getButton, getUndo, click, start, finish };
+  const getError = () => document.querySelector('[data-testid="agy-composer-enhance-error"]');
+  const aborted = req => harness.requests.some(r => r.method === 'beta.abortEnhance' && r.params.reqId === req.params.reqId);
+  function type(text) {
+    const target = inputBox.querySelector('[contenteditable="true"]');
+    target.textContent = text;
+    document.dispatchEvent({ type: 'input', target });
+  }
+  function remountEditor(text) {
+    const next = h('div', { contenteditable: 'true', role: 'textbox' }, text);
+    inputBox.querySelector('[contenteditable="true"]').remove();
+    inputBox.appendChild(next);
+    return next;
+  }
+  // Like the native client: the composer moves into the message, and moves back when the edit ends.
+  const home = card.parentElement;
+  let suspended = null;
+  harness.env.adapter.getSuspendedEdit = () => suspended;
+  function openEdit(text) {
+    const inlineHost = h('div', { 'data-agy-editor-slot': '' });
+    userStep.appendChild(inlineHost);
+    inlineHost.appendChild(card);
+    editor.textContent = text;
+    suspended = null;
+    harness.env.adapter.pendingEdit = { cascadeId: 'conv-1', stepIndex: 4, inlineHost };
+    return inlineHost;
+  }
+  function closeEdit(draft, { suspend = false } = {}) {
+    const { inlineHost } = harness.env.adapter.pendingEdit;
+    if (suspend) suspended = { cascadeId: 'conv-1', stepIndex: 4 };
+    harness.env.adapter.pendingEdit = null;
+    home.appendChild(card);
+    editor.textContent = draft;
+    inlineHost.remove();
+  }
+  return {
+    ...harness, editor, inputBox, history, writes, restores, controller, getButton, getUndo, getError, click, start, finish,
+    aborted, type, remountEditor, openEdit, closeEdit
+  };
 }
 
-test('enhancer discards responses to a remounted editor or a different conversation with an identical draft', async t => {
+test('enhancer follows a remounted editor with the same draft but never writes into a different conversation', async t => {
   const h = createEnhancementHarness(t);
-  const request = await h.start();
-  const replacement = h.h('div', { contenteditable: 'true', role: 'textbox' }, h.editor.textContent);
-  h.inputBox.removeChild(h.editor);
-  h.inputBox.appendChild(replacement);
-  assert.equal(h.editor.isConnected, false);
-  await h.finish(request);
-  assert.equal(replacement.textContent, '  Fix login  ');
-  assert.equal(h.writes.length, 0);
-  assert.equal(h.getUndo().style.display, 'none');
-
   const otherConversation = await h.start();
   h.setConvId('new-conversation');
   await h.finish(otherConversation);
-  assert.equal(replacement.textContent, '  Fix login  ');
+  assert.equal(h.editor.textContent, '  Fix login  ');
   assert.equal(h.writes.length, 0);
+
+  const request = await h.start();
+  const replacement = h.remountEditor(h.editor.textContent);
+  assert.equal(h.editor.isConnected, false);
+  await h.finish(request);
+  assert.equal(replacement.textContent, 'Inspect the login redirect.');
+  assert.deepEqual(h.writes.map(write => write.el), [replacement]);
+  assert.equal(h.getUndo().style.display, '');
+});
+
+test('enhancer works on the next message while the conversation is running and stays beside Stop and Send', async t => {
+  const h = createEnhancementHarness(t, { betaComposerPredict: true });
+  const card = h.document.querySelector('.surface-composer-card');
+  const send = card.querySelectorAll('button').at(-1);
+  const stop = h.h('button', { type: 'button', 'data-testid': 'input-cancel-button', 'aria-label': 'Stop' }, 'Stop');
+  card.insertBefore(stop, send);
+  h.setRunning(true);
+  h.controller.sync();
+  assert.equal(h.getButton().disabled, false);
+  assert.match(h.getButton().getAttribute('title'), /增强提示词/);
+  assert.equal(h.getButton().parentElement.nextSibling, send);
+  assert.equal(stop.isConnected, true);
+
+  const request = await h.start();
+  h.controller.sync();
+  assert.equal(h.getButton().getAttribute('data-phase'), 'loading');
+  // Send gives way to Stop, then the turn ends, all during the rewrite.
+  card.removeChild(send);
+  h.controller.sync();
+  assert.equal(h.getButton().parentElement.nextSibling, stop);
+  assert.equal(h.requests.some(r => r.method === 'beta.predictIntent'), false, 'prediction still waits for the turn');
+  h.setRunning(false);
+  h.controller.sync();
+  h.setRunning(true);
+  await h.finish(request);
+  assert.equal(h.editor.textContent, 'Inspect the login redirect.');
+  h.controller.sync();
+  assert.equal(h.getUndo().style.display, '');
+  h.click(h.getUndo());
+  assert.equal(h.editor.textContent, '  Fix login  ');
+
+  h.document.activeElement = h.editor;
+  h.document.dispatchEvent({ type: 'keydown', key: 'E', altKey: true, shiftKey: true, target: h.editor });
+  assert.equal(h.getButton().getAttribute('data-phase'), 'loading');
+  const escape = { type: 'keydown', key: 'Escape', target: h.editor };
+  h.document.dispatchEvent(escape);
+  assert.equal(h.getButton().getAttribute('data-phase'), 'idle');
+  assert.equal(escape.propagationStopped, true, 'Escape must not also stop the running turn');
+});
+
+test('enhancer finishes in the background and fills the draft in when the user returns to its conversation', async t => {
+  for (const answered of ['away', 'back']) {
+    const h = createEnhancementHarness(t);
+    const request = await h.start();
+    h.setConvId('conv-2');
+    h.controller.sync();
+    // The other conversation reuses the editor and even holds the same text.
+    assert.equal(h.getButton().getAttribute('data-phase'), 'idle');
+    h.type('Other draft');
+    h.document.dispatchEvent({ type: 'compositionstart', target: h.editor });
+    h.document.dispatchEvent({ type: 'compositionend', target: h.editor });
+    h.document.dispatchEvent({ type: 'keydown', key: 'Escape', target: h.editor });
+    h.editor.textContent = '  Fix login  ';
+    if (answered === 'away') await h.finish(request);
+    h.controller.sync();
+    assert.equal(h.aborted(request), false);
+    assert.equal(h.writes.length, 0);
+
+    // The draft comes back into a new editor a moment after the switch.
+    h.setConvId('conv-1');
+    const editor = h.remountEditor('');
+    h.controller.sync();
+    h.timers.advance(300);
+    assert.equal(h.writes.length, 0);
+    editor.textContent = '  Fix login  ';
+    h.timers.advance(100);
+    if (answered === 'back') {
+      assert.equal(h.getButton().getAttribute('data-phase'), 'loading');
+      await h.finish(request);
+    }
+    assert.equal(editor.textContent, 'Inspect the login redirect.');
+    assert.equal(h.writes.length, 1);
+    assert.equal(h.getButton().getAttribute('data-phase'), 'idle');
+    h.click(h.getUndo());
+    assert.equal(editor.textContent, '  Fix login  ');
+  }
+});
+
+test('enhancer quietly drops a background result when the draft changed, was cleared, or is edited on return', async t => {
+  for (const [draft, edit] of [['Fix login', false], ['', false], ['', true]]) {
+    const h = createEnhancementHarness(t);
+    const request = await h.start();
+    h.setConvId('conv-2');
+    h.controller.sync();
+    assert.equal(h.aborted(request), false);
+    await h.finish(request);
+    h.setConvId('conv-1');
+    h.editor.textContent = draft;
+    h.controller.sync();
+    if (edit) h.type('  Fix login  ');
+    h.timers.advance(5000);
+    h.editor.textContent = '  Fix login  ';
+    h.controller.sync();
+    assert.equal(h.editor.textContent, '  Fix login  ');
+    assert.equal(h.writes.length, 0);
+    assert.equal(h.getButton().getAttribute('data-phase'), 'idle');
+    assert.equal(h.getError().style.display, 'none');
+    assert.equal(h.timers.pendingCount(), 0);
+  }
+});
+
+test('enhancer reports a background failure on return and keeps the draft', async t => {
+  const h = createEnhancementHarness(t);
+  const request = await h.start();
+  h.setConvId('conv-2');
+  h.controller.sync();
+  request.resolve({ ok: false, code: 'timeout', error: 'Timed out' });
+  await h.flushMicrotasks();
+  assert.equal(h.getError().style.display, 'none');
+  h.setConvId('conv-1');
+  h.controller.sync();
+  assert.equal(h.getError().textContent, 'Timed out');
+  assert.equal(h.editor.textContent, '  Fix login  ');
+  assert.equal(h.writes.length, 0);
+});
+
+test('sending the message cancels its rewrite, including the first message of a new chat', async t => {
+  for (const conversationId of ['conv-1', '']) {
+    let send = null;
+    const h = createEnhancementHarness(t, {}, { onUserSend: (listener, options) => { if (options?.lifecycle) send = listener; } });
+    h.window.location = { pathname: conversationId ? '/c/conv-1' : '/' };
+    h.setConvId(conversationId);
+    h.controller.sync();
+    const request = await h.start();
+    send({ phase: 'start', cascadeId: 'conv-9', sourcePath: '/c/conv-9' });
+    assert.equal(h.aborted(request), false);
+    send({ phase: 'start', cascadeId: conversationId || 'created', sourcePath: h.window.location.pathname });
+    assert.equal(h.aborted(request), true);
+    assert.equal(h.getButton().getAttribute('data-phase'), 'idle');
+    await h.finish(request);
+    assert.equal(h.writes.length, 0);
+  }
+
+  // Without a send notice, the emptied composer is enough to drop the result.
+  const h = createEnhancementHarness(t);
+  const request = await h.start();
+  h.editor.textContent = '';
+  h.setRunning(true);
+  h.controller.sync();
+  await h.finish(request);
+  assert.equal(h.editor.textContent, '');
+  assert.equal(h.writes.length, 0);
+});
+
+test('a new rewrite, turning the feature off, or dispose cancels one pending in another conversation', async t => {
+  for (const action of ['start', 'disable', 'dispose']) {
+    const h = createEnhancementHarness(t);
+    const first = await h.start();
+    h.setConvId('conv-2');
+    h.controller.sync();
+    assert.equal(h.aborted(first), false);
+    if (action === 'start') {
+      const second = await h.start();
+      assert.equal(h.aborted(first), true);
+      await h.finish(first, 'Stale');
+      assert.equal(h.writes.length, 0);
+      await h.finish(second);
+      assert.equal(h.editor.textContent, 'Inspect the login redirect.');
+      continue;
+    }
+    if (action === 'disable') {
+      h.setOptions({ betaPromptEnhance: false });
+      h.controller.sync();
+    } else h.controller.dispose();
+    assert.equal(h.aborted(first), true);
+    await h.finish(first);
+    assert.equal(h.writes.length, 0);
+    assert.equal(h.timers.pendingCount(), 0);
+  }
+});
+
+test('enhancer works in the message edit box while prediction stays off, and Restore stays with its own text', async t => {
+  const h = createEnhancementHarness(t, { betaComposerPredict: true });
+  await h.finish(await h.start(), 'Normal rewrite');
+  assert.equal(h.getUndo().style.display, '');
+
+  const slot = h.openEdit('Normal rewrite');
+  h.click(h.getUndo());
+  assert.equal(h.editor.textContent, 'Normal rewrite', 'the normal draft must not be restored into the edit box');
+  h.controller.sync();
+  assert.equal(h.getUndo().style.display, 'none');
+  assert.equal(slot.contains(h.getButton()), true);
+  assert.equal(h.getButton().parentElement.nextSibling.textContent, 'Send');
+
+  h.type('Old message');
+  const request = await h.start();
+  assert.equal(request.params.draft, 'Old message');
+  await h.finish(request, 'Better message');
+  assert.equal(h.editor.textContent, 'Better message');
+  h.click(h.getUndo());
+  assert.equal(h.editor.textContent, 'Old message');
+
+  h.document.activeElement = h.editor;
+  h.document.dispatchEvent({ type: 'keydown', key: 'E', altKey: true, shiftKey: true, target: h.editor });
+  await h.flushMicrotasks();
+  const escape = { type: 'keydown', key: 'Escape', target: h.editor };
+  h.document.dispatchEvent(escape);
+  assert.equal(h.getButton().getAttribute('data-phase'), 'idle');
+  assert.equal(escape.defaultPrevented, true, 'Escape cancels the rewrite and keeps the edit open');
+  const typed = await h.start();
+  h.type('Old message, changed');
+  assert.equal(h.aborted(typed), true);
+
+  h.type('');
+  h.document.dispatchEvent({ type: 'pointerdown', button: 0, isTrusted: true, target: h.editor });
+  h.controller.sync();
+  assert.equal(h.requests.some(r => r.method === 'beta.predictIntent'), false);
+
+  h.type('Old message');
+  await h.finish(await h.start(), 'Better message');
+  h.closeEdit('Better message');
+  h.click(h.getUndo());
+  assert.equal(h.editor.textContent, 'Better message', 'the edited text must not be restored into the normal draft');
+});
+
+test('cancelling a message edit cancels its rewrite and leaves an identical normal draft alone', async t => {
+  const h = createEnhancementHarness(t);
+  h.openEdit('  Fix login  ');
+  h.controller.sync();
+  const answeredFirst = await h.start();
+  h.closeEdit('  Fix login  ');
+  await h.finish(answeredFirst);
+  assert.equal(h.writes.length, 0);
+
+  h.openEdit('  Fix login  ');
+  h.controller.sync();
+  const request = await h.start();
+  h.closeEdit('  Fix login  ');
+  h.controller.sync();
+  assert.equal(h.aborted(request), true);
+  await h.finish(request);
+  assert.equal(h.editor.textContent, '  Fix login  ');
+  assert.equal(h.writes.length, 0);
+});
+
+test('opening a message edit holds the normal rewrite until the normal draft is back', async t => {
+  const h = createEnhancementHarness(t);
+  const request = await h.start();
+  h.openEdit('  Fix login  ');
+  h.controller.sync();
+  assert.equal(h.getButton().getAttribute('data-phase'), 'idle');
+  await h.finish(request);
+  assert.equal(h.editor.textContent, '  Fix login  ');
+  assert.equal(h.writes.length, 0);
+  h.type('Message being edited');
+  h.closeEdit('  Fix login  ');
+  h.controller.sync();
+  assert.equal(h.editor.textContent, 'Inspect the login redirect.');
+});
+
+test('a rewrite in the message edit box survives leaving the conversation and reopening the same edit', async t => {
+  const h = createEnhancementHarness(t);
+  h.openEdit('Old message');
+  h.controller.sync();
+  const request = await h.start();
+  h.closeEdit('Old message', { suspend: true });
+  h.setConvId('conv-2');
+  h.controller.sync();
+  await h.finish(request, 'Better message');
+  h.setConvId('conv-1');
+  h.controller.sync();
+  assert.equal(h.writes.length, 0, 'the normal draft shows first and must stay untouched');
+  h.openEdit('Old message');
+  h.controller.sync();
+  assert.equal(h.editor.textContent, 'Better message');
+});
+
+test('a background rewrite puts back the references found on return and is dropped when they are gone', async t => {
+  for (const restored of [true, false]) {
+    const applied = [];
+    let node = { id: 'before' };
+    const h = createEnhancementHarness(t, {}, {
+      composerReferences: ({ text }) => (node
+        ? { text: text.replace('@app.js', '{{ref1}}'), references: [{ token: '{{ref1}}', label: '@app.js (file)', node }] }
+        : { text, references: [] }),
+      applyComposerRewrite: (text, references, el) => {
+        applied.push(references[0].node.id);
+        return (el.textContent = text.replace('{{ref1}}', '@app.js'));
+      }
+    });
+    h.type('Fix @app.js');
+    const request = await h.start();
+    assert.equal(request.params.draft, 'Fix {{ref1}}');
+    h.setConvId('conv-2');
+    h.controller.sync();
+    await h.finish(request, 'Repair {{ref1}}');
+    h.setConvId('conv-1');
+    node = restored ? { id: 'after' } : null;
+    h.controller.sync();
+    h.timers.advance(5000);
+    assert.deepEqual(applied, restored ? ['after'] : []);
+    assert.equal(h.editor.textContent, restored ? 'Repair @app.js' : 'Fix @app.js');
+    assert.equal(h.writes.length, 0);
+  }
 });
 
 test('enhancer fingerprints whitespace and editor state even when no input event fires', async t => {
@@ -3343,6 +3675,26 @@ test('enhancer RPC omits history by default, honors context opt-out, and stays d
   await h.finish(beforeDisable, 'Stale response');
   assert.equal(h.editor.textContent, 'Inspect the login redirect.');
   assert.equal(h.getButton(), null);
+});
+
+test('enhancer model adaptation sends the detected current model only when its opt-in switch is enabled', async t => {
+  const h = createEnhancementHarness(t, { betaPromptEnhanceModelAdaptation: true });
+  const card = h.document.querySelector('.surface-composer-card');
+  card.appendChild(h.h('button', {
+    type: 'button',
+    'data-testid': 'model-selector-trigger',
+    'aria-label': 'Model: GPT-6.3 Astra'
+  }, 'GPT-6.3 Astra'));
+
+  const enabled = await h.start();
+  assert.equal(enabled.params.targetModel, 'Model: GPT-6.3 Astra');
+  await h.finish(enabled);
+
+  h.setOptions({ betaPromptEnhanceModelAdaptation: false });
+  h.controller.sync();
+  const disabled = await h.start();
+  assert.equal(Object.hasOwn(disabled.params, 'targetModel'), false);
+  await h.finish(disabled);
 });
 
 test('betaTranslateTargetLang decouples thinking & inline activity translation from UI language, preserves UI pill locale, and reuses LRU cache on switch back', async () => {

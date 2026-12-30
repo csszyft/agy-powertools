@@ -400,6 +400,23 @@ test('weeklyQuota resolves exact native reset windows, per-pool cycle boundaries
   });
   assert.equal(placeholderUnstarted.status, 'unstarted');
   assert.equal(placeholderUnstarted.resetTimeMs, null);
+
+  // Case 9: Official mid-cycle restore back to 100% (description: '' with locked resetTime strictly before now + 7d) stays active
+  const restoredResetMs = now + 8 * 3600_000;
+  const restoredActive = resolveWeeklyQuotaWindow({
+    account: {
+      groups: [{
+        displayName: 'Gemini Models',
+        buckets: [
+          { bucketId: 'gemini-weekly', window: 'weekly', remaining: { case: 'remainingFraction', value: 1 }, resetTime: { seconds: BigInt(Math.floor(restoredResetMs / 1000)) }, description: '' }
+        ]
+      }]
+    },
+    fetchedAtMs: now,
+    now
+  });
+  assert.equal(restoredActive.status, 'active');
+  assert.equal(restoredActive.resetTimeMs, restoredResetMs);
 });
 
 test('weekly quota falls back to the offline quota snapshot for an inactive account missing from the accounts store', () => {

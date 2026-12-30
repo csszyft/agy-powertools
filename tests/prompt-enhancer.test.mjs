@@ -303,6 +303,67 @@ test('buildEnhancementMessages packages draft, context and rewrite preferences a
   assert.equal(fields.user_draft, '登录页老是跳回首页，帮我修一下');
 });
 
+test('optional model adaptation adds concise rules only for recognized current models', async () => {
+  const baseline = buildEnhancementMessages({ draft: 'Fix login redirect' }).system;
+  const disabled = buildEnhancementMessages({
+    draft: 'Fix login redirect',
+    adaptToModel: false,
+    targetModel: 'GPT-6.3 Astra'
+  }).system;
+  const unknown = buildEnhancementMessages({
+    draft: 'Fix login redirect',
+    adaptToModel: true,
+    targetModel: 'Mystery Model 9'
+  }).system;
+  assert.equal(disabled, baseline);
+  assert.equal(unknown, baseline);
+  assert.doesNotMatch(disabled, /Target-model adaptation/);
+
+  for (const [targetModel, expectedLabel] of [
+    ['DeepSeek-V4.1-Flash 1214 High, Codex', 'DeepSeek V4.1 Flash'],
+    ['GPT-6.3 Astra High', 'GPT-6.3 Astra'],
+    ['GPT-6.2 Sol Low', 'GPT-6.2 Sol'],
+    ['Kimi K3.2 Flash Low, Codex', 'Kimi K3.2 Flash'],
+    ['Kimi K3.1 Pro High, Codex', 'Kimi K3.1 Pro'],
+    ['MiniMax M4 High, Codex', 'MiniMax M4'],
+    ['Gemini 4 Neon High, Antigravity', 'Gemini 4 Neon'],
+    ['Gemini Helium Medium, Antigravity', 'Gemini Helium'],
+    ['Gemini Carbon High, Antigravity', 'Gemini 4 Carbon']
+  ]) {
+    const adapted = buildEnhancementMessages({
+      draft: 'Fix login redirect',
+      adaptToModel: true,
+      targetModel
+    }).system;
+    assert.match(adapted, new RegExp(`Target-model adaptation \\(${expectedLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`));
+    assert.doesNotMatch(adapted, /MoE|552B|1M context|3T flagship|2\.74T|288 DPI/i);
+    assert.doesNotMatch(adapted, /file:line|residual-risk|regression evidence|verification step/i);
+    assert.match(adapted, /never add a requirement, tool, test, or deliverable/);
+  }
+
+  let capturedSystem = '';
+  const result = await createPromptEnhancer().enhance({
+    draft: 'Fix login redirect',
+    includeWorkspaceContext: false,
+    adaptToModel: true,
+    targetModel: 'Kimi K3.2 Flash Low, Codex',
+    aiConfig: {
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'test-model',
+      apiKey: 'test-key'
+    },
+    fetcher: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      capturedSystem = body.messages[0].content;
+      return makeJsonResponse({ choices: [{ message: { content: 'Fix the login redirect.' } }] });
+    }
+  });
+  assert.equal(result.ok, true);
+  assert.match(capturedSystem, /Target-model adaptation \(Kimi K3\.2 Flash\)/);
+  assert.match(capturedSystem, /Preserve all proper nouns, paths, numbers/);
+});
+
 test('redacts every outbound field before size limits or history summarization', async t => {
   const workspace = mkdtempSync(join(tmpdir(), 'agy-enh-redaction-'));
   t.after(() => rmSync(workspace, { recursive: true, force: true }));

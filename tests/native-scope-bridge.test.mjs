@@ -693,3 +693,69 @@ test('bridgeAndHookClosedBundleScope exports cached symbols and hooks all 4 IIFE
   assert.deepEqual(reFast.hooked, []);
   assert.deepEqual(reFast.reused.sort(), ['VId', 'hid', 'm5c', 'xsd']);
 });
+
+test('exportClosedBundleScope filters candidateNames via [[Scopes]] without Debugger and installClosedBundleHooks preserves pre-registered wrappers and ignores uncommitted residue', async t => {
+  const { client, close } = await launchInspectChild(`
+    (() => {
+      function keepMe() { return 'orig-keep'; }
+      function hookMe(x) { return 'orig:' + x; }
+      function unused1() { return 1; }
+      function unused2() { return 2; }
+      globalThis.createFileRoute = path => () => [path, keepMe(), hookMe(path), unused1(), unused2()];
+    })();
+    setInterval(() => {}, 10000);
+  `);
+  t.after(close);
+
+  const calls = [];
+  const wrapped = {
+    onEvent: client.onEvent,
+    send(method, params) {
+      calls.push(method);
+      return client.send(method, params);
+    }
+  };
+
+  // 1. Filtered candidate export copies ONLY requested symbols via [[Scopes]] without Debugger.enable
+  const filtered = await exportClosedBundleScope(wrapped, { candidateNames: ['keepMe', 'hookMe'] });
+  assert.equal(filtered.ok, true);
+  assert.equal(filtered.mode, 'scopes');
+  assert.equal(filtered.filtered, true);
+  assert.equal(filtered.exported, 2);
+  assert.equal(calls.some(m => m.startsWith('Debugger.')), false);
+  const exportedKeys = (await client.send('Runtime.evaluate', { expression: 'Object.keys(__agyScopeExports).sort()', returnByValue: true })).result.value;
+  assert.deepEqual(exportedKeys, ['hookMe', 'keepMe']);
+
+  // 2. Stale candidateNames returns no_exports cleanly without triggering Debugger.enable
+  calls.length = 0;
+  const stale = await exportClosedBundleScope(wrapped, { candidateNames: ['nonExistentSymbol'] });
+  assert.equal(stale.ok, false);
+  assert.equal(stale.reason, 'no_exports');
+  assert.equal(calls.some(m => m.startsWith('Debugger.')), false);
+
+  // 3. Deferred hook install: simulate boot() pre-seeding wrapper into __agyScopeHooks + stale uncommitted trampoline residue (#858)
+  await client.send('Runtime.evaluate', {
+    expression: `(() => {
+      const orig = globalThis.__agyScopeExports.hookMe;
+      globalThis.__agyScopePendingOriginals = Object.assign(Object.create(null), { hookMe: orig });
+      globalThis.__agyScopeHooks = Object.assign(Object.create(null), { hookMe: x => 'wrapped:' + orig(x) });
+      // Simulate uncommitted residue left by a timed-out Debugger.enable + failed rollback
+      globalThis.__agyScopeOriginals = Object.assign(Object.create(null), { hookMe: orig });
+      globalThis.__agyScopeTrampolines = Object.assign(Object.create(null), { hookMe: () => 'stale-never-bound' });
+      globalThis.__agyScopeCommitted = Object.create(null);
+      delete globalThis.__agyScopeExports;
+    })()`
+  });
+  const installed = await installClosedBundleHooks(client, ['hookMe'], { preserveExistingHooks: true });
+  assert.equal(installed.ok, true);
+  assert.deepEqual(installed.hooked, ['hookMe'], 'Uncommitted trampoline residue must NOT be misreported as reused');
+  assert.deepEqual(installed.reused, []);
+  const callAfterHook = (await client.send('Runtime.evaluate', { expression: 'createFileRoute("ok")()[2]', returnByValue: true })).result.value;
+  assert.equal(callAfterHook, 'wrapped:orig:ok', 'Pre-registered wrapper in __agyScopeHooks must stay active once trampoline binds');
+
+  // 4. Subsequent install after commit reuses without Debugger pause
+  calls.length = 0;
+  const reused = await installClosedBundleHooks(wrapped, ['hookMe'], { preserveExistingHooks: true });
+  assert.deepEqual(reused, { ok: true, hooked: [], reused: ['hookMe'] });
+  assert.equal(calls.some(m => m.startsWith('Debugger.')), false);
+});

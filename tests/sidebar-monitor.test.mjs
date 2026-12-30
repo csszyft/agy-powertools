@@ -3204,6 +3204,29 @@ test('keep-read retains viewed chats past navigation and pointer leave, caps the
   monitor.dispose();
 });
 
+test('Issue #933: read chats sink below running ones, but never while the pointer is in the group', t => {
+  const { state, monitor, nodes } = createRetentionTestMonitor({ sidebarRunningGroupKeepRead: true });
+  t.after(() => monitor.dispose());
+  state.running = [{ id: 'running', title: 'Running', status: 'running' }];
+  state.unread = [{ id: 'first', title: 'First', status: 'unread', updatedAtMs: 2 }, { id: 'second', title: 'Second', status: 'unread', updatedAtMs: 1 }];
+  const order = () => nodes('agy-sidebar-running-item').map(node => node.props['data-conversation-id']);
+  const group = () => nodes('agy-sidebar-running-group')[0];
+  monitor.sync();
+  assert.deepEqual(order(), ['first', 'second', 'running']);
+  group().props.onPointerEnter();
+  nodes('agy-sidebar-running-item')[0].props.onClick(monitorClick);
+  state.active = 'elsewhere';
+  monitor.sync();
+  assert.deepEqual(order(), ['first', 'second', 'running']);
+  group().props.onPointerLeave();
+  assert.deepEqual(order(), ['second', 'running', 'first']);
+  group().props.onPointerEnter();
+  assert.deepEqual(order(), ['second', 'running', 'first'], 'entering the group moves nothing back');
+  group().props.onPointerLeave();
+  state.active = 'first';
+  assert.deepEqual(order(), ['first', 'second', 'running'], 'the open conversation stays on top');
+});
+
 test('keep-read can preserve a viewed chat with keep-unread off and releases it when disabled', () => {
   const { state, monitor, nodes } = createRetentionTestMonitor({ sidebarRunningGroupKeepRead: true, sidebarRunningGroupKeepUnread: false });
   state.unread = [{ id: 'first', status: 'unread' }];

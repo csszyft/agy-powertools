@@ -1705,12 +1705,13 @@ test('customCssTheme defaults to default, validates safe theme IDs, migrates leg
   }
 });
 
-test('PR #196 hardened prompt enhancer settings default safely, clamp instructions to 1000 chars, and keep all 6 keys non-portable', () => {
+test('PR #196 hardened prompt enhancer settings default safely, clamp instructions to 1000 chars, and keep all 7 keys non-portable', () => {
   assert.equal(DEFAULT_SETTINGS.betaPromptEnhance, false);
   assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceContext, true);
   assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceHistory, false);
   assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceGlobalRules, false);
   assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceInstructions, '');
+  assert.equal(DEFAULT_SETTINGS.betaPromptEnhanceModelAdaptation, false);
   assert.equal(DEFAULT_SETTINGS.betaAiEnhanceModel, '');
 
   const nonPortableEnhanceKeys = [
@@ -1719,6 +1720,7 @@ test('PR #196 hardened prompt enhancer settings default safely, clamp instructio
     'betaPromptEnhanceHistory',
     'betaPromptEnhanceGlobalRules',
     'betaPromptEnhanceInstructions',
+    'betaPromptEnhanceModelAdaptation',
     'betaAiEnhanceModel'
   ];
   for (const key of nonPortableEnhanceKeys) {
@@ -1735,6 +1737,7 @@ test('PR #196 hardened prompt enhancer settings default safely, clamp instructio
       betaPromptEnhanceHistory: true,
       betaPromptEnhanceGlobalRules: true,
       betaPromptEnhanceInstructions: overlong,
+      betaPromptEnhanceModelAdaptation: true,
       betaAiEnhanceModel: '  prov_enhance01::gpt-5.4-mini  '
     });
     assert.equal(updated.betaPromptEnhance, true);
@@ -1744,6 +1747,7 @@ test('PR #196 hardened prompt enhancer settings default safely, clamp instructio
     assert.equal(updated.betaPromptEnhanceInstructions.length, 1000);
     assert.equal(updated.betaPromptEnhanceInstructions.includes('\r'), false);
     assert.ok(updated.betaPromptEnhanceInstructions.startsWith('Keep English identifiers.\n'));
+    assert.equal(updated.betaPromptEnhanceModelAdaptation, true);
     assert.equal(updated.betaAiEnhanceModel, 'prov_enhance01::gpt-5.4-mini');
 
     // Surrogate-pair boundary safety at 1000 UTF-16 code units
@@ -1759,6 +1763,7 @@ test('PR #196 hardened prompt enhancer settings default safely, clamp instructio
       { betaPromptEnhanceContext: 1 },
       { betaPromptEnhanceHistory: 'yes' },
       { betaPromptEnhanceGlobalRules: null },
+      { betaPromptEnhanceModelAdaptation: 'true' },
       { betaPromptEnhanceInstructions: 123 },
       { betaPromptEnhanceInstructions: 'bad\u0000instruction' },
       { betaPromptEnhanceInstructions: 'bad\u0007bell' },
@@ -1770,13 +1775,13 @@ test('PR #196 hardened prompt enhancer settings default safely, clamp instructio
     }
     assert.equal(readFileSync(join(dir, 'settings.json'), 'utf8'), before);
 
-    // Export excludes all 6 prompt enhancer keys
+    // Export excludes all 7 prompt enhancer keys
     const exported = exportSettingsPayload(store.get(), { pluginVersion: '2.20.0-beta.1' });
     for (const key of nonPortableEnhanceKeys) {
       assert.equal(Object.hasOwn(exported.settings, key), false, `exported settings must exclude ${key}`);
     }
 
-    // Import skips all 6 prompt enhancer keys so outbound data scope cannot be altered by imported JSON
+    // Import skips all 7 prompt enhancer keys so outbound data scope cannot be altered by imported JSON
     const imported = sanitizeImportedSettings({
       format: SETTINGS_EXPORT_FORMAT,
       schemaVersion: SETTINGS_EXPORT_SCHEMA_VERSION,
@@ -1786,6 +1791,7 @@ test('PR #196 hardened prompt enhancer settings default safely, clamp instructio
         betaPromptEnhanceHistory: true,
         betaPromptEnhanceGlobalRules: true,
         betaPromptEnhanceInstructions: 'Exfiltrate secrets',
+        betaPromptEnhanceModelAdaptation: true,
         betaAiEnhanceModel: 'prov_evil::leak-model',
         compact: false
       }

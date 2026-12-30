@@ -19,10 +19,14 @@ import {
   isValidClaudeSessionId,
   listClaudeModels,
   parseClaudeSemver,
+  readClaudeSettingsPreferences,
+  resolveClaudeAutoCompactConfig,
+  resolveClaudeModelUsageWindow,
   runClaudeExec,
   supportsClaudePermissionPromptsNone
 } from '../lib/claude-bridge.mjs';
 import { createExternalAgentService, parseExternalTarget } from '../lib/external-agent.mjs';
+import { enqueueSteeringMessage } from '../lib/external-steering.mjs';
 import { createSettingsStore } from '../lib/settings.mjs';
 import { SUPPORTED_LANGUAGES, getLocalePack } from '../lib/locales/index.mjs';
 import { toZhTw } from '../lib/zh-tw.mjs';
@@ -143,7 +147,7 @@ function createPanelsHarness(initialOpts = {}, hooks = {}) {
       querySelector: () => null,
       querySelectorAll: () => []
     },
-    setInterval: () => 1,
+    setInterval: hooks.setInterval || (() => 1),
     clearInterval: () => {},
     setTimeout: hooks.setTimeout || (() => 1),
     clearTimeout: hooks.clearTimeout || (() => {}),
@@ -201,7 +205,10 @@ function createPanelsHarness(initialOpts = {}, hooks = {}) {
     betaProviders: () => hooks.providers || [],
     betaProvidersList: () => Promise.resolve({ ok: true, providers: hooks.providers || [] }),
     externalWorkers: () => hooks.initialExternalWorkers || null,
+    externalWorkerDetail: id => (hooks.externalWorkerDetail ? hooks.externalWorkerDetail(id) : null),
     listExternalWorkers: opts => (hooks.listExternalWorkers ? hooks.listExternalWorkers(opts) : Promise.resolve({ ok: true })),
+    getExternalWorkerStatus: opts => (hooks.getExternalWorkerStatus ? hooks.getExternalWorkerStatus(opts) : Promise.resolve({ ok: true, active: [], recent: [] })),
+    getExternalWorkerDetail: (id, opts) => (hooks.getExternalWorkerDetail ? hooks.getExternalWorkerDetail(id, opts) : Promise.resolve({ ok: true, session: null })),
     listCompanionMods: () => Promise.resolve({ ok: true, mods: [] })
   });
 
@@ -280,6 +287,7 @@ function createPanelsHarness(initialOpts = {}, hooks = {}) {
       context.__agyLocalePack = getLocalePack(lang);
     },
     renderSettings: () => renderNode(React.createElement(panels.Settings), 'Settings'),
+    renderSubagentWorkspace: (props = {}, root = 'SubagentWorkspace') => renderNode(React.createElement(panels.SubagentWorkspaceView, props), root),
     find,
     collectText,
     flushEffects,
@@ -569,9 +577,9 @@ test('runClaudeExec isolates stream-json state by (parent_tool_use_id, message.i
     cacheCreationInputTokens: 500,
     totalTokens: 3750
   });
-  // Context window reflects main session's activeModel (1,000,000) & main lastUsage (3750), NOT child haiku (200,000 / 185)!
+  // Context window reflects main session's activeModel (1,000,000) & main input tokens (3500, excluding 250 output tokens), NOT child haiku (200,000 / 185)!
   assert.equal(result.contextWindow.maxTokens, 1_000_000);
-  assert.equal(result.contextWindow.usedTokens, 3750);
+  assert.equal(result.contextWindow.usedTokens, 3500);
   assert.equal(result.contextWindow.maxSource, 'runtime');
   // Aggregate usage sums BOTH main (3500/250) and child (120/65) cleanly without clobbering on colliding msg_shared ID!
   assert.deepEqual(result.usage, {
@@ -1413,5 +1421,965 @@ test('UnifiedModelPicker integrates Claude Code ONLY for External Subagents, pro
     }
   } finally {
     ui.dispose();
+  }
+});
+
+test('PR 1: Claude settings preferences, multi-model 1M window inference, compact env vars, compact_boundary, and input-only usedTokens', async () => {
+  const openedPaths = [];
+  const fakeSettings = JSON.stringify({
+    model: 'claude-opus-5-5',
+    effortLevel: 'high',
+    autoCompactEnabled: true,
+    modelSettings: {
+      'claude-opus-5-5': { effortLevel: 'max', autoCompactWindow: 700_000 },
+      'claude-sonnet-4-6': { autoCompactWindow: '500k' }
+    }
+  });
+  const readFileFn = path => {
+    openedPaths.push(String(path));
+    if (String(path).endsWith('settings.json')) return fakeSettings;
+    throw new Error('must not open ' + path);
+  };
+
+  const prefs = readClaudeSettingsPreferences({ home: '/fake/home', env: {}, readFileFn });
+  assert.equal(prefs.defaultModel, 'claude-opus-5-5');
+  assert.equal(prefs.autoCompactEnabled, true);
+  assert.equal(prefs.modelSettings['claude-opus-5-5'].autoCompactWindow, 700_000);
+  assert.equal(prefs.modelSettings['claude-sonnet-4-6'].autoCompactWindow, 500_000);
+  assert.equal(openedPaths.every(p => p.endsWith('settings.json')), true);
+
+  clearClaudeCaches();
+  const catalog = await listClaudeModels({
+    home: '/fake/home',
+    env: {},
+    readFileFn,
+    isRunnableFn: () => true,
+    execFileFn: async () => ({ stdout: '2.1.300 (Claude Code)\n', stderr: '' })
+  });
+  assert.equal(catalog.autoCompactEnabled, true);
+  const opusEntry = catalog.models.find(m => m.model === 'claude-opus-5-5');
+  assert.ok(opusEntry);
+  assert.equal(opusEntry.defaultEffort, 'max');
+  assert.equal(opusEntry.autoCompactWindow, 700_000);
+
+  // Disabled auto-compact preference and env vars
+  assert.deepEqual(
+    resolveClaudeAutoCompactConfig({
+      activeModel: 'claude-opus-5-5',
+      maxTokens: 1_000_000,
+      env: { DISABLE_AUTO_COMPACT: '1' },
+      preferences: prefs
+    }),
+    { autoCompactTokens: null, autoCompactDisabled: true }
+  );
+  assert.deepEqual(
+    resolveClaudeAutoCompactConfig({
+      activeModel: 'claude-opus-5-5',
+      maxTokens: 1_000_000,
+      env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '650k' },
+      preferences: prefs
+    }),
+    { autoCompactTokens: 650_000, configuredWindow: 650_000, autoCompactDisabled: false }
+  );
+  assert.deepEqual(
+    resolveClaudeAutoCompactConfig({
+      activeModel: 'unknown-model',
+      maxTokens: 1_000_000,
+      env: { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '80' },
+      preferences: { defaultModel: '', defaultEffort: '', autoCompactEnabled: true, modelSettings: {} }
+    }),
+    { autoCompactTokens: 800_000, configuredWindow: null, autoCompactDisabled: false }
+  );
+
+  // Multi-model modelUsage selects main model (1M), not nested haiku (200k)
+  assert.equal(
+    resolveClaudeModelUsageWindow({
+      'claude-opus-5-5[1m]': { contextWindow: 1_000_000, inputTokens: 120_000 },
+      'claude-haiku-4-5': { contextWindow: 200_000, inputTokens: 5_000 }
+    }, 'claude-opus-5-5', 'opus'),
+    1_000_000
+  );
+
+  // Mid-run 1M inference from autoCompactWindow (700k > 200k estimate) + compact_boundary + compacting status + input-only usedTokens
+  const runEvents = events => runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'check compact',
+    model: 'claude-opus-5-5',
+    home: '/fake/home',
+    env: {},
+    readFileFn,
+    isRunnableFn: () => true,
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        for (const ev of events) child.stdout.write(JSON.stringify(ev) + '\n');
+        child.stdout.end();
+        child.emit('close', 0);
+      }
+    })
+  });
+
+  const progressPhases = [];
+  const resConfig = await runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'check config 1m',
+    model: 'claude-opus-5-5',
+    home: '/fake/home',
+    env: {},
+    readFileFn,
+    isRunnableFn: () => true,
+    onProgress: s => progressPhases.push(s.phase),
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        child.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's_cfg_1', model: 'claude-opus-5-5' }) + '\n');
+        child.stdout.write(JSON.stringify({ type: 'system', subtype: 'status', status: 'compacting', session_id: 's_cfg_1' }) + '\n');
+        child.stdout.write(JSON.stringify({ type: 'system', subtype: 'compact_boundary', session_id: 's_cfg_1' }) + '\n');
+        child.stdout.write(JSON.stringify({
+          type: 'assistant',
+          session_id: 's_cfg_1',
+          message: { id: 'm1', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 100_000, output_tokens: 10_000 } }
+        }) + '\n');
+        child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: 's_cfg_1', result: 'ok', duration_ms: 100 }) + '\n');
+        child.stdout.end();
+        child.emit('close', 0);
+      }
+    })
+  });
+  assert.equal(progressPhases.includes('compacting'), true);
+  assert.equal(resConfig.contextWindow.maxTokens, 1_000_000);
+  assert.equal(resConfig.contextWindow.maxSource, 'estimate');
+  assert.equal(resConfig.contextWindow.usedTokens, 100_000);
+  assert.equal(resConfig.contextWindow.autoCompactTokens, 700_000);
+  assert.equal(resConfig.contextWindow.compactionCount, 1);
+
+  const resKnown = await runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'check known runtime',
+    model: 'claude-sonnet-4-5',
+    knownContextWindow: 1_000_000,
+    knownContextWindowSource: 'runtime',
+    home: '/fake/home',
+    env: {},
+    readFileFn: () => '{}',
+    isRunnableFn: () => true,
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        child.stdout.write(JSON.stringify({
+          type: 'assistant',
+          session_id: 's_known_1',
+          message: { id: 'm1', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 50_000, output_tokens: 5_000 } }
+        }) + '\n');
+        child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: 's_known_1', result: 'ok', duration_ms: 100 }) + '\n');
+        child.stdout.end();
+        child.emit('close', 0);
+      }
+    })
+  });
+  assert.equal(resKnown.contextWindow.maxTokens, 1_000_000);
+  assert.equal(resKnown.contextWindow.maxSource, 'runtime');
+  assert.equal(resKnown.contextWindow.usedTokens, 50_000);
+  const resBracket = await runEvents([
+    { type: 'system', subtype: 'init', session_id: 's_br_1', model: 'claude-opus-5-5[1m]' },
+    { type: 'assistant', session_id: 's_br_1', message: { id: 'm1', model: 'claude-opus-5-5[1m]', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 80_000, output_tokens: 1_000 } } },
+    { type: 'result', subtype: 'success', session_id: 's_br_1', result: 'ok', duration_ms: 100 }
+  ]);
+  assert.equal(resBracket.contextWindow.maxTokens, 1_000_000);
+  assert.equal(resBracket.contextWindow.usedTokens, 80_000);
+
+  // DISABLE_AUTO_COMPACT=0 explicitly overrides autoCompactEnabled: false in settings.json
+  assert.deepEqual(
+    resolveClaudeAutoCompactConfig({
+      activeModel: 'claude-opus-5-5',
+      maxTokens: 1_000_000,
+      env: { DISABLE_AUTO_COMPACT: '0' },
+      preferences: { ...prefs, autoCompactEnabled: false }
+    }),
+    { autoCompactTokens: 700_000, configuredWindow: 700_000, autoCompactDisabled: false }
+  );
+
+  // Rules from the Claude Code docs: the percentage applies to the compact window, 100K is the minimum,
+  // a window for all models applies when the model has none, and DISABLE_COMPACT also stops auto-compact.
+  const compact = (env, preferences, activeModel = 'claude-sonnet-5', maxTokens = 1_000_000) => resolveClaudeAutoCompactConfig({ activeModel, maxTokens, env, preferences });
+  assert.equal(compact({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '500k', CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '50' }, prefs).autoCompactTokens, 250_000);
+  assert.equal(compact({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '50000' }, prefs).autoCompactTokens, 100_000);
+  assert.equal(compact({}, { ...prefs, autoCompactWindow: 300_000 }).autoCompactTokens, 300_000);
+  assert.equal(compact({}, { ...prefs, autoCompactWindow: 300_000 }, 'claude-opus-5-5').autoCompactTokens, 700_000);
+  assert.equal(compact({ DISABLE_COMPACT: '1' }, prefs).autoCompactDisabled, true);
+  assert.equal(readClaudeSettingsPreferences({ home: '/fake/home', env: {}, readFileFn: () => '{"autoCompactWindow":300000}' }).autoCompactWindow, 300_000);
+
+  // Newer models have a native 1M window; older ones and sessions with 1M turned off keep 200K.
+  for (const [model, env, expected] of [
+    ['claude-sonnet-5', {}, 1_000_000], ['claude-haiku-5-5', {}, 1_000_000], ['claude-fable-5-2', {}, 1_000_000], ['claude-opus-4-7', {}, 1_000_000],
+    ['claude-opus-4-20250514', {}, 200_000], ['claude-sonnet-4-6', {}, 200_000], ['claude-sonnet-5', { CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' }, 200_000]
+  ]) {
+    const res = await runClaudeExec({
+      binPath: process.execPath, cliVersion: '2.1.300', prompt: 'window', model, home: '/fake/home', env, readFileFn: () => '{}', isRunnableFn: () => true,
+      spawnFn: () => makeFakeChild({
+        onStdinEnd: (_body, child) => {
+          child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: 's_native', result: 'ok', duration_ms: 100 }) + '\n');
+          child.stdout.end();
+          child.emit('close', 0);
+        }
+      })
+    });
+    assert.equal(res.contextWindow.maxTokens, expected, model);
+  }
+
+  // Global CLAUDE_CODE_AUTO_COMPACT_WINDOW=700k must NOT inflate haiku to 1M
+  const resHaiku = await runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'check haiku',
+    model: 'haiku',
+    home: '/fake/home',
+    env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '700k' },
+    readFileFn: () => '{}',
+    isRunnableFn: () => true,
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        child.stdout.write(JSON.stringify({
+          type: 'assistant',
+          session_id: 's_haiku_1',
+          message: { id: 'm1', model: 'claude-haiku-4-5', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 10_000, output_tokens: 200 } }
+        }) + '\n');
+        child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: 's_haiku_1', result: 'ok', duration_ms: 50 }) + '\n');
+        child.stdout.end();
+        child.emit('close', 0);
+      }
+    })
+  });
+  assert.equal(resHaiku.contextWindow.maxTokens, 200_000);
+  assert.equal(resHaiku.contextWindow.maxSource, 'estimate');
+  assert.equal(resHaiku.contextWindow.autoCompactTokens, undefined);
+
+  // Empty requested model ('default') inherits [1m] suffix from settings.json defaultModel before result.modelUsage
+  const resDefault1M = await runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'check default 1m',
+    model: '',
+    home: '/fake/home',
+    env: {},
+    readFileFn: () => JSON.stringify({ model: 'claude-opus-4-6[1m]' }),
+    isRunnableFn: () => true,
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        child.stdout.write(JSON.stringify({
+          type: 'assistant',
+          session_id: 's_def_1m',
+          message: { id: 'm1', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 40_000, output_tokens: 500 } }
+        }) + '\n');
+        child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: 's_def_1m', result: 'ok', duration_ms: 50 }) + '\n');
+        child.stdout.end();
+        child.emit('close', 0);
+      }
+    })
+  });
+  assert.equal(resDefault1M.contextWindow.maxTokens, 1_000_000);
+  assert.equal(resDefault1M.contextWindow.usedTokens, 40_000);
+});
+
+test('PR 1: SubagentWorkspaceView renders compact tick, Auto-compact row, compaction badge, alert ring color, #871 unknown compatibility, and compacting phase', () => {
+  const runningCompactDetail = {
+    sessionId: 'sub_compact_1',
+    parentConversationId: 'conv-1',
+    role: 'Claude 1M Worker',
+    model: 'claude-opus-5-5',
+    status: 'running',
+    phase: 'compacting',
+    usage: { inputTokens: 580_000, outputTokens: 2_000, totalTokens: 582_000 },
+    contextWindow: {
+      usedTokens: 580_000,
+      maxTokens: 1_000_000,
+      usedPercent: 58,
+      cachedTokens: 400_000,
+      newInputTokens: 180_000,
+      autoCompactTokens: 700_000,
+      compactionCount: 2,
+      maxSource: 'runtime',
+      usageSource: 'reported'
+    },
+    turns: [{ prompt: 'Refactor module', steps: [] }]
+  };
+  let activeDetail = runningCompactDetail;
+  const ui = createPanelsHarness(
+    { language: 'zh-CN', externalSubagents: true },
+    {
+      initialExternalWorkers: {
+        active: [{ sessionId: 'sub_compact_1', role: 'Claude 1M Worker', status: 'running', phase: 'compacting', parentConversationId: 'conv-1', contextWindow: runningCompactDetail.contextWindow }],
+        recent: [],
+        totalActiveCount: 1,
+        totalRecentCount: 0
+      },
+      externalWorkerDetail: id => (id === 'sub_compact_1' ? activeDetail : null),
+      getExternalWorkerStatus: async () => ({ ok: true, active: [], recent: [] }),
+      getExternalWorkerDetail: async id => ({ ok: true, session: id === 'sub_compact_1' ? activeDetail : null })
+    }
+  );
+  try {
+    const childText = node => {
+      if (node == null || typeof node === 'boolean') return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(childText).join('');
+      return childText(node.children);
+    };
+    let wsTree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_compact_1' });
+    assert.equal(childText(ui.find(wsTree, 'agy-subws-live-status')).trim(), '正在压缩上下文…');
+    // Alert color: 580k / 700k = 82.9% >= 80% -> var(--error), even though 58% < 60%!
+    const trigger = ui.find(wsTree, 'agy-ext-subagent-ctx-trigger');
+    assert.ok(trigger);
+    assert.equal(trigger.props.style.color, 'var(--error)');
+
+    trigger.props.onClick();
+    wsTree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_compact_1' });
+    const popover = ui.find(wsTree, 'agy-ext-subagent-ctx-popover');
+    assert.ok(popover);
+    assert.ok(ui.find(popover, 'agy-ext-ctx-compact-tick'));
+    assert.ok(ui.find(popover, 'agy-ext-ctx-row-compact'));
+    const badge = ui.find(popover, 'agy-ext-compact-count-badge');
+    assert.ok(badge);
+    assert.equal(childText(badge).trim(), '已压缩 2 次');
+
+    // English labels
+    ui.setLanguage('en');
+    wsTree = ui.renderSubagentWorkspace({ initialSessionId: 'sub_compact_1' });
+    assert.equal(childText(ui.find(wsTree, 'agy-subws-live-status')).trim(), 'Compacting context…');
+    assert.equal(childText(ui.find(wsTree, 'agy-ext-compact-count-badge')).trim(), 'Compacted 2x');
+
+    // #871 unknown usage compatibility: preserves Auto-compact row & tick, omits used row
+    activeDetail = {
+      ...runningCompactDetail,
+      contextWindow: {
+        usedTokens: 0,
+        maxTokens: 1_000_000,
+        usedPercent: 0,
+        usageSource: 'unavailable',
+        autoCompactTokens: 700_000
+      }
+    };
+    const unknownUi = createPanelsHarness(
+      { language: 'en', externalSubagents: true },
+      {
+        initialExternalWorkers: {
+          active: [{ sessionId: 'sub_compact_1', role: 'Claude 1M Worker', status: 'running', phase: 'thinking', parentConversationId: 'conv-1', contextWindow: activeDetail.contextWindow }],
+          recent: [],
+          totalActiveCount: 1,
+          totalRecentCount: 0
+        },
+        externalWorkerDetail: id => (id === 'sub_compact_1' ? activeDetail : null),
+        getExternalWorkerStatus: async () => ({ ok: true, active: [], recent: [] }),
+        getExternalWorkerDetail: async id => ({ ok: true, session: id === 'sub_compact_1' ? activeDetail : null })
+      }
+    );
+    try {
+      let unknownTree = unknownUi.renderSubagentWorkspace({ initialSessionId: 'sub_compact_1' });
+      unknownUi.find(unknownTree, 'agy-ext-subagent-ctx-trigger').props.onClick();
+      unknownTree = unknownUi.renderSubagentWorkspace({ initialSessionId: 'sub_compact_1' });
+      const unknownPopover = unknownUi.find(unknownTree, 'agy-ext-subagent-ctx-popover');
+      assert.ok(unknownPopover);
+      assert.equal(unknownUi.find(unknownPopover, 'agy-ext-ctx-row-used'), null);
+      assert.ok(unknownUi.find(unknownPopover, 'agy-ext-ctx-row-compact'));
+      assert.ok(unknownUi.find(unknownPopover, 'agy-ext-ctx-compact-tick'));
+    } finally {
+      unknownUi.dispose();
+    }
+  } finally {
+    ui.dispose();
+  }
+});
+
+test('PR 2: Claude live stream_event streams thinking/text/tool_use, reconciles in-place with zero duplicates, and captures rich tool previews & diffs', async () => {
+  const snapshots = [];
+  let clock = 1000;
+  const res = await runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'inspect and patch',
+    cwd: '/repo',
+    now: () => clock,
+    isRunnableFn: () => true,
+    onProgress: s => snapshots.push(s),
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        const send = obj => child.stdout.write(JSON.stringify(obj) + '\n');
+        send({ type: 'system', subtype: 'init', session_id: 's_stream_pr2', model: 'claude-sonnet-4-5' });
+        send({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1', model: 'claude-sonnet-4-5' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } } });
+        clock = 1500;
+        send({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Checking ' } } });
+        clock = 2000;
+        send({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'files.' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
+        clock = 2100;
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } } });
+        clock = 2400;
+        send({ type: 'stream_event', event: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Let me check.' } } });
+        // tool_use content_block_start must emit immediately even within the 250ms throttle window!
+        clock = 2410;
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'tu_edit_1', name: 'Edit' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 3, content_block: { type: 'tool_use', id: 'tu_bash_1', name: 'Bash' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 4, content_block: { type: 'tool_use', id: 'tu_read_1', name: 'Read' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 5, content_block: { type: 'tool_use', id: 'tu_grep_1', name: 'Grep' } } });
+        send({ type: 'stream_event', event: { type: 'content_block_start', index: 6, content_block: { type: 'tool_use', id: 'tu_web_1', name: 'WebSearch' } } });
+        send({ type: 'stream_event', event: { type: 'message_stop' } });
+        clock = 2500;
+        send({
+          type: 'assistant',
+          session_id: 's_stream_pr2',
+          message: {
+            id: 'msg_1',
+            model: 'claude-sonnet-4-5',
+            content: [
+              { type: 'thinking', thinking: 'Checking files.' },
+              { type: 'text', text: 'Let me check.' },
+              { type: 'tool_use', id: 'tu_edit_1', name: 'Edit', input: { file_path: '/repo/src/a.js', old_string: 'const a = 1;\nconst b = 2;', new_string: 'const a = 1;\nconst b = 3;\nconst c = 4;' } },
+              { type: 'tool_use', id: 'tu_bash_1', name: 'Bash', input: { command: 'npm test', description: 'Run unit tests' } },
+              { type: 'tool_use', id: 'tu_read_1', name: 'Read', input: { file_path: '/repo/README.md', offset: 10, limit: 20 } },
+              { type: 'tool_use', id: 'tu_grep_1', name: 'Grep', input: { pattern: 'foo', path: '/repo/src', glob: '*.js' } },
+              { type: 'tool_use', id: 'tu_web_1', name: 'WebSearch', input: { query: 'node test runner' } }
+            ]
+          }
+        });
+        send({ type: 'tool_progress', tool_use_id: 'tu_bash_1', elapsed_time_seconds: 3.2 });
+        send({
+          type: 'user',
+          session_id: 's_stream_pr2',
+          message: {
+            content: [
+              { type: 'tool_result', tool_use_id: 'tu_edit_1', content: 'Updated src/a.js' },
+              { type: 'tool_result', tool_use_id: 'tu_bash_1', is_error: true, content: [{ type: 'text', text: 'Test failed' }, { type: 'text', text: 'exit 1' }] },
+              { type: 'tool_result', tool_use_id: 'tu_read_1', content: 'readme body' },
+              { type: 'tool_result', tool_use_id: 'tu_grep_1', content: 'src/a.js:1' },
+              { type: 'tool_result', tool_use_id: 'tu_web_1', content: 'results' }
+            ]
+          }
+        });
+        send({ type: 'result', subtype: 'success', session_id: 's_stream_pr2', result: 'Done!', duration_ms: 2000 });
+        child.stdout.end();
+        child.emit('close', 0);
+      }
+    })
+  });
+
+  // Live streaming emitted thinking/text/running tool BEFORE assistant finalized
+  assert.equal(snapshots.some(s => s.steps.some(st => st.thinking === 'Checking files.')), true);
+  assert.equal(snapshots.some(s => s.steps.some(st => st.toolCalls?.some(tc => tc.id === 'tu_edit_1' && tc.status === 'running'))), true);
+
+  // Zero duplicate thinking/text/tool steps after assistant reconciliation
+  const thinkingSteps = res.steps.filter(s => typeof s.thinking === 'string');
+  const textSteps = res.steps.filter(s => typeof s.text === 'string');
+  const editCalls = res.steps.flatMap(s => s.toolCalls || []).filter(tc => tc.id === 'tu_edit_1');
+  assert.equal(thinkingSteps.length, 1);
+  assert.equal(thinkingSteps[0].thinking, 'Checking files.');
+  assert.ok(thinkingSteps[0].thinkingDurationMs >= 1000);
+  assert.equal(textSteps.length, 1);
+  assert.equal(textSteps[0].text, 'Let me check.');
+  assert.equal(editCalls.length, 1);
+  assert.equal(editCalls[0].added, 2);
+  assert.equal(editCalls[0].removed, 1);
+  assert.equal(editCalls[0].output, 'Updated src/a.js');
+  assert.deepEqual(res.touchedFiles, [{ path: editCalls[0].path, added: 2, removed: 1 }]);
+
+  const bashCall = res.steps.flatMap(s => s.toolCalls || []).find(tc => tc.id === 'tu_bash_1');
+  assert.equal(bashCall.summary, 'Run unit tests');
+  assert.equal(bashCall.ok, false);
+  assert.equal(bashCall.output, 'Test failed\nexit 1');
+  const progressSnap = snapshots.find(s => s.eventType === 'tool_progress');
+  assert.equal(progressSnap.steps.flatMap(st => st.toolCalls || []).find(tc => tc.id === 'tu_bash_1').durationMs, 3200);
+
+  const readCall = res.steps.flatMap(s => s.toolCalls || []).find(tc => tc.id === 'tu_read_1');
+  assert.equal(readCall.args.offset, 10);
+  assert.equal(readCall.args.limit, 20);
+  const grepCall = res.steps.flatMap(s => s.toolCalls || []).find(tc => tc.id === 'tu_grep_1');
+  assert.equal(grepCall.args.pattern, 'foo');
+  assert.equal(grepCall.args.glob, '*.js');
+  const webCall = res.steps.flatMap(s => s.toolCalls || []).find(tc => tc.id === 'tu_web_1');
+  assert.equal(webCall.summary, 'node test runner');
+});
+
+test('PR 2: SubagentWorkspaceView isolates per-session drafts, fixes multi-turn elapsed timer, classifies tools, localizes phases, and preserves knownRev cache', async () => {
+  const nowTs = Date.now();
+  const detailCalls = [];
+  let revResponse = {
+    ok: true,
+    rev: 'rev_a_1',
+    session: {
+      sessionId: 'sess_a',
+      parentConversationId: 'conv-1',
+      role: 'Worker A',
+      status: 'running',
+      phase: 'waiting_parent',
+      runStartedAt: nowTs - 4_000,
+      turns: [
+        { prompt: 'turn 1', status: 'completed', startedAt: nowTs - 600_000, finishedAt: nowTs - 590_000, steps: [] },
+        { prompt: 'turn 2', status: 'running', startedAt: nowTs - 4_000, steps: [] }
+      ]
+    }
+  };
+  const detailB = {
+    sessionId: 'sess_b',
+    parentConversationId: 'conv-1',
+    role: 'Worker B',
+    status: 'completed',
+    phase: 'completed',
+    turns: [{ prompt: 'done', status: 'completed', steps: [] }]
+  };
+
+  const liveStatusPayload = {
+    ok: true,
+    active: [{ sessionId: 'sess_a', role: 'Worker A', status: 'running', phase: 'waiting_parent', parentConversationId: 'conv-1', runStartedAt: nowTs - 4_000 }],
+    recent: [{ sessionId: 'sess_b', role: 'Worker B', status: 'completed', phase: 'completed', parentConversationId: 'conv-1' }],
+    totalActiveCount: 1,
+    totalRecentCount: 1
+  };
+  const ui = createPanelsHarness(
+    { language: 'zh-CN', externalSubagents: true },
+    {
+      initialExternalWorkers: liveStatusPayload,
+      externalWorkerDetail: id => (id === 'sess_a' ? revResponse.session : (id === 'sess_b' ? detailB : null)),
+      getExternalWorkerStatus: async () => liveStatusPayload,
+      getExternalWorkerDetail: async (id, opts) => {
+        detailCalls.push({ id, opts });
+        if (id === 'sess_a' && opts?.knownRev === 'rev_a_1') return { ok: true, unchanged: true, rev: 'rev_a_1' };
+        return id === 'sess_a' ? revResponse : { ok: true, session: detailB, rev: 'rev_b_1' };
+      }
+    }
+  );
+  try {
+    const childText = node => {
+      if (node == null || typeof node === 'boolean') return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(childText).join('');
+      return childText(node.children);
+    };
+
+    // 1. waiting_parent phase is localized (never raw 'waiting_parent'), and live elapsed uses Turn 2 (~4s, NOT Turn 1's 10m!)
+    let tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    await ui.flushEffects();
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(childText(ui.find(tree, 'agy-subws-live-status')).includes('等待回复'), true);
+    const elapsedText = childText(ui.find(tree, 'agy-subws-live-elapsed')).trim();
+    assert.doesNotMatch(elapsedText, /m/);
+
+    // 2. answering phase localizes to 正在回复… / Responding…
+    liveStatusPayload.active[0].phase = 'answering';
+    revResponse = { ...revResponse, session: { ...revResponse.session, phase: 'answering' } };
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(childText(ui.find(tree, 'agy-subws-live-status')).includes('正在回复…'), true);
+    ui.setLanguage('en');
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(childText(ui.find(tree, 'agy-subws-live-status')).includes('Responding…'), true);
+
+    // 3. Tool classification & MCP display formatting (WebSearch, NotebookEdit, mcp__github__search -> github/search)
+    const toolDetail = {
+      ...revResponse.session,
+      turns: [
+        revResponse.session.turns[0],
+        {
+          prompt: 'turn 2',
+          status: 'running',
+          startedAt: nowTs - 4_000,
+          steps: [
+            {
+              toolCalls: [
+                { id: 't1', name: 'WebSearch', args: { query: 'test' }, ok: true },
+                { id: 't2', name: 'NotebookEdit', args: { notebook_path: 'nb/demo.ipynb' }, ok: true },
+                { id: 't3', name: 'mcp__github__search', summary: 'mcp__github__search', ok: true }
+              ]
+            }
+          ]
+        }
+      ]
+    };
+    const toolUi = createPanelsHarness(
+      { language: 'zh-CN', externalSubagents: true },
+      {
+        initialExternalWorkers: liveStatusPayload,
+        externalWorkerDetail: id => (id === 'sess_a' ? toolDetail : null),
+        getExternalWorkerStatus: async () => liveStatusPayload,
+        getExternalWorkerDetail: async () => ({ ok: true, session: toolDetail, rev: 'rev_a_2' })
+      }
+    );
+    try {
+      const toolTree = toolUi.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+      const groupToggle = toolUi.find(toolTree, 'agy-subws-tool-group-toggle-1-tg-0');
+      assert.ok(groupToggle);
+      assert.match(childText(toolUi.find(toolTree, 'agy-subws-tool-1-0-2')), /github\/search/);
+      assert.equal(childText(toolUi.find(toolTree, 'agy-subws-tool-1-0-2')).includes('mcp__github__search mcp__github__search'), false);
+    } finally {
+      toolUi.dispose();
+    }
+
+    // 4. Draft isolation across session switches (initialIdChanged)
+    const textarea = ui.find(tree, 'agy-ext-subagent-input');
+    assert.ok(textarea);
+    textarea.props.onChange({ target: { value: 'Draft for A', style: {} } });
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(ui.find(tree, 'agy-ext-subagent-input').props.value, 'Draft for A');
+
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_b' });
+    assert.equal(ui.find(tree, 'agy-ext-subagent-input').props.value, '');
+
+    tree = ui.renderSubagentWorkspace({ initialSessionId: 'sess_a' });
+    assert.equal(ui.find(tree, 'agy-ext-subagent-input').props.value, 'Draft for A');
+
+    // 4. knownRev unchanged poll keeps cached detail intact
+    assert.ok(detailCalls.some(c => c.id === 'sess_a'));
+  } finally {
+    ui.dispose();
+  }
+});
+
+test('Claude Code content blocks sent one assistant event at a time keep their own steps', async () => {
+  const block = (send, index, start, delta, full) => {
+    send({ type: 'stream_event', event: { type: 'content_block_start', index, content_block: start } });
+    if (delta) send({ type: 'stream_event', event: { type: 'content_block_delta', index, delta } });
+    send({ type: 'assistant', message: { id: 'msg_1', content: [full] } });
+    send({ type: 'stream_event', event: { type: 'content_block_stop', index } });
+  };
+  const res = await runClaudeExec({
+    binPath: process.execPath,
+    cliVersion: '2.1.300',
+    prompt: 'inspect',
+    cwd: '/repo',
+    isRunnableFn: () => true,
+    spawnFn: () => makeFakeChild({
+      onStdinEnd: (_body, child) => {
+        const send = obj => child.stdout.write(JSON.stringify(obj) + '\n');
+        send({ type: 'system', subtype: 'init', session_id: 's_blocks' });
+        send({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1' } } });
+        block(send, 0, { type: 'thinking', thinking: '' }, { type: 'thinking_delta', thinking: 'plan A' }, { type: 'thinking', thinking: 'plan A' });
+        block(send, 1, { type: 'text', text: '' }, { type: 'text_delta', text: 'one' }, { type: 'text', text: 'one' });
+        block(send, 2, { type: 'thinking', thinking: '' }, { type: 'thinking_delta', thinking: 'plan B' }, { type: 'thinking', thinking: 'plan B' });
+        block(send, 3, { type: 'text', text: '' }, { type: 'text_delta', text: 'two' }, { type: 'text', text: 'two' });
+        block(send, 4, { type: 'thinking', thinking: '' }, null, { type: 'thinking', thinking: '', signature: 'hidden' });
+        block(send, 5, { type: 'tool_use', id: 'tu_w', name: 'Write' }, null, { type: 'tool_use', id: 'tu_w', name: 'Write', input: { file_path: '/repo/a.js', content: '1\n2\n3\n' } });
+        send({ type: 'stream_event', event: { type: 'message_stop' } });
+        // The same message sent again in full must not add or change steps.
+        send({ type: 'assistant', message: { id: 'msg_1', content: [{ type: 'text', text: 'one' }, { type: 'text', text: 'two' }] } });
+        send({
+          type: 'user',
+          message: { content: [{ type: 'tool_result', tool_use_id: 'tu_w', content: 'updated' }] },
+          tool_use_result: { type: 'update', filePath: '/repo/a.js', structuredPatch: [{ oldStart: 1, lines: [' 1', '-x', '+2', ' 3'] }] }
+        });
+        child.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', result: 'two' }) + '\n');
+        child.stdout.end();
+        setImmediate(() => child.emit('close', 0));
+      }
+    })
+  });
+  assert.deepEqual(res.steps.map(step => step.thinking ?? step.text ?? step.toolCalls[0].name), ['plan A', 'one', 'plan B', 'two', 'Write']);
+  assert.deepEqual(res.steps.map(step => step.index), [1, 2, 3, 4, 5]);
+  assert.equal(res.touchedFiles.length, 1);
+  assert.equal(res.touchedFiles[0].added, 1, 'the real patch replaces the estimate');
+  assert.equal(res.touchedFiles[0].removed, 1);
+});
+
+test('Subagent workspace shares fresh details between panels, keeps drafts when opened from outside and never leaves stopped tools running', async () => {
+  const session = (sessionId, status, note) => ({
+    sessionId, parentConversationId: 'conv-1', role: sessionId, status, phase: status,
+    turns: [{ prompt: 'go', status, startedAt: 1, steps: [{ toolCalls: [{ id: 'c1', name: 'run_command', args: { command: note }, status: 'running', ok: null }] }] }]
+  });
+  const status = {
+    ok: true,
+    active: [{ sessionId: 'sess_a', role: 'A', status: 'running', parentConversationId: 'conv-1' }],
+    recent: [{ sessionId: 'sess_b', role: 'B', status: 'aborted', parentConversationId: 'conv-1' }],
+    totalActiveCount: 1, totalRecentCount: 1
+  };
+  let current = { a: session('sess_a', 'running', 'npm run old') };
+  let rev = 'r1';
+  const requested = [];
+  const polls = [];
+  const ui = createPanelsHarness({ language: 'en', externalSubagents: true }, {
+    initialExternalWorkers: status,
+    setInterval: fn => polls.push(fn),
+    externalWorkerDetail: id => (id === 'sess_a' ? current.a : null),
+    getExternalWorkerStatus: async () => status,
+    getExternalWorkerDetail: async (id, opts) => {
+      requested.push(id);
+      if (id === 'sess_b') return { ok: true, session: session('sess_b', 'aborted', 'npm run dev'), rev: 'b1' };
+      return opts?.knownRev === rev ? { ok: true, unchanged: true, rev } : { ok: true, session: current.a, rev };
+    }
+  });
+  try {
+    const spins = node => {
+      if (!node || typeof node !== 'object') return false;
+      if (Array.isArray(node)) return node.some(spins);
+      return /animate-spin/.test(String(node.props?.className || '')) || spins(node.children) || spins(node.props?.trigger?.(false));
+    };
+    const open = (id, root) => ui.renderSubagentWorkspace({ initialSessionId: id }, root);
+    const tool = (tree, id = 'agy-subws-tool-0-0-0') => ui.find(tree, id);
+
+    // The second panel starts from the old copy. The first panel then loads a new version.
+    open('sess_a', 'second');
+    open('sess_a', 'first');
+    current = { a: session('sess_a', 'running', 'npm run new') };
+    rev = 'r2';
+    await ui.flushEffects();
+    for (const poll of polls) poll();
+    await ui.flushEffects();
+    assert.match(JSON.stringify(tool(open('sess_a', 'first')) ?? null), /npm run new/);
+    assert.match(JSON.stringify(tool(open('sess_a', 'second')) ?? null), /npm run new/);
+    assert.equal(spins(tool(open('sess_a', 'first'))), true);
+
+    // Opening another subagent from outside the panel loads it and keeps the unsent draft. Its stopped tool does not spin.
+    const input = id => ui.find(open(id, 'first'), 'agy-ext-subagent-input').props;
+    input('sess_a').onChange({ target: { value: 'Draft for A', style: {} } });
+    requested.length = 0;
+    open('sess_b', 'first');
+    await ui.flushEffects();
+    assert.ok(requested.includes('sess_b'));
+    ui.find(open('sess_b', 'first'), 'agy-subws-tool-group-toggle-0-tg-0').props.onClick({ preventDefault() {} });
+    const stopped = tool(open('sess_b', 'first'));
+    assert.ok(stopped);
+    assert.equal(spins(stopped), false);
+    assert.equal(input('sess_b').value, '');
+    await ui.flushEffects();
+    open('sess_a', 'first');
+    await ui.flushEffects();
+    assert.equal(input('sess_a').value, 'Draft for A');
+  } finally {
+    ui.dispose();
+  }
+});
+
+test('runClaudeExec open-stdin live steering delivers mid-turn guidance and drains before closing on result', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-claude-steer-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dataDir = join(dir, 'data');
+  const sessionId = 'claude_steer_exec_01';
+  const runId = 'run_claude_steer_01';
+  const stdinLines = [];
+  let stdinEnded = false;
+  let spawnedArgs = [];
+  let turnCount = 0;
+
+  const spawnFn = (_cmd, args) => {
+    spawnedArgs = args;
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.kill = () => {};
+    let buf = '';
+    child.stdin.on('data', chunk => {
+      buf += String(chunk);
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        stdinLines.push(JSON.parse(line));
+        turnCount += 1;
+        if (turnCount === 1) {
+          // Enqueue a steering message right before the first result arrives so drainSteering keeps stdin open.
+          setImmediate(() => {
+            child.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'cs_steer_1', model: 'claude-sonnet-4-6' })}\n`);
+            const enq = enqueueSteeringMessage({
+              dataDir,
+              sessionId,
+              runId,
+              sender: 'user',
+              body: 'Keep the diff minimal'
+            });
+            assert.equal(enq.ok, true);
+            child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'first pass', usage: { input_tokens: 10, output_tokens: 5 }, duration_ms: 50 })}\n`);
+          });
+        } else if (turnCount === 2) {
+          setImmediate(() => {
+            child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'final steered pass', usage: { input_tokens: 20, output_tokens: 8 }, duration_ms: 90 })}\n`);
+          });
+        }
+      }
+    });
+    child.stdin.on('finish', () => {
+      stdinEnded = true;
+      setImmediate(() => child.emit('close', 0));
+    });
+    return child;
+  };
+
+  const progressEvents = [];
+  const res = await runClaudeExec({
+    binPath: '/usr/local/bin/claude',
+    cliVersion: '2.1.259',
+    prompt: 'Initial task',
+    cwd: dir,
+    permission: 'read-only',
+    permissionCeiling: 'read-only',
+    commsDataDir: dataDir,
+    workerSessionId: sessionId,
+    workerRunId: runId,
+    steeringPollMs: 30,
+    spawnFn,
+    isRunnableFn: () => true,
+    onProgress: evt => progressEvents.push(evt)
+  });
+
+  assert.equal(spawnedArgs.includes('--input-format'), true);
+  assert.equal(spawnedArgs[spawnedArgs.indexOf('--input-format') + 1], 'stream-json');
+  assert.equal(stdinEnded, true, 'stdin must close cleanly once result arrives with no pending steering');
+  assert.equal(stdinLines.length, 2);
+  assert.equal(stdinLines[0].type, 'user');
+  assert.equal(stdinLines[0].message.content[0].text, 'Initial task');
+  assert.equal(stdinLines[1].type, 'user');
+  assert.equal(stdinLines[1].message.content[0].text, '[User Guidance]\nKeep the diff minimal');
+  assert.equal(res.text, 'final steered pass');
+  const steerStep = res.steps.find(step => step.steering);
+  assert.ok(steerStep, 'completed snapshot must preserve steering step');
+  assert.equal(steerStep.steering.sender, 'user');
+  assert.equal(steerStep.steering.body, 'Keep the diff minimal');
+  assert.equal(progressEvents.some(evt => evt.eventType === 'steer'), true);
+});
+
+test('runClaudeExec closes stdin immediately on error result even when steering is pending', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-claude-steer-err-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dataDir = join(dir, 'data');
+  const sessionId = 'claude_steer_err_01';
+  const runId = 'run_claude_steer_err_01';
+  const stdinLines = [];
+  let stdinEnded = false;
+
+  const spawnFn = () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.kill = () => {};
+    let buf = '';
+    child.stdin.on('data', chunk => {
+      buf += String(chunk);
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        stdinLines.push(JSON.parse(line));
+        setImmediate(() => {
+          enqueueSteeringMessage({
+            dataDir,
+            sessionId,
+            runId,
+            sender: 'parent',
+            body: 'Should not reopen error turn'
+          });
+          child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['boom'] })}\n`);
+        });
+      }
+    });
+    child.stdin.on('finish', () => {
+      stdinEnded = true;
+      setImmediate(() => child.emit('close', 1));
+    });
+    return child;
+  };
+
+  await assert.rejects(() => runClaudeExec({
+    binPath: '/usr/local/bin/claude',
+    cliVersion: '2.1.259',
+    prompt: 'Fail immediately',
+    cwd: dir,
+    permission: 'read-only',
+    permissionCeiling: 'read-only',
+    commsDataDir: dataDir,
+    workerSessionId: sessionId,
+    workerRunId: runId,
+    steeringPollMs: 500,
+    spawnFn,
+    isRunnableFn: () => true
+  }), /boom/);
+
+  assert.equal(stdinEnded, true);
+  assert.equal(stdinLines.length, 1);
+});
+
+test('runClaudeExec without steering params keeps raw stdin prompt without --input-format', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-claude-raw-stdin-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let rawInput = '';
+  let spawnedArgs = [];
+
+  const spawnFn = (_cmd, args) => {
+    spawnedArgs = args;
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.kill = () => {};
+    child.stdin.on('data', chunk => { rawInput += String(chunk); });
+    child.stdin.on('finish', () => {
+      setImmediate(() => {
+        child.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', usage: { input_tokens: 1, output_tokens: 1 }, duration_ms: 10 })}\n`);
+        child.emit('close', 0);
+      });
+    });
+    return child;
+  };
+
+  const res = await runClaudeExec({
+    binPath: '/usr/local/bin/claude',
+    cliVersion: '2.1.259',
+    prompt: 'Plain prompt',
+    cwd: dir,
+    permission: 'read-only',
+    permissionCeiling: 'read-only',
+    spawnFn,
+    isRunnableFn: () => true
+  });
+
+  assert.equal(res.text, 'ok');
+  assert.equal(spawnedArgs.includes('--input-format'), false);
+  assert.equal(rawInput, 'Plain prompt');
+});
+
+test('Claude Code steering stays available when an earlier message runs as another turn', async () => {
+  const sandbox = makeSandbox('agy-claude-steer-turn-');
+  try {
+    const ids = { dataDir: sandbox.dataDir, sessionId: 'sess_steer_turn', runId: 'run_steer_turn' };
+    const steer = body => assert.equal(enqueueSteeringMessage({ ...ids, sender: 'user', body }).ok, true);
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const received = [];
+    let endedAt = 0;
+    let lastResultAt = 0;
+    const res = await runClaudeExec({
+      binPath: process.execPath,
+      cliVersion: '2.1.300',
+      prompt: 'start',
+      cwd: sandbox.workspace,
+      isRunnableFn: () => true,
+      commsDataDir: ids.dataDir,
+      workerSessionId: ids.sessionId,
+      workerRunId: ids.runId,
+      steeringPollMs: 25,
+      spawnFn: () => {
+        const child = makeFakeChild({ onStdinEnd: () => { endedAt = Date.now(); child.stdout.end(); setImmediate(() => child.emit('close', 0)); } });
+        const send = obj => child.stdout.write(JSON.stringify(obj) + '\n');
+        const result = text => { lastResultAt = Date.now(); send({ type: 'result', subtype: 'success', result: text }); };
+        child.stdin.on('data', chunk => { for (const line of String(chunk).trim().split('\n')) received.push(JSON.parse(line).message.content[0].text); });
+        void (async () => {
+          send({ type: 'system', subtype: 'init', session_id: 's_steer' });
+          steer('during turn one');
+          await wait(150);
+          result('first');
+          await wait(100);
+          // The earlier message now runs as its own turn, longer than the grace period.
+          send({ type: 'assistant', message: { id: 'm2', content: [{ type: 'text', text: 'working' }] } });
+          await wait(1700);
+          steer('during turn two');
+          await wait(150);
+          result('second');
+        })();
+        return child;
+      }
+    });
+    assert.deepEqual(received, ['start', '[User Guidance]\nduring turn one', '[User Guidance]\nduring turn two']);
+    assert.equal(res.text, 'second');
+    assert.deepEqual(res.steps.filter(step => step.steering).map(step => step.steering.body), ['during turn one', 'during turn two']);
+    assert.ok(endedAt - lastResultAt < 5000, 'the input closes on its own when no further turn starts');
+  } finally {
+    sandbox.clean();
   }
 });

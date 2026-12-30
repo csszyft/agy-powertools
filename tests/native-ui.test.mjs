@@ -1361,6 +1361,7 @@ test('overview mounts both progress and overviewQuota in stable order without in
       const idx = children.indexOf(node);
       if (idx >= 0) children.splice(idx, 1);
       node.isConnected = true;
+      node.parentElement = this;
       if (before && children.includes(before)) children.splice(children.indexOf(before), 0, node);
       else children.push(node);
       syncSiblings();
@@ -3401,6 +3402,9 @@ test('native-ui auto-switch resets switchingInProgress when relaunching is false
   for (const fn of now1.listeners.get('click') || []) fn();
   await new Promise(r => setImmediate(r));
   assert.equal(switchedCalls.length, 0);
+  const waitingNotice = () => body.children.find(c => c.dataset?.testid === 'agy-autoswitch-waiting' && c.isConnected);
+  assert.equal(banner1.isConnected, false);
+  assert.ok(waitingNotice(), 'the switch must say that it waits for the running conversation');
 
   // 2. Resume after background task ends -> must pass 'claude' (NOT '') to accounts.autoSwitchCandidate!
   runningIds = [];
@@ -3409,6 +3413,7 @@ test('native-ui auto-switch resets switchingInProgress when relaunching is false
   await new Promise(r => setImmediate(r));
   await new Promise(r => setImmediate(r));
   assert.equal(candidateGroupKeys.at(-1), 'claude', 'deferred auto-switch must preserve depletedGroupKey');
+  assert.equal(waitingNotice(), undefined);
 
   // 3. Switch returns unchanged / relaunching: false without manualRestartRequired -> MUST NOT wedge switchingInProgress!
   const banner2 = body.children.find(c => c.dataset?.testid === 'agy-autoswitch-banner' && c.isConnected);
@@ -7190,6 +7195,9 @@ test('duration carries >= 1h, tokens carry >= 1e9 to B and format zh 万/亿/萬
   await capturedEnv.change({ currency: 'EUR' });
   ringText = collectText(renderedByKind.get('ring'));
   assert.match(ringText, /€9\.45/);
+  sampleState.turns[0].costUsd = 0.00003;
+  await capturedEnv.refreshState();
+  assert.match(collectText(renderedByKind.get('turn-meta')), /< €0\.0001/);
   p.context.__agyPowertools.dispose();
 });
 
@@ -11128,6 +11136,8 @@ test('v2.18.0 native-ui env exposes External Subagents RPC & navigation helpers 
 test('overview mounts OverviewExternalWorkers between progress and overviewQuota only when externalSubagents is enabled', async () => {
   const p = page(true);
   p.context.location.pathname = '/c/conv-ov-ext';
+  let now = Date.now();
+  p.context.Date = class extends Date { static now() { return now; } };
   let insertCount = 0;
   let env = null;
   let floating = true;
@@ -11149,6 +11159,7 @@ test('overview mounts OverviewExternalWorkers between progress and overviewQuota
         node.isConnected = true;
         const sync = () => this.children.forEach((child, i) => { child.nextSibling = this.children[i + 1] || null; });
         node.remove = () => {
+          if (node.parentElement !== this) return;
           this.children.splice(this.children.indexOf(node), 1);
           node.isConnected = false;
           node.parentElement = null;
@@ -11259,9 +11270,36 @@ test('overview mounts OverviewExternalWorkers between progress and overviewQuota
   assert.equal(overview.hasAttribute('data-agy-ov-scroll'), false);
   assert.ok(intermediate.hasAttribute('data-agy-ov-flex'));
   assert.ok(body.hasAttribute('data-agy-ov-native-scroll'));
+  const [progress, workers, quota] = body.children.filter(child => child.dataset.agyPowertoolsRoot);
+  const nativeCard = makeNode(), companionCard = makeNode(), companionFooter = makeNode();
+  body.insertBefore(nativeCard, workers);
+  body.insertBefore(companionCard, quota);
+  body.insertBefore(companionFooter, null);
+  const interleaved = [...body.children];
   const stableCount = insertCount;
   for (let i = 0; i < 4; i++) remount();
-  assert.equal(insertCount, stableCount, 'Repeated mount cycles must cause zero insertBefore ping-pong');
+  assert.equal(insertCount, stableCount, 'Foreign cards between and after overview cards must not trigger any moves');
+  assert.deepEqual(body.children, interleaved);
+
+  body.insertBefore(progress, null);
+  remount();
+  assert.deepEqual(kinds(body), all, 'Repair an inversion of the owned cards');
+  const repairedCount = insertCount;
+  remount();
+  assert.equal(insertCount, repairedCount);
+  body.insertBefore(progress, null);
+  const contestedCount = insertCount;
+  for (let i = 0; i < 4; i++) remount();
+  assert.equal(insertCount, contestedCount, 'Yield when another writer immediately reverses the same repair');
+  now += 2500;
+  remount();
+  assert.deepEqual(kinds(body), all, 'Retry on a later refresh after the other writer stops');
+  toolbar.insertBefore(quota, null);
+  remount();
+  assert.deepEqual(kinds(body), all, 'Return an externally reparented card to the current scroll host');
+  progress.remove();
+  remount();
+  assert.deepEqual(kinds(body), all, 'Restore a disconnected card');
 
   // Turning externalSubagents off unmounts overview-external-workers cleanly
   await env.change({ externalSubagents: false });
@@ -11269,10 +11307,405 @@ test('overview mounts OverviewExternalWorkers between progress and overviewQuota
   await env.change({ externalSubagents: true });
   assert.deepEqual(kinds(body), all);
   p.context.__agyPowertools.dispose();
-  assert.deepEqual(body.children, [row]);
+  assert.deepEqual(body.children, [row, nativeCard, companionCard, companionFooter]);
   assert.deepEqual(toolbar.children, [triggerWrap]);
   assert.deepEqual(triggerWrap.children, [trigger]);
   assert.equal(body.hasAttribute('data-agy-ov-native-scroll'), false);
+});
+
+async function createOverviewOrderingHarness(initialSettings = { enabled: true, progress: true, overviewQuota: true, externalSubagents: false }, opts = {}) {
+  const p = page(true);
+  p.context.location.pathname = '/c/conv-ov-order';
+  let now = Date.now();
+  p.context.Date = class extends Date { static now() { return now; } };
+  let insertCount = 0;
+  let env = null;
+  const fibers = new WeakMap();
+  const makeNode = (init = {}) => {
+    const attrs = new Map(Object.entries(init.attrs || {}));
+    const css = new Map();
+    const node = {
+      nodeType: 1,
+      tagName: (init.tagName || 'DIV').toUpperCase(),
+      isConnected: true,
+      className: init.className || '',
+      dataset: { ...(init.dataset || {}) },
+      children: [],
+      parentElement: null,
+      nextSibling: null,
+      contains(target) { return this === target || this.children.some(child => child.contains?.(target)); },
+      setAttribute: (key, value) => attrs.set(key, String(value)),
+      getAttribute: key => (attrs.has(key) ? attrs.get(key) : null),
+      hasAttribute: key => attrs.has(key),
+      removeAttribute: key => attrs.delete(key),
+      closest(sel) {
+        for (let cur = this; cur; cur = cur.parentElement) {
+          if (sel.includes('[data-agy-powertools-root]') && (cur.dataset?.agyPowertoolsRoot != null || cur.hasAttribute?.('data-agy-powertools-root'))) return cur;
+          if (sel.includes('[data-agy-ext-root]') && (cur.dataset?.agyExtRoot != null || cur.hasAttribute?.('data-agy-ext-root'))) return cur;
+        }
+        return null;
+      },
+      style: { setProperty: (k, v) => css.set(k, v), getPropertyValue: k => css.get(k), removeProperty: k => css.delete(k) },
+      insertBefore(child, before) {
+        insertCount++;
+        if (child.parentElement) child.remove();
+        assert.ok(!before || this.children.includes(before), 'reference node must share the parent');
+        this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, child);
+        child.parentElement = this;
+        child.isConnected = true;
+        const sync = () => this.children.forEach((c, i) => { c.nextSibling = this.children[i + 1] || null; });
+        child.remove = () => {
+          if (child.parentElement !== this) return;
+          this.children.splice(this.children.indexOf(child), 1);
+          child.isConnected = false;
+          child.parentElement = null;
+          sync();
+        };
+        sync();
+      }
+    };
+    if (init.simplifiedQuerySelector) {
+      // Simulate a minimal mock DOM whose querySelector ignores compound or prefix selectors.
+      node.querySelector = () => null;
+    }
+    if (init.fiber) fibers.set(node, init.fiber);
+    return node;
+  };
+  const overview = makeNode({ className: 'flex flex-col' });
+  const toolbar = makeNode();
+  const trigger = makeNode({ attrs: { 'data-testid': 'overview-panel-customize-trigger' } });
+  const intermediate = makeNode({ className: 'flex flex-col' });
+  const body = makeNode({ className: 'overflow-y-auto' });
+  const menuRow = makeNode({ attrs: { 'data-testid': 'overview-panel-row-files' } });
+  overview.insertBefore(toolbar, null);
+  toolbar.insertBefore(trigger, null);
+  overview.insertBefore(intermediate, null);
+  intermediate.insertBefore(body, null);
+  body.insertBefore(menuRow, null);
+  if (typeof opts.seedBody === 'function') opts.seedBody({ body, makeNode, fibers });
+  overview.querySelector = sel => (sel === '[data-testid="overview-panel-customize-trigger"]' ? trigger : null);
+  overview.querySelectorAll = sel => (sel.includes('overview-panel-row-') ? [menuRow] : []);
+  overview.getBoundingClientRect = () => ({ top: 48 });
+  overview.closest = () => null;
+  let observerCb = null;
+  let scheduled = null;
+  p.context.MutationObserver = class {
+    constructor(cb) { observerCb = cb; }
+    observe() {}
+    disconnect() {}
+  };
+  p.context.setTimeout = cb => { scheduled = cb; return 1; };
+  p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyNativeAdapter.fiber = el => fibers.get(el) || null;
+  p.context.__agyPanels = value => {
+    env = value;
+    return { Page: () => null, Sidebar: () => null, Progress: () => null, OverviewQuota: () => null, OverviewExternalWorkers: () => null, dispose() {} };
+  };
+  let currentSettings = { ...initialSettings };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    if (req.method === 'settings.get') {
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, currentSettings));
+      return;
+    }
+    if (req.method === 'settings.set') {
+      currentSettings = { ...currentSettings, ...req.settings };
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, currentSettings));
+      return;
+    }
+    if (req.method === 'state') {
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, { conversationId: 'conv-ov-order', turns: [], requests: [], progress: { status: 'complete', tasks: [] } }));
+      return;
+    }
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, {}));
+  };
+  p.document.querySelector = sel => (sel === '[data-testid="overview-panel"]' ? overview : null);
+  p.context.__agyInitialSettings = currentSettings;
+  vm.runInContext(source, p.context);
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  const remount = (records = [{ type: 'childList', target: body, addedNodes: [], removedNodes: [] }]) => {
+    scheduled = null;
+    observerCb?.(records);
+    assert.ok(typeof scheduled === 'function', 'Overview native mutation must trigger scheduleMount');
+    scheduled();
+  };
+  const card = kind => body.children.find(c => c.dataset?.agyPowertoolsRoot === kind) || null;
+  return {
+    p, body, menuRow, makeNode, fibers, remount, card,
+    getEnv: () => env,
+    getInsertCount: () => insertCount,
+    advanceTime: ms => { now += ms; },
+    dispose: () => p.context.__agyPowertools.dispose(),
+  };
+}
+
+test('overview keeps Powertools cards below late-mounted native subagents and backgroundTasks without extra moves', async () => {
+  const h = await createOverviewOrderingHarness({ enabled: true, progress: true, overviewQuota: true, externalSubagents: false });
+  try {
+    const progress = h.card('progress');
+    const quota = h.card('overview-quota');
+    assert.deepEqual(h.body.children, [h.menuRow, progress, quota]);
+
+    // Simulate native subagents and backgroundTasks mounting after Powertools cards.
+    const subagents = h.makeNode({ simplifiedQuerySelector: true });
+    subagents.insertBefore(h.makeNode({ attrs: { 'data-testid': 'subagent-node' } }), null);
+    const backgroundTasks = h.makeNode();
+    backgroundTasks.insertBefore(h.makeNode({ attrs: { 'data-testid': 'background-task-row' } }), null);
+
+    h.body.insertBefore(subagents, null);
+    h.remount([{ type: 'childList', target: h.body, addedNodes: [subagents], removedNodes: [] }]);
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, progress, quota]);
+
+    // A second late-mounted native section within 2000ms changes lastNative and should reposition immediately.
+    h.advanceTime(300);
+    h.body.insertBefore(backgroundTasks, null);
+    h.remount([{ type: 'childList', target: h.body, addedNodes: [backgroundTasks], removedNodes: [] }]);
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, backgroundTasks, progress, quota]);
+
+    const stableCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), stableCount, 'No additional DOM moves once settled below native sections');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('overview recognizes legacy subagent-group-collapsible native sections while keeping companion cards trailing', async () => {
+  const h = await createOverviewOrderingHarness({ enabled: true, progress: true, overviewQuota: true, externalSubagents: false });
+  try {
+    const progress = h.card('progress');
+    const quota = h.card('overview-quota');
+    const legacyDirect = h.makeNode({ attrs: { 'data-testid': 'subagent-group-collapsible' } });
+    const legacyWrapped = h.makeNode({ simplifiedQuerySelector: true });
+    legacyWrapped.insertBefore(h.makeNode({ attrs: { 'data-testid': 'subagent-group-collapsible' } }), null);
+    const companionFooter = h.makeNode({ attrs: { 'data-agy-ext-root': 'companion-footer' } });
+
+    h.body.insertBefore(legacyDirect, null);
+    h.body.insertBefore(companionFooter, null);
+    h.remount([{ type: 'childList', target: h.body, addedNodes: [legacyDirect], removedNodes: [] }]);
+    assert.deepEqual(h.body.children, [h.menuRow, legacyDirect, progress, quota, companionFooter]);
+
+    h.advanceTime(300);
+    h.body.insertBefore(legacyWrapped, companionFooter);
+    h.remount([{ type: 'childList', target: h.body, addedNodes: [legacyWrapped], removedNodes: [] }]);
+    assert.deepEqual(h.body.children, [h.menuRow, legacyDirect, legacyWrapped, progress, quota, companionFooter]);
+
+    const stableCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), stableCount, 'No extra moves once settled after legacy subagent sections');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('overview moves Powertools cards after late native sections while preserving trailing companionFooter', async () => {
+  const h = await createOverviewOrderingHarness({ enabled: true, progress: true, overviewQuota: true, externalSubagents: false });
+  try {
+    const progress = h.card('progress');
+    const quota = h.card('overview-quota');
+    const subagents = h.makeNode();
+    subagents.insertBefore(h.makeNode({ attrs: { 'data-testid': 'subagent-node' } }), null);
+    const backgroundTasks = h.makeNode();
+    backgroundTasks.insertBefore(h.makeNode({ attrs: { 'data-testid': 'background-task-row' } }), null);
+    const companionFooter = h.makeNode({ attrs: { 'data-agy-ext-root': 'companion-footer' } });
+
+    h.body.insertBefore(subagents, null);
+    h.body.insertBefore(backgroundTasks, null);
+    h.body.insertBefore(companionFooter, null);
+    assert.deepEqual(h.body.children, [h.menuRow, progress, quota, subagents, backgroundTasks, companionFooter]);
+
+    h.remount([{ type: 'childList', target: h.body, addedNodes: [subagents, backgroundTasks], removedNodes: [] }]);
+    assert.deepEqual(
+      h.body.children,
+      [h.menuRow, subagents, backgroundTasks, progress, quota, companionFooter],
+      'Powertools cards should settle right after native sections and ahead of companionFooter'
+    );
+
+    const stableCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), stableCount, 'Companion footer at absolute tail must not trigger jitter');
+
+    // Toggling overviewQuota off and on should re-insert it after progress while keeping companionFooter last.
+    await h.getEnv().change({ overviewQuota: false });
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, backgroundTasks, progress, companionFooter]);
+    await h.getEnv().change({ overviewQuota: true });
+    const newQuota = h.card('overview-quota');
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, backgroundTasks, progress, newQuota, companionFooter]);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('overview first mount places Powertools cards right after existing native child without overtaking companionFooter', async () => {
+  let subagents = null;
+  let companionFooter = null;
+  const h = await createOverviewOrderingHarness(
+    { enabled: true, progress: true, overviewQuota: true, externalSubagents: false },
+    {
+      seedBody: ({ body, makeNode }) => {
+        subagents = makeNode();
+        subagents.insertBefore(makeNode({ attrs: { 'data-testid': 'subagent-group-title' } }), null);
+        companionFooter = makeNode();
+        body.insertBefore(subagents, null);
+        body.insertBefore(companionFooter, null);
+      }
+    }
+  );
+  try {
+    const progress = h.card('progress');
+    const quota = h.card('overview-quota');
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, progress, quota, companionFooter]);
+    const stableCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), stableCount);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('overview repairs a native section inserted between Powertools cards without moving trailing cards', async () => {
+  const h = await createOverviewOrderingHarness({ enabled: true, progress: true, overviewQuota: true, externalSubagents: false });
+  try {
+    const progress = h.card('progress');
+    const quota = h.card('overview-quota');
+    const subagents = h.makeNode();
+    subagents.insertBefore(h.makeNode({ attrs: { 'data-testid': 'subagent-node' } }), null);
+
+    h.body.insertBefore(subagents, quota);
+    assert.deepEqual(h.body.children, [h.menuRow, progress, subagents, quota]);
+
+    const beforeRepair = h.getInsertCount();
+    h.remount();
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, progress, quota]);
+    assert.equal(h.getInsertCount() - beforeRepair, 1, 'Only progress should move; quota already trails subagents');
+
+    const stableCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), stableCount);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('overview repairs interleaved native section with all 3 Powertools cards while keeping companion cards untouched', async () => {
+  const h = await createOverviewOrderingHarness({ enabled: true, progress: true, overviewQuota: true, externalSubagents: true });
+  try {
+    const progress = h.card('progress');
+    const workers = h.card('overview-external-workers');
+    const quota = h.card('overview-quota');
+    const subagents = h.makeNode();
+    subagents.insertBefore(h.makeNode({ attrs: { 'data-testid': 'subagent-node' } }), null);
+    const companionCard = h.makeNode();
+    const companionFooter = h.makeNode({ attrs: { 'data-agy-ext-root': 'footer' } });
+
+    h.body.insertBefore(subagents, workers);
+    h.body.insertBefore(companionCard, quota);
+    h.body.insertBefore(companionFooter, null);
+    assert.deepEqual(h.body.children, [h.menuRow, progress, subagents, workers, companionCard, quota, companionFooter]);
+
+    const beforeRepair = h.getInsertCount();
+    h.remount();
+    assert.deepEqual(
+      h.body.children,
+      [h.menuRow, subagents, progress, workers, companionCard, quota, companionFooter],
+      'Only progress moves after subagents; workers, companionCard, quota, and companionFooter keep their positions'
+    );
+    assert.equal(h.getInsertCount() - beforeRepair, 1);
+
+    const stableCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), stableCount);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('overview recognizes collapsed native sections via Fiber fallback while ignoring bare and companion nodes', async () => {
+  const h = await createOverviewOrderingHarness({ enabled: true, progress: true, overviewQuota: true, externalSubagents: false });
+  try {
+    const progress = h.card('progress');
+    const quota = h.card('overview-quota');
+
+    // Collapsed native section: no data-testid, only aria-expanded="false" and ancestor Fiber sectionId/cascadeId.
+    const foldedBgTasks = h.makeNode({
+      fiber: {
+        memoizedProps: {},
+        return: {
+          memoizedProps: { sectionId: 'backgroundTasks', cascadeId: 'conv-ov-order' }
+        }
+      }
+    });
+    foldedBgTasks.insertBefore(h.makeNode({ tagName: 'button', attrs: { 'aria-expanded': 'false' } }), null);
+
+    // Bare companion node with aria-expanded="false" and no Fiber must never be misclassified as native.
+    const bareCollapsedCompanion = h.makeNode();
+    bareCollapsedCompanion.insertBefore(h.makeNode({ tagName: 'button', attrs: { 'aria-expanded': 'false' } }), null);
+
+    // Companion plugin root with data-agy-ext-root must never be misclassified even if it contains a native testid.
+    const extCompanion = h.makeNode({ attrs: { 'data-agy-ext-root': 'third-party' } });
+    extCompanion.insertBefore(h.makeNode({ attrs: { 'data-testid': 'subagent-node' } }), null);
+
+    h.body.insertBefore(foldedBgTasks, null);
+    h.body.insertBefore(bareCollapsedCompanion, null);
+    h.body.insertBefore(extCompanion, null);
+
+    h.remount();
+    assert.deepEqual(
+      h.body.children,
+      [h.menuRow, foldedBgTasks, progress, quota, bareCollapsedCompanion, extCompanion],
+      'Collapsed native section should be recognized via Fiber while bare/ext companions stay trailing'
+    );
+
+    const stableCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), stableCount);
+  } finally {
+    h.dispose();
+  }
+});
+
+test('overview preserves 2000ms anti-thrashing backoff when an external writer drags cards back before native sections', async () => {
+  const h = await createOverviewOrderingHarness({ enabled: true, progress: true, overviewQuota: true, externalSubagents: false });
+  try {
+    const progress = h.card('progress');
+    const quota = h.card('overview-quota');
+    const subagents = h.makeNode();
+    subagents.insertBefore(h.makeNode({ attrs: { 'data-testid': 'subagent-node' } }), null);
+
+    h.body.insertBefore(subagents, null);
+    h.remount();
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, progress, quota]);
+
+    // External writer moves cards back ahead of subagents within 2000ms: yield to prevent thrashing.
+    h.advanceTime(200);
+    h.body.insertBefore(progress, subagents);
+    h.body.insertBefore(quota, subagents);
+    assert.deepEqual(h.body.children, [h.menuRow, progress, quota, subagents]);
+
+    const contestedCount = h.getInsertCount();
+    for (let i = 0; i < 4; i++) h.remount();
+    assert.equal(h.getInsertCount(), contestedCount, 'Must yield within 2000ms for repeated native-anchor contention');
+    assert.deepEqual(h.body.children, [h.menuRow, progress, quota, subagents]);
+
+    // After the 2000ms backoff expires, repositioning succeeds.
+    h.advanceTime(2500);
+    h.remount();
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, progress, quota]);
+
+    // Single-card mode (only progress enabled) also settles after late native sections ahead of companionFooter.
+    await h.getEnv().change({ overviewQuota: false });
+    const companionFooter = h.makeNode();
+    const bgTasks = h.makeNode();
+    bgTasks.insertBefore(h.makeNode({ attrs: { 'data-testid': 'background-task-row' } }), null);
+    h.body.insertBefore(bgTasks, null);
+    h.body.insertBefore(companionFooter, null);
+    h.remount();
+    assert.deepEqual(h.body.children, [h.menuRow, subagents, bgTasks, progress, companionFooter]);
+  } finally {
+    h.dispose();
+  }
 });
 
 test('docked aux pane split mounts inside aux-pane-split, respects width persistence & native aux overlay, and cleans up on close/toggle/dispose', async () => {
@@ -16972,7 +17405,7 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
     p.context.clearInterval = id => intervals.delete(id);
     const findInterval = ms => [...intervals.values()].find(i => i.ms === ms);
     const createElement = p.document.createElement;
-    p.document.createElement = () => Object.assign(createElement(), { style: {} });
+    p.document.createElement = () => Object.assign(createElement(), { style: {}, addEventListener(type, fn) { this['on' + type] = fn; } });
     let execState = { conversationId: 'conv-qgroup', status: 1 };
     let fakeNow = 1_795_700_000_000;
     let curModel = model;
@@ -17050,6 +17483,10 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
       countdownRunning: () => Boolean(findInterval(1000)),
       refreshQuotas: () => env.refreshAccountQuotas(),
       setMode: mode => env.change({ autoSwitchQuotaGroup: mode }),
+      setEnabled: value => env.change({ autoSwitchAccount: value }),
+      setRunning: ids => { p.context.__agyNativeAdapter.runningConversationIds = () => ids; },
+      clickCancel: () => p.nodes.findLast(node => node.dataset.testid === 'agy-autoswitch-cancel').onclick(),
+      waiting: () => p.nodes.find(node => node.dataset.testid === 'agy-autoswitch-waiting' && node.isConnected),
       async releaseCandidate() {
         replyToCandidate();
         await flush();
@@ -17135,6 +17572,42 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
     autoSwitchQuotaGroup: 'active'
   });
 
+  await t.test('a countdown that ends while another conversation runs shows that the switch is waiting', async () => {
+    const start = async () => {
+      const h = await createHarness({ autoSwitchQuotaGroup: 'any', model: 'Gemini 4 Neon', geminiFrac: 0, claudeFrac: 0.9 });
+      assert.ok(h.banner());
+      h.setRunning(['another-chat']);
+      for (let i = 0; i < 6; i++) h.countdownTick();
+      assert.equal(h.switchCalls.length, 0);
+      assert.equal(h.banner(), undefined);
+      assert.ok(h.waiting());
+      await h.tick(2000);
+      assert.ok(h.waiting(), 'the notice stays while the other conversation runs');
+      return h;
+    };
+    const resumed = await start();
+    resumed.setRunning([]);
+    await resumed.tick(2000);
+    assert.equal(resumed.waiting(), undefined);
+    assert.ok(resumed.banner(), 'a new countdown starts once nothing runs');
+    for (let i = 0; i < 6; i++) resumed.countdownTick();
+    await resumed.flush();
+    assert.equal(resumed.switchCalls.length, 1);
+
+    const canceled = await start();
+    canceled.clickCancel();
+    assert.equal(canceled.waiting(), undefined);
+    canceled.setRunning([]);
+    await canceled.tick(2000);
+    assert.equal(canceled.banner(), undefined);
+    assert.equal(canceled.switchCalls.length, 0);
+
+    const disabled = await start();
+    await disabled.setEnabled(false);
+    await disabled.tick(2000);
+    assert.equal(disabled.waiting(), undefined);
+  });
+
   await t.test('opposite depleted groups cannot bounce accounts with Gemini selected', async () => {
     const model = 'Orchestrator (Gemini 4 Neon High)';
     const accountA = await createHarness({ autoSwitchQuotaGroup: 'active', model, geminiFrac: 0, claudeFrac: 0.8 });
@@ -17164,6 +17637,15 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
     await fast.tick(1000, false, { turnStartStepIndex: 4 });
     await fast.tick(1000, false, { turnStartStepIndex: 6, live: { genError: 'You have exhausted your capacity on this model. Resets in 3h.' } });
     assert.equal(fast.candidateCalls.length, 1);
+
+    // The refusal is recognized by its reason code when the message is in another language.
+    const localized = { errorText: '个人限额已达上限。请升级您的订阅以提高限额。', quotaExhausted: true };
+    const chinese = await createHarness({ geminiFrac: 0.4 });
+    await chinese.tick(1000, true, { turnStartStepIndex: 4 });
+    chinese.setQuotas({ gemini: 0.0088 });
+    await chinese.tick(1000, false, { turnStartStepIndex: 4, live: localized });
+    assert.equal(forced(chinese), 1);
+    assert.equal(chinese.candidateCalls.length, 1);
 
     // Low quota without an error, a refusal with plenty of quota, another kind of error, and an old failed turn do not switch.
     for (const [geminiFrac, turns] of [
@@ -24343,6 +24825,12 @@ test('Issue #772/#778: ComposerExternalWorkersPill and ComposerWorkingBeam surfa
   assert.match(pillText1, /Codex 子智能体运行中/);
   assert.match(pillText1, /Code Reviewer/);
   assert.equal(/[\u00b7\u2022\u2027\u30fb]/.test(pillText1), false);
+  const roleBadge1 = findNodes(pillBtn1, n => String(n.props?.className || '').includes('agy-composer-ext-role'))[0];
+  assert.ok(roleBadge1, 'single-worker pill must render role badge');
+  assert.equal(roleBadge1.props.title, 'Code Reviewer');
+  const roleText1 = findNodes(roleBadge1, n => String(n.props?.className || '').includes('agy-composer-ext-role-text'))[0];
+  assert.ok(roleText1, 'role badge must wrap text inside a block-level ellipsis span');
+  assert.equal(collectText(roleText1), 'Code Reviewer');
 
   const insertsBeforeRemount = insertCount;
   p.context.__agyPowertools.syncSettings(currentSettings);
@@ -25101,4 +25589,890 @@ test('Option/Alt+click on chat file links or file tree files opens with default 
   assert.equal(hostCalls.filter(c => c.method === 'file.open').length, 3);
 
   p.context.__agyPowertools.dispose();
+});
+
+
+test('pinOverview collapsing Overview via keyboard shortcut clears unfreeze before exit, collapses narrow sibling hitbox, and re-docks on shortcut reopen', async () => {
+  const p = page(true);
+  let fakeNow = 60_000;
+  const scheduledTimers = [];
+  const intervals = [];
+  let timerSeq = 1;
+  const styleObservers = [];
+  const makeEl = (attrs = {}) => {
+    const map = new Map(Object.entries(attrs));
+    return {
+      isConnected: true,
+      parentElement: null,
+      animations: [],
+      getAttribute: k => (map.has(k) ? map.get(k) : null),
+      setAttribute: (k, v) => map.set(k, String(v)),
+      removeAttribute: k => map.delete(k),
+      hasAttribute: k => map.has(k),
+      getAnimations() { return this.animations; },
+      closest(sel) {
+        for (let cur = this; cur; cur = cur.parentElement) {
+          if (sel.includes('overview-panel-host-overlay') && cur.getAttribute('data-testid') === 'overview-panel-host-overlay') return cur;
+          if (sel.includes('overview-panel-host-sibling') && cur.getAttribute('data-testid') === 'overview-panel-host-sibling') return cur;
+        }
+        return null;
+      },
+      contains(target) {
+        for (let cur = target; cur; cur = cur.parentElement) if (cur === this) return true;
+        return false;
+      }
+    };
+  };
+  const hostEl = makeEl({ 'data-testid': 'overview-panel-host', style: '--overview-panel-reserve: 336px;' });
+  const sibEl = makeEl({ 'data-testid': 'overview-panel-host-sibling' });
+  const panelEl = makeEl({ 'data-testid': 'overview-panel' });
+  sibEl.parentElement = hostEl;
+  panelEl.parentElement = sibEl;
+
+  let sibOpacity = '0';
+  let setBpCalls = 0;
+  const ovState = {
+    cascadeId: 'conv-kbd-pin-1',
+    presentation: 'panel',
+    hostMounted: true,
+    breakpoint: 'medium',
+    isOpen: true,
+    overlayOpen: false,
+    isPanelVisible: true,
+    setBreakpoint(bp) { setBpCalls++; ovState.breakpoint = bp; ovState.isPanelVisible = bp !== 'small' && ovState.isOpen; },
+    setOverlayOpen(v) { ovState.overlayOpen = v; },
+    togglePanel() { ovState.isOpen = !ovState.isOpen; ovState.isPanelVisible = ovState.breakpoint !== 'small' && ovState.isOpen; }
+  };
+
+  p.context.Date = class MockDate extends Date { static now() { return fakeNow; } };
+  p.context.setTimeout = (cb, delay) => { const id = timerSeq++; scheduledTimers.push({ id, cb, delay, cleared: false }); return id; };
+  p.context.clearTimeout = id => { const t = scheduledTimers.find(x => x.id === id); if (t) t.cleared = true; };
+  p.context.setInterval = (cb, delay) => { intervals.push({ cb, delay }); return intervals.length; };
+  p.context.MutationObserver = class {
+    constructor(cb) { this.cb = cb; this.disconnected = false; }
+    observe(target, opts) { if (target === hostEl && opts?.attributes) styleObservers.push(this); }
+    disconnect() { this.disconnected = true; }
+  };
+  p.context.getComputedStyle = el => (el === sibEl ? { opacity: sibOpacity, visibility: 'visible' } : { opacity: '1', visibility: 'visible' });
+  p.context.window = { devicePixelRatio: 1.5, addEventListener() {} };
+  p.context.location = { pathname: '/c/conv-kbd-pin-1' };
+  p.context.__agyInitialSettings = { enabled: true, pinOverview: true, keepOverviewOpen: true, keepTurnOutline: false, centerConversationWithOverview: false };
+  p.context.__agyNativeAdapter = { wrap: el => el, overview: () => ovState, dispose() {} };
+  p.document.querySelector = sel => {
+    if (sel === '[data-testid="overview-panel-host"]') return hostEl;
+    if (sel === '[data-testid="overview-panel"]') return panelEl;
+    if (sel.includes('overview-panel-host-sibling')) return sibEl;
+    return null;
+  };
+
+  try {
+    vm.runInContext(source, p.context);
+    const densityCss = p.nodes.find(el => el.dataset?.agyDensityStyle === '')?.textContent || '';
+    assert.match(densityCss, /\[data-agy-ov-closed\],\[data-agy-ov-closed\] \*[\s\S]*?\{pointer-events:none!important\}/);
+    assert.match(densityCss, /\[data-testid="overview-panel-host"\]\[style\*="--overview-panel-reserve: 0"\] \[data-testid="overview-panel-host-sibling"\][\s\S]*?\{width:0!important;max-width:0!important;min-width:0!important;pointer-events:none!important;overflow:hidden!important\}/);
+    assert.equal(sibEl.hasAttribute('data-agy-ov-unfreeze'), true);
+    assert.equal(styleObservers.length, 1);
+
+    // Typing a letter with AltGr is not the shortcut.
+    for (const fn of p.callbacks.get('keydown') || []) {
+      fn({ key: 'ó', code: 'KeyO', ctrlKey: true, altKey: true, shiftKey: false, metaKey: false, getModifierState: name => name === 'AltGraph' });
+    }
+    assert.equal(sibEl.hasAttribute('data-agy-ov-unfreeze'), true);
+
+    // 1. Pressing Ctrl+Alt+O clears data-agy-ov-unfreeze in capture phase BEFORE React starts exit animation
+    for (const fn of p.callbacks.get('keydown') || []) {
+      fn({ key: 'o', code: 'KeyO', ctrlKey: true, altKey: true, shiftKey: false, metaKey: false });
+    }
+    assert.equal(sibEl.hasAttribute('data-agy-ov-unfreeze'), false);
+
+    // 2. Native togglePanel commits reserve: 0px while residual DOM stays mounted at opacity:0 -> immediately marked data-agy-ov-closed
+    ovState.togglePanel();
+    hostEl.setAttribute('style', '--overview-panel-reserve: 0px;');
+    styleObservers[0].cb();
+    assert.equal(panelEl.hasAttribute('data-agy-ov-closed'), true);
+    assert.equal(sibEl.hasAttribute('data-agy-ov-closed'), true);
+
+    // 3. Narrow resize flip to 'small' + periodicRefresh respect keyboard close and do NOT re-promote
+    ovState.breakpoint = 'small';
+    fakeNow += 600;
+    intervals.find(i => i.delay === 2000)?.cb();
+    assert.equal(setBpCalls, 0);
+    assert.equal(ovState.breakpoint, 'small');
+
+    // 4. Pressing Ctrl+Alt+O again re-opens and re-docks to 'medium' cleanly without ghost closed marker
+    ovState.overlayOpen = true;
+    for (const fn of p.callbacks.get('keydown') || []) {
+      fn({ key: 'o', code: 'KeyO', ctrlKey: true, altKey: true, shiftKey: false, metaKey: false });
+    }
+    for (const t of [...scheduledTimers]) {
+      if (!t.cleared && t.delay === 0) { t.cleared = true; t.cb(); }
+    }
+    sibOpacity = '1';
+    hostEl.setAttribute('style', '--overview-panel-reserve: 336px;');
+    styleObservers[0].cb();
+    assert.equal(ovState.breakpoint, 'medium');
+    assert.equal(ovState.isOpen, true);
+    assert.equal(ovState.isPanelVisible, true);
+    assert.equal(ovState.overlayOpen, false);
+    assert.equal(panelEl.hasAttribute('data-agy-ov-closed'), false);
+    assert.equal(sibEl.hasAttribute('data-agy-ov-closed'), false);
+  } finally {
+    p.context.__agyPowertools?.dispose?.();
+  }
+});
+
+test('syncOverviewVisibility tracks custom-hotkey / Command-Palette close and macOS Cmd+Alt+O, skips overlay/dropdown, and cleans up on dispose', async () => {
+  const p = page(true);
+  let fakeNow = 70_000;
+  const styleObservers = [];
+  const makeEl = (attrs = {}) => {
+    const map = new Map(Object.entries(attrs));
+    return {
+      isConnected: true,
+      parentElement: null,
+      getAttribute: k => (map.has(k) ? map.get(k) : null),
+      setAttribute: (k, v) => map.set(k, String(v)),
+      removeAttribute: k => map.delete(k),
+      hasAttribute: k => map.has(k),
+      closest(sel) {
+        for (let cur = this; cur; cur = cur.parentElement) {
+          if (sel.includes('overview-panel-host-overlay') && cur.getAttribute('data-testid') === 'overview-panel-host-overlay') return cur;
+          if (sel.includes('overview-panel-host-sibling') && cur.getAttribute('data-testid') === 'overview-panel-host-sibling') return cur;
+        }
+        return null;
+      }
+    };
+  };
+  const hostEl = makeEl({ 'data-testid': 'overview-panel-host', style: '--overview-panel-reserve: 336px;' });
+  const sibEl = makeEl({ 'data-testid': 'overview-panel-host-sibling' });
+  const panelEl = makeEl({ 'data-testid': 'overview-panel' });
+  sibEl.parentElement = hostEl;
+  panelEl.parentElement = sibEl;
+
+  let setBpCalls = 0;
+  let onResolved = null;
+  const ovState = {
+    cascadeId: 'conv-cmd-close-1',
+    presentation: 'panel',
+    hostMounted: true,
+    breakpoint: 'medium',
+    isOpen: true,
+    overlayOpen: false,
+    isPanelVisible: true,
+    setBreakpoint(bp) { setBpCalls++; ovState.breakpoint = bp; },
+    setOverlayOpen(v) { ovState.overlayOpen = v; }
+  };
+
+  p.context.__agyPlatform = 'darwin';
+  p.context.Date = class MockDate extends Date { static now() { return fakeNow; } };
+  p.context.MutationObserver = class {
+    constructor(cb) { this.cb = cb; this.disconnected = false; }
+    observe(target, opts) { if (target === hostEl && opts?.attributes) styleObservers.push(this); }
+    disconnect() { this.disconnected = true; }
+  };
+  p.context.getComputedStyle = () => ({ opacity: '1', visibility: 'visible' });
+  p.context.window = { devicePixelRatio: 2, addEventListener() {} };
+  p.context.location = { pathname: '/c/conv-cmd-close-1' };
+  p.context.__agyInitialSettings = { enabled: true, pinOverview: true, keepOverviewOpen: true, keepTurnOutline: false, centerConversationWithOverview: false };
+  p.context.__agyNativeAdapter = {
+    wrap: el => el,
+    overview: () => ovState,
+    router: () => ({ subscribe(ev, fn) { if (ev === 'onResolved') onResolved = fn; return () => {}; } }),
+    dispose() {}
+  };
+  p.document.querySelector = sel => {
+    if (sel === '[data-testid="overview-panel-host"]') return hostEl;
+    if (sel === '[data-testid="overview-panel"]') return panelEl;
+    if (sel.includes('overview-panel-host-sibling')) return sibEl;
+    return null;
+  };
+
+  try {
+    vm.runInContext(source, p.context);
+    assert.equal(styleObservers.length, 1);
+
+    // 1. Custom shortcut / Command Palette closes Overview without Ctrl/Cmd+Alt+O -> detected via reserve observer & state transition
+    ovState.isOpen = false;
+    ovState.isPanelVisible = false;
+    hostEl.setAttribute('style', '--overview-panel-reserve: 0px;');
+    styleObservers[0].cb();
+    assert.equal(panelEl.hasAttribute('data-agy-ov-closed'), true);
+    assert.equal(sibEl.hasAttribute('data-agy-ov-closed'), true);
+
+    // Subsequent narrow flip to 'small' stays closed instead of resurrecting pinned panel
+    ovState.breakpoint = 'small';
+    fakeNow += 300;
+    onResolved();
+    assert.equal(setBpCalls, 0);
+
+    // 2. Active overlayOpen / dropdown presentation are never marked data-agy-ov-closed
+    ovState.overlayOpen = true;
+    onResolved();
+    assert.equal(panelEl.hasAttribute('data-agy-ov-closed'), false);
+    assert.equal(sibEl.hasAttribute('data-agy-ov-closed'), false);
+    ovState.overlayOpen = false;
+    ovState.presentation = 'dropdown';
+    onResolved();
+    assert.equal(panelEl.hasAttribute('data-agy-ov-closed'), false);
+
+    // 3. macOS Cmd+Alt+O close & dispose clean up observers and attributes
+    ovState.presentation = 'panel';
+    ovState.breakpoint = 'medium';
+    ovState.isOpen = true;
+    ovState.isPanelVisible = true;
+    hostEl.setAttribute('style', '--overview-panel-reserve: 336px;');
+    styleObservers[0].cb();
+    for (const fn of p.callbacks.get('keydown') || []) {
+      fn({ key: 'o', code: 'KeyO', metaKey: true, altKey: true, ctrlKey: false, shiftKey: false });
+    }
+    ovState.isOpen = false;
+    ovState.isPanelVisible = false;
+    hostEl.setAttribute('style', '--overview-panel-reserve: 0px;');
+    styleObservers[0].cb();
+    assert.equal(panelEl.hasAttribute('data-agy-ov-closed'), true);
+
+    p.context.__agyPowertools.dispose();
+    assert.equal(panelEl.hasAttribute('data-agy-ov-closed'), false);
+    assert.equal(sibEl.hasAttribute('data-agy-ov-closed'), false);
+    assert.equal(styleObservers[0].disconnected, true);
+  } finally {
+    p.context.__agyPowertools?.dispose?.();
+  }
+});
+
+test('Issue #897: an answer without the conversation does not replace known data or settings', async () => {
+  const p = page(true);
+  p.context.location.pathname = '/c/conv-two-hosts';
+  p.context.__agyNativeAdapter.installPage = () => true;
+  let env = null, reply = { conversationId: 'conv-two-hosts', turns: [], requests: [], settings: { contextRing: true }, contextWindow: { usedTokens: 10 } };
+  p.context.__agyPanels = value => { env = value; return { dispose() {} }; };
+  p.context.__agyInitialSettings = { enabled: true, contextRing: true };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, req.method === 'state' ? reply : req.method === 'settings.get' ? p.context.__agyInitialSettings : {}));
+  };
+  vm.runInContext(source, p.context);
+  try {
+    await new Promise(r => setTimeout(r, 25));
+    await env.refreshState();
+    assert.equal(env.options().contextRing, true);
+    reply = { conversationId: '', turns: [], requests: [], settings: { contextRing: false } };
+    await env.refreshState();
+    assert.equal(env.options().contextRing, true);
+    reply = { conversationId: 'conv-two-hosts', turns: [], requests: [], settings: { contextRing: false } };
+    await env.refreshState();
+    assert.equal(env.options().contextRing, false, 'Later valid answers still apply');
+  } finally {
+    p.context.__agyPowertools?.dispose?.();
+  }
+});
+
+test('ComposerExternalWorkersPill role badge overrides flex-shrink and truncates via block-level ellipsis span', () => {
+  const gitTagIdx = source.indexOf('.agy-composer-git-tag{');
+  const extRoleIdx = source.indexOf('.agy-composer-ext-role,.agy-composer-git-tag.agy-composer-ext-role{');
+  assert.ok(gitTagIdx > 0 && extRoleIdx > gitTagIdx, '.agy-composer-ext-role must be declared after .agy-composer-git-tag');
+  assert.doesNotMatch(source, /\.agy-composer-ext-role\{max-width:168px/);
+  assert.match(source, /\.agy-composer-ext-role,\.agy-composer-git-tag\.agy-composer-ext-role\{[^}]*flex:0 4 auto;[^}]*min-width:0;[^}]*max-width:min\(420px,100%\);[^}]*overflow:hidden/);
+  assert.match(source, /\.agy-composer-ext-role-text\{[^}]*display:block;[^}]*min-width:0;[^}]*max-width:100%;[^}]*overflow:hidden;[^}]*text-overflow:ellipsis;[^}]*white-space:nowrap/);
+});
+
+function createAuxSwitchHarness(opts = {}) {
+  const p = page(true);
+  p.context.location.pathname = opts.pathname || '/c/conv-a';
+  p.context.innerWidth = 1440;
+  let fakeNow = 100_000;
+  p.context.Date = class MockDate extends Date { static now() { return fakeNow; } };
+
+  const timers = new Map();
+  let nextTimerId = 1;
+  p.context.setTimeout = (fn, ms = 0) => {
+    const id = nextTimerId++;
+    timers.set(id, { fn, ms });
+    return id;
+  };
+  p.context.clearTimeout = id => { timers.delete(id); };
+  const flushTimers = (maxMs = 500) => {
+    const entries = [...timers.entries()].filter(([, e]) => e.ms <= maxMs);
+    for (const [id, entry] of entries) {
+      if (!timers.has(id)) continue;
+      timers.delete(id);
+      if (entry.ms > 0) fakeNow += entry.ms;
+      entry.fn();
+    }
+  };
+
+  const rafQueue = [];
+  let nextRafId = 1;
+  if (opts.useRaf) {
+    p.context.requestAnimationFrame = fn => {
+      const id = nextRafId++;
+      rafQueue.push({ id, fn });
+      return id;
+    };
+    p.context.cancelAnimationFrame = id => {
+      const idx = rafQueue.findIndex(item => item.id === id);
+      if (idx >= 0) rafQueue.splice(idx, 1);
+    };
+  }
+  const flushRaf = () => {
+    const pending = rafQueue.splice(0);
+    for (const item of pending) item.fn(fakeNow);
+  };
+
+  const resizeObservers = [];
+  p.context.ResizeObserver = class MockResizeObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.observed = [];
+      this.disconnected = false;
+      resizeObservers.push(this);
+    }
+    observe(target) { this.observed.push(target); }
+    disconnect() { this.disconnected = true; }
+  };
+
+  const mutationObservers = [];
+  p.context.MutationObserver = class MockMutationObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.disconnected = false;
+      mutationObservers.push(this);
+    }
+    observe() {}
+    disconnect() { this.disconnected = true; }
+  };
+
+  const makeEl = (tag = 'div', width = 0, elOpts = {}) => {
+    const attrs = new Map(Object.entries(elOpts.attrs || {}));
+    const styleMap = new Map();
+    const listeners = new Map();
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      nodeType: 1,
+      _width: width,
+      _left: 0,
+      dataset: { ...(elOpts.dataset || {}) },
+      className: elOpts.className || '',
+      textContent: elOpts.textContent || '',
+      children: [],
+      parentElement: null,
+      nextElementSibling: null,
+      nextSibling: null,
+      isConnected: true,
+      style: {
+        setProperty(k, v) { styleMap.set(k, String(v)); },
+        getPropertyValue(k) { return styleMap.get(k) || ''; },
+        removeProperty(k) { styleMap.delete(k); }
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrs.delete(k); },
+      getBoundingClientRect() {
+        return { left: this._left, right: this._left + this._width, width: this._width, height: 900, top: 30, bottom: 930 };
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+      closest(sel) {
+        if (sel.includes('agy-ext-aux-tab') && this.getAttribute('data-testid') === 'agy-ext-aux-tab') return this;
+        if (sel.includes('data-agy-powertools-root') && (this.dataset?.agyPowertoolsRoot || this.hasAttribute('data-agy-powertools-root'))) return this;
+        return this.parentElement?.closest?.(sel) || null;
+      },
+      insertBefore(node, before) {
+        const idx = this.children.indexOf(node);
+        if (idx >= 0) this.children.splice(idx, 1);
+        node.parentElement = this;
+        node.isConnected = true;
+        node.remove = () => {
+          const pos = this.children.indexOf(node);
+          if (pos >= 0) this.children.splice(pos, 1);
+          node.isConnected = false;
+          node.parentElement = null;
+        };
+        if (before && this.children.includes(before)) this.children.splice(this.children.indexOf(before), 0, node);
+        else this.children.push(node);
+        for (let i = 0; i < this.children.length; i++) {
+          this.children[i].nextSibling = this.children[i + 1] || null;
+          this.children[i].nextElementSibling = this.children[i + 1] || null;
+        }
+        return node;
+      },
+      querySelector(sel) {
+        for (const child of this.children) {
+          if (sel === '[data-testid="sidecar-ui-aux-pane"]' && child.getAttribute('data-testid') === 'sidecar-ui-aux-pane') return child;
+          const nested = child.querySelector?.(sel);
+          if (nested) return nested;
+        }
+        return null;
+      },
+      querySelectorAll() { return []; }
+    };
+    return el;
+  };
+
+  const origCreate = p.document.createElement.bind(p.document);
+  p.document.createElement = tag => {
+    const raw = origCreate(tag);
+    if (!raw.setAttribute) return makeEl(tag, 0);
+    return raw;
+  };
+
+  const buildAuxDom = (initialWidth = 740) => {
+    const split = makeEl('div', 1440);
+    const chat = makeEl('div', 1440 - initialWidth);
+    const sash = makeEl('div', 0);
+    const nativeAux = makeEl('div', initialWidth);
+    nativeAux._left = 1440 - initialWidth;
+    const tabBar = makeEl('div', initialWidth || 740, { className: 'agy-layout-vars shrink-0 flex items-center border-b' });
+    const tabStrip = makeEl('div', 600, { className: 'flex items-center overflow-x-auto' });
+    const auxBody = makeEl('div', initialWidth || 740, { className: 'flex-grow basis-0 overflow-hidden' });
+    tabBar.querySelector = sel => sel === '.overflow-x-auto' ? tabStrip : null;
+    tabBar.nextElementSibling = auxBody;
+    nativeAux.querySelector = sel => sel.includes('border-b') ? tabBar : null;
+    split.children.push(chat, sash, nativeAux);
+    return { split, chat, sash, nativeAux, tabBar, tabStrip, auxBody };
+  };
+
+  const dom = buildAuxDom(opts.initialAuxWidth ?? 740);
+  const state = {
+    dom,
+    toggleClicks: 0,
+    toggleAttrs: new Map(),
+    toggleAutoOpens: opts.toggleAutoOpens !== false,
+    navigated: [],
+    workersByConv: opts.workersByConv || {}
+  };
+
+  const toggleAuxBtn = {
+    getAttribute(k) { return state.toggleAttrs.has(k) ? state.toggleAttrs.get(k) : null; },
+    click() {
+      state.toggleClicks++;
+      if (!state.toggleAutoOpens) return;
+      const open = state.dom.nativeAux._width > 0;
+      state.dom.nativeAux._width = open ? 0 : 740;
+      state.dom.nativeAux._left = open ? 1440 : 700;
+    }
+  };
+
+  p.document.querySelector = sel => {
+    if (sel === '[data-testid="aux-pane-split"]') return state.dom?.split || null;
+    if (sel === '[data-testid="toggle-aux-sidebar"]') return toggleAuxBtn;
+    return null;
+  };
+  p.context.getComputedStyle = () => ({ display: 'flex', visibility: 'visible' });
+  p.context.React = { createElement: (type, props, ...children) => ({ type, props: props || {}, children }) };
+  p.context.ReactDOM = { createRoot() { return { render() {}, unmount() {} }; } };
+  p.context.__agyNativeAdapter.wrap = el => el;
+  p.context.__agyNativeAdapter.installPage = () => true;
+
+  const routerListeners = new Map();
+  p.context.__agyNativeAdapter.router = () => ({
+    subscribe(ev, fn) {
+      if (!routerListeners.has(ev)) routerListeners.set(ev, new Set());
+      routerListeners.get(ev).add(fn);
+      return () => routerListeners.get(ev)?.delete(fn);
+    },
+    navigate: async arg => {
+      const to = typeof arg === 'string' ? arg : arg?.to;
+      state.navigated.push(to);
+      if (opts.applyNavigate && to) {
+        p.context.location.pathname = to;
+      }
+    }
+  });
+  const emitRouter = (ev, payload) => {
+    for (const fn of [...(routerListeners.get(ev) || [])]) fn(payload);
+  };
+
+  let env = null;
+  p.context.__agyPanels = value => {
+    env = value;
+    return {
+      Page: () => null,
+      Sidebar: () => null,
+      AuxSubagentTab: props => ({ kind: 'tab', props }),
+      DockedSubagentPane: props => ({ kind: 'docked', props }),
+      SubagentWorkspaceView: props => ({ kind: 'ws', props }),
+      dispose() {}
+    };
+  };
+
+  const currentSettings = { enabled: true, externalSubagents: true };
+  p.context.__agyInitialSettings = currentSettings;
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    queueMicrotask(() => {
+      if (req.method === 'settings.get') {
+        p.context.__agyPowertoolsReceive(req.id, currentSettings);
+      } else if (req.method === 'state') {
+        const m = String(p.context.location.pathname || '').match(/^\/c\/([^/?#]+)/);
+        const cid = req.conversationId || (m ? decodeURIComponent(m[1]) : '');
+        p.context.__agyPowertoolsReceive(req.id, { conversationId: cid, turns: [], requests: [] });
+      } else if (req.method === 'external.workers.status') {
+        const res = state.workersByConv[req.conversationId] || { ok: true, conversationId: req.conversationId, active: [], recent: [] };
+        p.context.__agyPowertoolsReceive(req.id, res);
+      } else {
+        p.context.__agyPowertoolsReceive(req.id, { ok: true });
+      }
+    });
+  };
+
+  vm.runInContext(source, p.context);
+  const settle = async () => {
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+  };
+
+  return {
+    p,
+    state,
+    get env() { return env; },
+    get now() { return fakeNow; },
+    advanceTime(ms) { fakeNow += ms; },
+    resizeObservers,
+    buildAuxDom,
+    makeEl,
+    flushTimers,
+    flushRaf,
+    triggerMount(target = state.dom.split) {
+      const obs = mutationObservers.at(-1);
+      obs?.cb?.([{ type: 'childList', target, addedNodes: [], removedNodes: [] }]);
+      flushTimers(120);
+    },
+    emitRouter,
+    settle,
+    dispose() { p.context.__agyPowertools?.dispose?.(); }
+  };
+}
+
+test('Issue #919: onBeforeNavigate disconnect & detached/shrinking old auxSplit never mark closedByUser, and replaced DOM rebinds ResizeObserver', async () => {
+  const h = createAuxSwitchHarness({
+    pathname: '/c/conv-a',
+    initialAuxWidth: 740,
+    workersByConv: {
+      'conv-a': { ok: true, conversationId: 'conv-a', active: [{ sessionId: 'sub_a1', parentConversationId: 'conv-a', role: 'Codex', status: 'running' }], recent: [] },
+      'conv-b': { ok: true, conversationId: 'conv-b', active: [], recent: [] }
+    }
+  });
+  try {
+    await h.settle();
+    h.env.openExternalSubagent('sub_a1', { role: 'Codex', status: 'running' });
+    const firstObserver = h.resizeObservers.at(-1);
+    assert.ok(firstObserver && !firstObserver.disconnected);
+
+    // 1. onBeforeNavigate disconnects observer & guards against transient collapse before sync runs
+    h.emitRouter('onBeforeNavigate', { toLocation: { pathname: '/c/conv-b' } });
+    assert.equal(firstObserver.disconnected, true, 'Observer must disconnect before route unmount');
+    const oldDom = h.state.dom;
+    oldDom.nativeAux._width = 0;
+    firstObserver.cb();
+    oldDom.split.isConnected = false;
+    oldDom.nativeAux.isConnected = false;
+    await h.env.refreshState();
+    await h.settle();
+
+    // 2. Switch to conv-b, then back to conv-a with a fresh aux DOM -> must restore cleanly!
+    h.state.dom = h.buildAuxDom(740);
+    h.p.context.location.pathname = '/c/conv-b';
+    h.emitRouter('onResolved');
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), '');
+
+    h.p.context.location.pathname = '/c/conv-a';
+    h.emitRouter('onResolved');
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), 'sub_a1', 'conv-a must NOT be marked closedByUser by route switch collapse');
+    assert.equal(h.env.isAuxSubagentSelected(), true);
+    const secondObserver = h.resizeObservers.at(-1);
+    assert.notEqual(secondObserver, firstObserver, 'Must attach fresh ResizeObserver on replaced DOM');
+
+    // 3. Even without onBeforeNavigate, replacing aux DOM while old node shrinks must ignore stale observer & rebind
+    const staleDom = h.state.dom;
+    h.state.dom = h.buildAuxDom(740);
+    staleDom.nativeAux._width = 0;
+    secondObserver.cb();
+    assert.equal(h.env.activeAuxSubagent(), 'sub_a1', 'Stale auxSplit mismatch must be ignored');
+    assert.equal(secondObserver.disconnected, true, 'Stale observer must disconnect itself');
+    h.triggerMount(h.state.dom.split);
+    await h.settle();
+    assert.ok(h.resizeObservers.length >= 3 && !h.resizeObservers.at(-1).disconnected, 'Observer rebinds to replacement DOM');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('Issue #919: inherited open aux DOM from previous conversation reopens once on switch collapse, while post-confirm collapse marks closedByUser', async () => {
+  const h = createAuxSwitchHarness({
+    pathname: '/c/conv-a',
+    initialAuxWidth: 740,
+    useRaf: true,
+    workersByConv: {
+      'conv-a': { ok: true, conversationId: 'conv-a', active: [{ sessionId: 'sub_a1', parentConversationId: 'conv-a', role: 'Codex A', status: 'running' }], recent: [] },
+      'conv-b': { ok: true, conversationId: 'conv-b', active: [{ sessionId: 'sub_b1', parentConversationId: 'conv-b', role: 'Codex B', status: 'running' }], recent: [] }
+    }
+  });
+  try {
+    await h.settle();
+    h.env.openExternalSubagent('sub_a1', { role: 'Codex A', status: 'running' });
+    assert.equal(h.state.toggleClicks, 0);
+
+    // 1. Switch A -> B while reusing same open nativeAux element on the first paint
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), 'sub_b1');
+    assert.equal(h.state.toggleClicks, 0, 'First paint saw reused open nativeAux');
+
+    // Before rAF confirmation commits, conv-b's real layout closes nativeAux -> must reopen once, NOT mark closedByUser!
+    h.state.dom.nativeAux._width = 0;
+    h.resizeObservers.at(-1).cb();
+    assert.equal(h.env.activeAuxSubagent(), 'sub_b1', 'Switch-frame collapse must not close or mark closedByUser');
+    assert.equal(h.state.toggleClicks, 1, 'Must auto-reopen native aux pane once for conv-b');
+    assert.equal(h.state.dom.nativeAux._width, 740);
+    assert.equal(h.env.isAuxSubagentSelected(), true);
+
+    // 2. Confirm open via rAF, then simulate real user collapse (e.g. keyboard shortcut / sash drag -> width 0)
+    h.flushRaf();
+    await h.env.refreshState();
+    await h.settle();
+    h.state.dom.nativeAux._width = 0;
+    h.resizeObservers.at(-1).cb();
+    assert.equal(h.env.activeAuxSubagent(), '', 'Confirmed steady-state collapse must close docked pane');
+    assert.equal(h.state.toggleClicks, 1, 'User collapse must NOT trigger auto-reopen');
+
+    // Switching away and back to conv-b respects closedByUser: true
+    h.state.dom.nativeAux._width = 740;
+    h.p.context.location.pathname = '/c/conv-a';
+    await h.env.refreshState();
+    await h.settle();
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), '', 'Manual close on conv-b must persist after switching away and back');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('Issue #919: dock auto-carry survives empty session B without leaking unscoped workers, while restoring explicitly opened unscoped workers', async () => {
+  const h = createAuxSwitchHarness({
+    pathname: '/c/conv-a',
+    initialAuxWidth: 740,
+    workersByConv: {
+      'conv-a': {
+        ok: true,
+        conversationId: 'conv-a',
+        active: [{ sessionId: 'sub_a1', parentConversationId: 'conv-a', role: 'A', status: 'running' }],
+        recent: [{ sessionId: 'sub_legacy', role: 'Legacy', status: 'completed' }]
+      },
+      'conv-b': {
+        ok: true,
+        conversationId: 'conv-b',
+        active: [],
+        recent: [{ sessionId: 'sub_legacy', role: 'Legacy', status: 'completed' }]
+      },
+      'conv-c': {
+        ok: true,
+        conversationId: 'conv-c',
+        active: [{ sessionId: 'sub_c1', parentConversationId: 'conv-c', role: 'C', status: 'running' }],
+        recent: [{ sessionId: 'sub_legacy', role: 'Legacy', status: 'completed' }]
+      },
+      'conv-d': {
+        ok: true,
+        conversationId: 'conv-d',
+        active: [],
+        recent: [{ sessionId: 'sub_legacy', role: 'Legacy', status: 'completed' }]
+      }
+    }
+  });
+  try {
+    await h.settle();
+    h.env.openExternalSubagent('sub_a1', { role: 'A', status: 'running' });
+    // Even if user temporarily switches to a native tab on conv-a, conv-c should auto-open selected: true
+    h.env.deactivateAuxSubagentTab();
+    assert.equal(h.env.isAuxSubagentSelected(), false);
+
+    // 1. A -> empty B (with only global unscoped worker) -> stays hidden!
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), '', 'Empty conversation B must NOT auto-open global unscoped worker');
+
+    // 2. B -> C (has scoped sub_c1) -> auto-carry survives empty B and opens C selected: true!
+    h.p.context.location.pathname = '/c/conv-c';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), 'sub_c1');
+    assert.equal(h.env.isAuxSubagentSelected(), true, 'Auto-carry must not inherit deactivated tab state from conv-a');
+
+    // 3. Explicitly opening an unscoped worker in D restores it on return, and deleted unscoped does not fall back to another unscoped worker
+    h.p.context.location.pathname = '/c/conv-d';
+    await h.env.refreshState();
+    await h.settle();
+    h.env.openExternalSubagent('sub_legacy', { role: 'Legacy', status: 'completed' });
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+    h.p.context.location.pathname = '/c/conv-d';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), 'sub_legacy', 'Explicitly opened unscoped worker in conv-d restores');
+
+    // Delete sub_legacy, leaving only another unrelated unscoped worker -> must NOT switch to unrelated unscoped worker
+    h.state.workersByConv['conv-d'] = {
+      ok: true,
+      conversationId: 'conv-d',
+      active: [],
+      recent: [{ sessionId: 'sub_other_legacy', role: 'Other Legacy', status: 'completed' }]
+    };
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+    h.p.context.location.pathname = '/c/conv-d';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), '', 'Deleted unscoped worker must not silently jump to another unscoped worker');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('Issue #919: passive restore occlusion does not permanently overwrite saved.selected and auto-recovers once native view clears', async () => {
+  const h = createAuxSwitchHarness({
+    pathname: '/c/conv-a',
+    initialAuxWidth: 740,
+    workersByConv: {
+      'conv-a': { ok: true, conversationId: 'conv-a', active: [{ sessionId: 'sub_a1', parentConversationId: 'conv-a', role: 'Codex', status: 'running' }], recent: [] },
+      'conv-b': { ok: true, conversationId: 'conv-b', active: [], recent: [] }
+    }
+  });
+  try {
+    await h.settle();
+    const sidecarMarker = h.makeEl('div', 700, { attrs: { 'data-testid': 'sidecar-ui-aux-pane' } });
+    h.env.openExternalSubagent('sub_a1', { role: 'Codex', status: 'running' });
+    assert.equal(h.env.isAuxSubagentSelected(), true);
+
+    // Leave A -> B
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+
+    // Return to A while transient Sidecar UI view is active -> backs off without hijacking fullscreen
+    h.state.dom.auxBody.insertBefore(sidecarMarker, null);
+    h.p.context.location.pathname = '/c/conv-a';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.state.navigated.length, 0, 'Passive restore must not hijack fullscreen');
+    assert.equal(h.env.activeAuxSubagent(), 'sub_a1');
+    assert.equal(h.env.isAuxSubagentSelected(), false);
+
+    // Once transient occlusion clears on the same conversation, body auto-recovers!
+    sidecarMarker.remove();
+    h.triggerMount(h.state.dom.auxBody);
+    await h.settle();
+    assert.equal(h.env.isAuxSubagentSelected(), true, 'Passive occlusion must not permanently clear saved.selected');
+    assert.ok(h.state.dom.auxBody.children.some(c => c.dataset.agyPowertoolsRoot === 'ext-aux-pane'));
+
+    // Also verify leaving A while occluded and later returning without occlusion restores selected: true
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+    h.state.dom.auxBody.insertBefore(sidecarMarker, null);
+    h.p.context.location.pathname = '/c/conv-a';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.isAuxSubagentSelected(), false);
+    h.p.context.location.pathname = '/c/conv-b';
+    await h.env.refreshState();
+    await h.settle();
+    sidecarMarker.remove();
+    h.p.context.location.pathname = '/c/conv-a';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.isAuxSubagentSelected(), true, 'Returning after occluded switch must restore saved.selected = true');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('Issue #919: ensureNativeAuxPaneOpen avoids reverse-toggling already-open button or clicking twice during open animation', async () => {
+  const h = createAuxSwitchHarness({
+    pathname: '/c/conv-a',
+    initialAuxWidth: 0,
+    toggleAutoOpens: false,
+    workersByConv: {
+      'conv-a': { ok: true, conversationId: 'conv-a', active: [{ sessionId: 'sub_a1', parentConversationId: 'conv-a', role: 'Codex', status: 'running' }], recent: [] }
+    }
+  });
+  try {
+    await h.settle();
+    // 1. Button already marked aria-expanded="true" -> must NOT click (would close it)
+    h.state.toggleAttrs.set('aria-expanded', 'true');
+    h.env.openExternalSubagent('sub_a1', { role: 'Codex', status: 'running' });
+    assert.equal(h.state.toggleClicks, 0, 'Must not click toggle when aria-expanded=true');
+
+    // 2. Clear marker and re-open -> clicks once; repeated opens within animation wait window do not double-click
+    h.state.toggleAttrs.clear();
+    h.env.closeExternalSubagent({ preserveHistory: true, skipNativeToggle: true });
+    h.env.openExternalSubagent('sub_a1', { role: 'Codex', status: 'running' });
+    assert.equal(h.state.toggleClicks, 1);
+    h.advanceTime(80);
+    h.env.openExternalSubagent('sub_a1', { role: 'Codex', status: 'running' });
+    assert.equal(h.state.toggleClicks, 1, 'Must stay idempotent during native open animation window');
+
+    // 3. Delayed animation completes within max wait window (200ms < 360ms) -> mounts native tab instead of falling back
+    h.flushTimers(90);
+    h.state.dom.nativeAux._width = 740;
+    h.flushTimers(90);
+    assert.ok(h.state.dom.tabStrip.children.some(c => c.dataset.agyPowertoolsRoot === 'ext-aux-tab'), 'Mounts in native tab bar after animation finishes');
+  } finally {
+    h.dispose();
+  }
+});
+
+test('Issue #919: /powertools fullscreen round-trip restores docked panel and opens closed native aux pane on dockExternalSubagent', async () => {
+  const h = createAuxSwitchHarness({
+    pathname: '/c/conv-a',
+    initialAuxWidth: 740,
+    applyNavigate: true,
+    workersByConv: {
+      'conv-a': { ok: true, conversationId: 'conv-a', active: [{ sessionId: 'sub_a1', parentConversationId: 'conv-a', role: 'Codex', status: 'running' }], recent: [] }
+    }
+  });
+  try {
+    await h.settle();
+    h.env.openExternalSubagent('sub_a1', { role: 'Codex', status: 'running' });
+    assert.equal(h.env.activeAuxSubagent(), 'sub_a1');
+
+    // 1. Expand fullscreen -> navigate to /powertools -> return directly to /c/conv-a restores docked panel
+    h.env.expandExternalSubagentFullscreen('sub_a1');
+    assert.equal(h.p.context.location.pathname, '/powertools');
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), '');
+
+    h.p.context.location.pathname = '/c/conv-a';
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.env.activeAuxSubagent(), 'sub_a1', 'Returning from /powertools to conv-a must restore docked panel');
+
+    // 2. From /powertools, dockExternalSubagent re-opens closed native aux pane once target route renders
+    h.env.expandExternalSubagentFullscreen('sub_a1');
+    await h.env.refreshState();
+    await h.settle();
+    h.state.dom.nativeAux._width = 0;
+    h.env.dockExternalSubagent('sub_a1');
+    await h.env.refreshState();
+    await h.settle();
+    assert.equal(h.p.context.location.pathname, '/c/conv-a');
+    assert.equal(h.state.toggleClicks, 1, 'dockExternalSubagent from /powertools must open closed native aux pane');
+    assert.equal(h.state.dom.nativeAux._width, 740);
+    assert.equal(h.env.activeAuxSubagent(), 'sub_a1');
+    assert.equal(h.env.isAuxSubagentSelected(), true);
+  } finally {
+    h.dispose();
+  }
 });
