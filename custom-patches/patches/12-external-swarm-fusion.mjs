@@ -170,11 +170,11 @@ function externalAgent(text) {
       sessionId: activeSessionId,${runIdLine}
       ...(effectiveParentConversationId ? { parentConversationId: effectiveParentConversationId } : {}),
       ...(effectiveSwarmMeta ? { swarmMeta: effectiveSwarmMeta } : {}),`],
-      ['codex-exec-prompt', `    const result = await runCodexExecFn({
+      ['codex-exec-prompt', `    const commonCodexOpts = {
       binPath: codexInfo.path,
       fromPath: Boolean(codexInfo.fromPath),
       prompt,`,
-        `    const result = await runCodexExecFn({
+        `    const commonCodexOpts = {
       binPath: codexInfo.path,
       fromPath: Boolean(codexInfo.fromPath),
       prompt: codexPrompt,`]
@@ -835,36 +835,36 @@ import { createExternalSwarmService } from './external-swarm.mjs';`],
     ['host-swarm-poll-check',
       `return {ready:Boolean(globalThis.__agyLocalization),lang:globalThis.__agyLocalization?.language||'',`,
       `return {ready:Boolean(globalThis.__agyLocalization),bridgeReady:typeof globalThis.__agySwarmExternalUpdate==='function',lang:globalThis.__agyLocalization?.language||'',`],
+    ['host-swarm-poll-bridge-active',
+      `          const resolvedTheme = resolveCustomCssTheme(dataDir, cur.customCssTheme);
+          if (!v?.ready) {`,
+      `          const resolvedTheme = resolveCustomCssTheme(dataDir, cur.customCssTheme);
+          const bridgeActive = isExternalSwarmBridgeActive(cur);
+          if (!v?.ready) {`],
     ['host-swarm-poll-reinject',
-      /            if \(!v\?\.ready\) \{\r?\n              const swarmCss = active \? loadThemeCss\(dataDir, resolvedTheme\.id, \{ materialize: true \}\)\.css : '';\r?\n              await swarmClient\.send\('Runtime\.evaluate', \{ expression: swarmI18nSource\(cur, \{ dataDir, customCss: swarmCss, customCssRevision \}\) \}\);(\r?\n              if \(stopped\) return;)?\r?\n            \} else \{\r?\n              let expression = v\.lang !== wantLang \? `globalThis\.__agyLocalePack=\$\{JSON\.stringify\(getLocalePack\(wantLang\)\)\};globalThis\.__agyCustomI18n=\$\{JSON\.stringify\(loadCustomI18n\(dataDir,wantLang\)\)\};globalThis\.__agyLocalization\?\.apply\(\$\{JSON\.stringify\(wantLang\)\},false\);` : '';\r?\n              if \(v\.cssRev !== customCssRevision \|\| v\.cssActive !== active \|\| \(typeof v\.cssTheme === 'string' && v\.cssTheme !== resolvedTheme\.id\) \|\| !v\.cssStyleOk\) \{\r?\n                const swarmCss = active \? loadThemeCss\(dataDir, resolvedTheme\.id, \{ materialize: true \}\)\.css : '';\r?\n                expression \+= customCssExpression\(swarmCss, active, customCssRevision, resolvedTheme\.id\);\r?\n              \}\r?\n              if \(expression\) await swarmClient\.send\('Runtime\.evaluate', \{ expression \}\);(\r?\n              if \(stopped\) return;)?\r?\n            \}/,
-      (_m, stopCheck1 = '', stopCheck2 = '') => `            const bridgeActive = isExternalSwarmBridgeActive(cur);
-            if (!v?.ready) {
-              const swarmCss = active ? loadThemeCss(dataDir, resolvedTheme.id, { materialize: true }).css : '';
-              const i18nOnly = swarmI18nSource(cur, { dataDir, customCss: swarmCss, customCssRevision });
-              await swarmClient.send('Runtime.evaluate', { expression: bridgeActive ? combineSwarmScripts(i18nOnly) : i18nOnly });${stopCheck1}
-              if (bridgeActive) {
-                try { await swarmClient.send('Runtime.addBinding', { name: '__agySwarmRpc' }); } catch {}
-                void pushSwarmSnapshotToClient(swarmClient);
-              }
-            } else {
-              let expression = v.lang !== wantLang ? \`globalThis.__agyLocalePack=\${JSON.stringify(getLocalePack(wantLang))};globalThis.__agyCustomI18n=\${JSON.stringify(loadCustomI18n(dataDir,wantLang))};globalThis.__agyLocalization?.apply(\${JSON.stringify(wantLang)},false);\` : '';
-              if (v.cssRev !== customCssRevision || v.cssActive !== active || (typeof v.cssTheme === 'string' && v.cssTheme !== resolvedTheme.id) || !v.cssStyleOk) {
-                const swarmCss = active ? loadThemeCss(dataDir, resolvedTheme.id, { materialize: true }).css : '';
-                expression += customCssExpression(swarmCss, active, customCssRevision, resolvedTheme.id);
-              }
-              if (!bridgeActive && v?.bridgeReady) {
-                expression += 'globalThis.__agySwarmBridgeDispose?.();';
-              }
-              if (expression) await swarmClient.send('Runtime.evaluate', { expression });${stopCheck2}
-              if (bridgeActive && !v?.bridgeReady) {
-                try { await swarmClient.send('Runtime.addBinding', { name: '__agySwarmRpc' }); } catch {}
-                const bridgeCode = swarmBridgeSource();
-                if (bridgeCode) {
-                  await swarmClient.send('Runtime.evaluate', { expression: bridgeCode });
-                  void pushSwarmSnapshotToClient(swarmClient);
-                }
-              }
-            }`],
+      `            await swarmClient.send('Runtime.evaluate', { expression: swarmI18nSource(cur, { dataDir, customCss: swarmCss, customCssRevision }) });
+            return;`,
+      `            const i18nOnly = swarmI18nSource(cur, { dataDir, customCss: swarmCss, customCssRevision });
+            await swarmClient.send('Runtime.evaluate', { expression: bridgeActive ? combineSwarmScripts(i18nOnly) : i18nOnly });
+            if (bridgeActive) {
+              try { await swarmClient.send('Runtime.addBinding', { name: '__agySwarmRpc' }); } catch {}
+              void pushSwarmSnapshotToClient(swarmClient);
+            }
+            return;`],
+    ['host-swarm-poll-bridge-toggle',
+      `          if (expression) await swarmClient.send('Runtime.evaluate', { expression });`,
+      `          if (!bridgeActive && v?.bridgeReady) {
+            expression += 'globalThis.__agySwarmBridgeDispose?.();';
+          }
+          if (expression) await swarmClient.send('Runtime.evaluate', { expression });
+          if (bridgeActive && !v?.bridgeReady) {
+            try { await swarmClient.send('Runtime.addBinding', { name: '__agySwarmRpc' }); } catch {}
+            const bridgeCode = swarmBridgeSource();
+            if (bridgeCode) {
+              await swarmClient.send('Runtime.evaluate', { expression: bridgeCode });
+              void pushSwarmSnapshotToClient(swarmClient);
+            }
+          }`],
     ['host-stop-timer', /    stopped = true;(?: clearInterval\(timer\);|(?:\r?\n    try \{ stopController\.abort\(\); \} catch \{\})?(?:\r?\n    for \(const client of pendingProbes\) closeClientSocket\(client\);)?(?:\r?\n    webdav\.stopAutoSync\(\);)?(?:\r?\n    completedIntentPredictions\.clear\(\);)?\r?\n    if \(timer !== null\) \{ clearTimeout\(timer\); timer = null; \})/,
       hit => `${hit}\n    if (externalSwarmTimer) { clearInterval(externalSwarmTimer); externalSwarmTimer = null; }\n    try { externalSwarm.dispose?.(); } catch {}`],
     ['host-stop-swarm-dispose',

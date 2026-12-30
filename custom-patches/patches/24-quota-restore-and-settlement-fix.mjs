@@ -60,6 +60,12 @@ const settlesReplacement = `          ${marker}
           };`;
 
 function patchQuota(text) {
+  if (!text.includes(marker)
+      && text.includes('.flatMap(s => mergeReadings(extractCurvePoints(s), s.checkpoints))')
+      && text.includes('const hadUnchargedUsage =')
+      && text.includes('const matchesLaterRate =')) {
+    return superseded('Upstream merges restore checkpoints and settles late quota charges');
+  }
   if (!text.includes(marker) && (!text.includes('findQuotaRestore(') || !text.includes('const settlesRecentUsage ='))) {
     return superseded('Baseline lacks mid-cycle restore / settlement logic');
   }

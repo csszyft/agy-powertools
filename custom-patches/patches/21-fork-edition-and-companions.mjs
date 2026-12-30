@@ -249,7 +249,7 @@ function patchNativeScopeBridgeOta(text) {
         'scope-bridge-ota-unwrap-orig',
         `        if (typeof fn !== 'function') continue;
         origs[name] = fn;
-        hooks[name] = fn;
+        if (!preserveExisting || typeof hooks[name] !== 'function') hooks[name] = fn;
         tramps[name] = function(...args) {
           const active = hooks[name];
           return (typeof active === 'function' ? active : fn).apply(this, args);
@@ -258,7 +258,7 @@ function patchNativeScopeBridgeOta(text) {
         ${otaHookMarker}
         const rawOrig = typeof globalThis.__agyNativeHookStore?.[name]?.orig === 'function' ? globalThis.__agyNativeHookStore[name].orig : (typeof fn.__agyOrigFn === 'function' ? fn.__agyOrigFn : fn);
         origs[name] = rawOrig;
-        hooks[name] = rawOrig;
+        if (!preserveExisting || typeof hooks[name] !== 'function') hooks[name] = rawOrig;
         tramps[name] = function(...args) {
           const active = hooks[name];
           return (typeof active === 'function' ? active : rawOrig).apply(this, args);
