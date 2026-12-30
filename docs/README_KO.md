@@ -334,6 +334,19 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 
 ## 변경 이력
 
+### v2.21.0-beta.36
+
+**새 기능**
+- **accounts** 계정 자동 전환에 전환 기준을 추가했습니다. 2%~20% 남았을 때 미리 전환할 수 있으며 기본값은 그대로 모두 사용한 뒤 전환입니다. 설정하면 대화가 끝날 때 실시간 할당량을 확인합니다
+- **plugins** 동반 플러그인 목록에 Mobile Web(휴대폰 브라우저로 컴퓨터의 Antigravity 사용)과 ZMemory(Markdown으로 프로젝트 기억 저장)를 추가했습니다 (PR #863, PR #931)
+
+**버그 수정**
+- **ssh** SSH 연결이 느리고 요청 기록이 많을 때 개요와 요청이 계속 로드되거나 시간 초과되던 문제를 수정했습니다 (PR #941)
+- **context** 다른 컴퓨터의 대화를 볼 때 컨텍스트 분류가 표시되지 않고 속도가 이전 요청에 머물 수 있던 문제를 수정했습니다 (#936)
+- **sidebar** 사이드바 대화에 마우스를 올리면 미리보기 카드 뒤에 기본 카드가 잠깐 보이던 문제를 수정했습니다 (#938)
+- **requests** 일부 언어에서 요청 표의 글자가 겹치던 문제를 수정했습니다 (#939, PR #940)
+- **files** 셀에 줄바꿈이 있는 CSV를 미리 볼 때 열이 잘못 나뉠 수 있던 문제를 수정했습니다 (PR #935)
+
 ### v2.21.0-beta.35
 
 **새 기능**
@@ -368,6 +381,9 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 - **subagents** Kimi K3, GLM-5.4, MiniMax M4, Qwen4의 컨텍스트 길이가 너무 작게 표시되고 너무 일찍 압축될 수 있는 문제 수정 (#912)
 - **subagents** 컴패니언 플러그인이 느리게 시작될 때 해당 서브에이전트 모델 목록을 불러오지 못하는 문제 수정 (#909)
 
+<details>
+<summary>v2.21.0-beta.33 / v2.20.0</summary>
+
 ### v2.21.0-beta.33
 
 **새 기능**
@@ -376,9 +392,6 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 
 **버그 수정**
 - **quota** 요금제 할당량 변화 차트에서 할당량이 일찍 초기화된 뒤 이전 주기의 날짜와 순서가 잘못 표시되는 문제 수정
-
-<details>
-<summary>v2.21.0-beta.32 / v2.20.0</summary>
 
 ### v2.21.0-beta.32
 

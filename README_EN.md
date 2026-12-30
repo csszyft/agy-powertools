@@ -334,6 +334,19 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.36
+
+**Features**
+- **accounts** Automatic account switching has a new threshold, so it can switch early with 2% to 20% left. By default it still waits until the quota runs out. With a threshold set, the live quota is checked when a conversation finishes
+- **plugins** Add Mobile Web (use Antigravity on your computer from a phone browser) and ZMemory (project memory in Markdown files) to the companion plugin directory (PR #863, PR #931)
+
+**Bug Fixes**
+- **ssh** Fix Overview and Requests loading forever or timing out over a slow SSH connection with a long request history (PR #941)
+- **context** Fix missing context categories, and a speed reading that could stay on an old request, when viewing a conversation on another computer (#936)
+- **sidebar** Fix Antigravity’s own card briefly showing behind the hover card in the sidebar (#938)
+- **requests** Fix overlapping text in the Requests table in some languages (#939, PR #940)
+- **files** Fix CSV previews splitting columns incorrectly when a cell contains line breaks (PR #935)
+
 ### v2.21.0-beta.35
 
 **Features**
@@ -368,6 +381,9 @@ The extensions below are maintained and published independently by community aut
 - **subagents** Fix the context length of Kimi K3, GLM-5.4, MiniMax M4 and Qwen4 shown too small, which could also compact the conversation too early (#912)
 - **subagents** Fix subagent models from a companion plugin not loading when the plugin starts slowly (#909)
 
+<details>
+<summary>v2.21.0-beta.33 / v2.20.0</summary>
+
 ### v2.21.0-beta.33
 
 **Features**
@@ -376,9 +392,6 @@ The extensions below are maintained and published independently by community aut
 
 **Bug Fixes**
 - **quota** Fix the wrong date and order of the previous cycle in the "Plan quota history" chart after an early quota reset
-
-<details>
-<summary>v2.21.0-beta.32 / v2.20.0</summary>
 
 ### v2.21.0-beta.32
 

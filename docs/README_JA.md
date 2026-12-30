@@ -334,6 +334,19 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 
 ## 変更履歴
 
+### v2.21.0-beta.36
+
+**新機能**
+- **accounts** アカウントの自動切り替えに「しきい値」を追加。残り 2% から 20% で早めに切り替えられます。既定では従来どおり使い切ってから切り替えます。設定すると、会話の終了時に最新のクォータを確認します
+- **plugins** コンパニオンプラグイン一覧に Mobile Web（スマートフォンのブラウザーから PC の Antigravity を操作）と ZMemory（Markdown でプロジェクトの記憶を保存）を追加 (PR #863, PR #931)
+
+**不具合修正**
+- **ssh** SSH 接続が遅くリクエスト履歴が多いとき、概要とリクエストの読み込みが終わらない、またはタイムアウトする問題を修正 (PR #941)
+- **context** 別のコンピューターの会話を表示すると、コンテキストの内訳が表示されず、速度が古いリクエストのままになることがある問題を修正 (#936)
+- **sidebar** サイドバーの会話にカーソルを合わせると、ホバーカードの後ろに標準のカードが一瞬見える問題を修正 (#938)
+- **requests** 一部の言語で、リクエスト一覧の文字が重なる問題を修正 (#939, PR #940)
+- **files** セル内に改行がある CSV をプレビューすると、列が正しく分割されないことがある問題を修正 (PR #935)
+
 ### v2.21.0-beta.35
 
 **新機能**
@@ -368,6 +381,9 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 - **subagents** Kimi K3、GLM-5.4、MiniMax M4、Qwen4 のコンテキスト長が小さく表示され、早すぎる圧縮が起こることがある問題を修正 (#912)
 - **subagents** コンパニオンプラグインの起動が遅いと、そのサブエージェントのモデル一覧を読み込めない問題を修正 (#909)
 
+<details>
+<summary>v2.21.0-beta.33 / v2.20.0</summary>
+
 ### v2.21.0-beta.33
 
 **新機能**
@@ -376,9 +392,6 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 
 **不具合修正**
 - **quota** プランのクォータ推移グラフで、クォータが早めにリセットされた後、前の周期の日付と順序が正しく表示されない問題を修正
-
-<details>
-<summary>v2.21.0-beta.32 / v2.20.0</summary>
 
 ### v2.21.0-beta.32
 

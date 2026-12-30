@@ -334,6 +334,19 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 ## Registro de alterações
 
+### v2.21.0-beta.36
+
+**Novidades**
+- **accounts** A troca automática de conta tem um novo limite para trocar antes, com 2% a 20% restantes. Por padrão, ela ainda espera a cota acabar. Com um limite definido, a cota real é consultada quando uma conversa termina
+- **plugins** Mobile Web (usar o Antigravity do computador pelo navegador do celular) e ZMemory (memória do projeto em Markdown) adicionados ao diretório de plugins complementares (PR #863, PR #931)
+
+**Correções**
+- **ssh** Corrigidos a visão geral e as solicitações que carregavam sem parar ou expiravam em conexões SSH lentas com histórico longo (PR #941)
+- **context** Corrigidas as categorias de contexto ausentes e a velocidade que podia ficar em uma solicitação antiga ao ver uma conversa de outro computador (#936)
+- **sidebar** Corrigido o cartão do próprio Antigravity que aparecia por um instante atrás do cartão da barra lateral (#938)
+- **requests** Corrigidos os textos sobrepostos na tabela de solicitações em alguns idiomas (#939, PR #940)
+- **files** Corrigida a prévia de CSV que separava colunas incorretamente quando uma célula tinha quebras de linha (PR #935)
+
 ### v2.21.0-beta.35
 
 **Novidades**
@@ -368,6 +381,9 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 - **subagents** Corrigido o tamanho de contexto pequeno demais do Kimi K3, GLM-5.4, MiniMax M4 e Qwen4, que também podia compactar a conversa cedo demais (#912)
 - **subagents** Corrigida a lista de modelos de subagentes de um plugin complementar que não carregava quando ele demora a iniciar (#909)
 
+<details>
+<summary>v2.21.0-beta.33 / v2.20.0</summary>
+
 ### v2.21.0-beta.33
 
 **Novidades**
@@ -376,9 +392,6 @@ As extensões abaixo são mantidas e publicadas de forma independente por autore
 
 **Correções**
 - **quota** Corrigidas a data e a ordem incorretas do ciclo anterior no gráfico de histórico da cota após uma redefinição antecipada
-
-<details>
-<summary>v2.21.0-beta.32 / v2.20.0</summary>
 
 ### v2.21.0-beta.32
 

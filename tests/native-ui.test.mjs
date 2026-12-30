@@ -17396,7 +17396,7 @@ test('Issue #254: ComposerHalo renders subtle closed full-perimeter track behind
 });
 
 test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and depletion auto-switch across any, gemini, claude, and active modes', async t => {
-  async function createHarness({ autoSwitchQuotaGroup = 'any', model = 'Gemini 4 Neon', geminiFrac = 0.8, claudeFrac = 0.8, holdCandidate = false } = {}) {
+  async function createHarness({ autoSwitchQuotaGroup = 'any', autoSwitchThreshold = 0, model = 'Gemini 4 Neon', geminiFrac = 0.8, claudeFrac = 0.8, holdCandidate = false } = {}) {
     const p = page(true);
     p.context.location.pathname = '/c/conv-qgroup';
     const intervals = new Map();
@@ -17416,7 +17416,8 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
     const switchCalls = [];
     let replyToCandidate;
     let env;
-    const options = { enabled: true, multiAccount: true, autoSwitchAccount: true, autoSwitchQuotaGroup };
+    const options = { enabled: true, multiAccount: true, autoSwitchAccount: true, autoSwitchQuotaGroup, autoSwitchThreshold };
+    const minFractions = [];
     const cand = { id: 'acct-b', email: 'bob@example.com', name: 'Bob', hasCredential: true, disabled: false, groups: [] };
     const accounts = { activeId: 'acct-a', accounts: [{ id: 'acct-a', email: 'alice@example.com', hasCredential: true }, cand] };
     p.context.Date = class extends Date {
@@ -17448,6 +17449,7 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
         else if (req.method === 'accounts.list' || req.method === 'accounts.syncActive') p.context.__agyPowertoolsReceive(req.id, accounts);
         else if (req.method === 'accounts.autoSwitchCandidate') {
           candidateCalls.push({ depletedGroupKey: req.depletedGroupKey, activeModel: req.activeModel, autoSwitchQuotaGroup: req.autoSwitchQuotaGroup });
+          minFractions.push(req.minFraction);
           const reply = () => p.context.__agyPowertoolsReceive(req.id, { candidate: cand, candidates: [cand], cooldownRemainingMs: 0 });
           if (holdCandidate) replyToCandidate = reply;
           else reply();
@@ -17476,6 +17478,7 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
     return {
       quotaCalls,
       candidateCalls,
+      minFractions,
       switchCalls,
       tick,
       banner: () => p.nodes.find(node => node.dataset.testid === 'agy-autoswitch-banner' && node.isConnected),
@@ -17485,6 +17488,7 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
       setMode: mode => env.change({ autoSwitchQuotaGroup: mode }),
       setEnabled: value => env.change({ autoSwitchAccount: value }),
       setRunning: ids => { p.context.__agyNativeAdapter.runningConversationIds = () => ids; },
+      texts: () => p.nodes.map(node => String(node.textContent || '')),
       clickCancel: () => p.nodes.findLast(node => node.dataset.testid === 'agy-autoswitch-cancel').onclick(),
       waiting: () => p.nodes.find(node => node.dataset.testid === 'agy-autoswitch-waiting' && node.isConnected),
       async releaseCandidate() {
@@ -17614,6 +17618,43 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
     const accountB = await createHarness({ autoSwitchQuotaGroup: 'active', model, geminiFrac: 0.8, claudeFrac: 0 });
     assert.deepEqual(accountA.candidateCalls, [{ depletedGroupKey: 'gemini', activeModel: model, autoSwitchQuotaGroup: 'active' }]);
     assert.deepEqual(accountB.candidateCalls, []);
+  });
+
+  await t.test('a threshold switches before the quota runs out, using a live reading taken after the turn', async () => {
+    const forced = h => h.quotaCalls.filter(call => call.forceRefresh === true).length;
+    const turn = async (h, gemini) => {
+      await h.tick(1000, true);
+      h.setQuotas({ gemini });
+      await h.tick(1000, false);
+    };
+    const early = await createHarness({ autoSwitchThreshold: 10, geminiFrac: 0.25, claudeFrac: 0.9 });
+    assert.deepEqual(early.candidateCalls, []);
+    await turn(early, 0.12);
+    assert.equal(forced(early), 1, 'the first turn that ends near the threshold asks for the live quota');
+    assert.deepEqual(early.candidateCalls, []);
+    await early.tick(61_000);
+    await turn(early, 0.09);
+    assert.equal(forced(early), 2, 'the next check does not wait five minutes');
+    assert.equal(early.candidateCalls.length, 1);
+    assert.deepEqual(early.minFractions, [0.1], 'the next account must be above the threshold as well');
+    assert.ok(early.texts().some(value => /不足 10%|10% or less/.test(value)));
+    for (let i = 0; i < 6; i++) early.countdownTick();
+    await early.flush();
+    assert.equal(early.switchCalls.length, 1);
+
+    // An empty quota accepts any account that still has some left.
+    const empty = await createHarness({ autoSwitchThreshold: 20, geminiFrac: 0, claudeFrac: 0.9 });
+    assert.deepEqual(empty.minFractions, [0.05]);
+
+    // Plenty of quota needs no live query, and without a threshold nothing changes.
+    const plenty = await createHarness({ autoSwitchThreshold: 10, geminiFrac: 0.8, claudeFrac: 0.9 });
+    await turn(plenty, 0.7);
+    assert.equal(forced(plenty), 0);
+    const standard = await createHarness({ geminiFrac: 0.25, claudeFrac: 0.9 });
+    await turn(standard, 0.04);
+    await standard.tick(61_000);
+    assert.equal(forced(standard), 0);
+    assert.deepEqual(standard.candidateCalls, []);
   });
 
   await t.test('Issue #833: a turn refused for quota switches accounts although a little quota is still reported', async () => {

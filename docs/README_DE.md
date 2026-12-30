@@ -334,6 +334,19 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.36
+
+**Neue Funktionen**
+- **accounts** Der automatische Kontowechsel hat jetzt eine Schwelle und kann bei 2 % bis 20 % Rest früher wechseln. Standardmäßig wartet er weiterhin, bis das Kontingent aufgebraucht ist. Mit Schwelle wird das aktuelle Kontingent am Ende einer Unterhaltung geprüft
+- **plugins** Mobile Web (Antigravity auf dem Computer im Smartphone-Browser bedienen) und ZMemory (Projektgedächtnis in Markdown-Dateien) im Verzeichnis der Begleit-Plugins ergänzt (PR #863, PR #931)
+
+**Fehlerbehebungen**
+- **ssh** Behoben, dass Übersicht und Anfragen bei langsamer SSH-Verbindung und langem Verlauf endlos luden oder abbrachen (PR #941)
+- **context** Behoben, dass bei Unterhaltungen auf einem anderen Computer die Kontextkategorien fehlten und die Geschwindigkeit bei einer alten Anfrage stehen bleiben konnte (#936)
+- **sidebar** Behoben, dass die Antigravity-eigene Karte kurz hinter der Vorschaukarte in der Seitenleiste zu sehen war (#938)
+- **requests** Überlappende Texte in der Anfragetabelle in einigen Sprachen behoben (#939, PR #940)
+- **files** Behoben, dass CSV-Vorschauen Spalten falsch trennten, wenn eine Zelle Zeilenumbrüche enthält (PR #935)
+
 ### v2.21.0-beta.35
 
 **Neue Funktionen**
@@ -368,6 +381,9 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **subagents** Zu klein angezeigte Kontextlänge von Kimi K3, GLM-5.4, MiniMax M4 und Qwen4 behoben, die auch zu früher Komprimierung führen konnte (#912)
 - **subagents** Behoben, dass die Subagent-Modelle eines Begleit-Plugins nicht geladen wurden, wenn das Plugin langsam startet (#909)
 
+<details>
+<summary>v2.21.0-beta.33 / v2.20.0</summary>
+
 ### v2.21.0-beta.33
 
 **Neue Funktionen**
@@ -376,9 +392,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 **Fehlerbehebungen**
 - **quota** Falsches Datum und falsche Reihenfolge des vorherigen Zyklus im Diagramm zum Kontingentverlauf nach einem vorzeitigen Kontingent-Reset behoben
-
-<details>
-<summary>v2.21.0-beta.32 / v2.20.0</summary>
 
 ### v2.21.0-beta.32
 

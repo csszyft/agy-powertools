@@ -2019,6 +2019,22 @@ test('Issue #228: externalWorkerEffort defaults safely, stays portable, syncs ex
   }
 });
 
+test('autoSwitchThreshold defaults to switching when the quota runs out and only accepts the listed values', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-autoswitch-threshold-'));
+  try {
+    const store = createSettingsStore(dir);
+    assert.equal(store.get().autoSwitchThreshold, 0);
+    assert.equal(NON_PORTABLE_SETTING_KEYS.has('autoSwitchThreshold'), true);
+    for (const value of [5, 20, 0]) {
+      store.set({ autoSwitchThreshold: value });
+      assert.equal(createSettingsStore(dir).get().autoSwitchThreshold, value);
+    }
+    for (const bad of [3, -5, 100, '5', true, null, NaN]) assert.throws(() => store.set({ autoSwitchThreshold: bad }), /设置/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Issue #250: autoSwitchQuotaGroup defaults to any, validates any|active|gemini|claude, and stays non-portable alongside autoSwitchAccount', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-autoswitch-quota-group-'));
   try {

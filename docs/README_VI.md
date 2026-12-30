@@ -334,6 +334,19 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 ## Lịch sử phiên bản
 
+### v2.21.0-beta.36
+
+**Tính năng mới**
+- **accounts** Tự động chuyển tài khoản có thêm ngưỡng, có thể chuyển sớm khi còn 2% đến 20%. Mặc định vẫn chờ đến khi dùng hết. Khi đặt ngưỡng, hạn mức thực tế được kiểm tra khi cuộc trò chuyện kết thúc
+- **plugins** Thêm vào danh mục plugin đồng hành Mobile Web (dùng Antigravity trên máy tính từ trình duyệt điện thoại) và ZMemory (lưu bộ nhớ dự án bằng Markdown) (PR #863, PR #931)
+
+**Sửa lỗi**
+- **ssh** Sửa lỗi trang tổng quan và yêu cầu tải mãi hoặc hết thời gian khi kết nối SSH chậm và lịch sử yêu cầu dài (PR #941)
+- **context** Sửa lỗi thiếu phân loại ngữ cảnh và tốc độ có thể dừng ở yêu cầu cũ khi xem cuộc trò chuyện trên máy tính khác (#936)
+- **sidebar** Sửa lỗi thẻ gốc của Antigravity hiện ra thoáng qua phía sau thẻ xem trước ở thanh bên (#938)
+- **requests** Sửa lỗi chữ chồng lên nhau trong bảng yêu cầu ở một số ngôn ngữ (#939, PR #940)
+- **files** Sửa lỗi xem trước CSV chia cột sai khi trong ô có xuống dòng (PR #935)
+
 ### v2.21.0-beta.35
 
 **Tính năng mới**
@@ -368,6 +381,9 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 - **subagents** Sửa lỗi độ dài ngữ cảnh của Kimi K3, GLM-5.4, MiniMax M4 và Qwen4 hiển thị quá nhỏ và có thể bị nén quá sớm (#912)
 - **subagents** Sửa lỗi không tải được danh sách mô hình tác tử phụ của plugin đồng hành khi plugin khởi động chậm (#909)
 
+<details>
+<summary>v2.21.0-beta.33 / v2.20.0</summary>
+
 ### v2.21.0-beta.33
 
 **Tính năng mới**
@@ -376,9 +392,6 @@ Các tiện ích dưới đây do tác giả cộng đồng duy trì và phát h
 
 **Sửa lỗi**
 - **quota** Sửa lỗi ngày và thứ tự của chu kỳ trước hiển thị sai trong biểu đồ thay đổi hạn mức sau khi hạn mức được đặt lại sớm
-
-<details>
-<summary>v2.21.0-beta.32 / v2.20.0</summary>
 
 ### v2.21.0-beta.32
 

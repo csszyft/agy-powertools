@@ -334,6 +334,19 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 ## Sürüm Notları
 
+### v2.21.0-beta.36
+
+**Yeni Özellikler**
+- **accounts** Otomatik hesap geçişine eşik eklendi; kalan kota %2 ile %20 arasındayken erken geçiş yapılabilir. Varsayılan olarak yine kotanın tükenmesi beklenir. Eşik ayarlanırsa güncel kota, konuşma bittiğinde denetlenir
+- **plugins** Yardımcı eklenti dizinine Mobile Web (bilgisayardaki Antigravity’yi telefon tarayıcısından kullanma) ve ZMemory (Markdown ile proje belleği) eklendi (PR #863, PR #931)
+
+**Hata Düzeltmeleri**
+- **ssh** Yavaş SSH bağlantısında ve uzun istek geçmişinde genel bakış ile isteklerin sürekli yüklenmesi veya zaman aşımına uğraması düzeltildi (PR #941)
+- **context** Başka bir bilgisayardaki konuşmada bağlam kategorilerinin görünmemesi ve hızın eski bir istekte kalabilmesi düzeltildi (#936)
+- **sidebar** Kenar çubuğundaki önizleme kartının arkasında Antigravity’nin kendi kartının kısa süre görünmesi düzeltildi (#938)
+- **requests** Bazı dillerde istek tablosundaki metinlerin üst üste binmesi düzeltildi (#939, PR #940)
+- **files** Hücrede satır sonu olduğunda CSV önizlemesinin sütunları yanlış ayırması düzeltildi (PR #935)
+
 ### v2.21.0-beta.35
 
 **Yeni Özellikler**
@@ -368,6 +381,9 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 - **subagents** Kimi K3, GLM-5.4, MiniMax M4 ve Qwen4 için bağlam uzunluğunun çok küçük gösterilmesi ve konuşmanın erken sıkıştırılabilmesi düzeltildi (#912)
 - **subagents** Yardımcı eklenti yavaş başladığında alt ajan modellerinin yüklenmemesi düzeltildi (#909)
 
+<details>
+<summary>v2.21.0-beta.33 / v2.20.0</summary>
+
 ### v2.21.0-beta.33
 
 **Yeni Özellikler**
@@ -376,9 +392,6 @@ Aşağıdaki uzantılar topluluk yazarları tarafından bağımsız olarak geli�
 
 **Hata Düzeltmeleri**
 - **quota** Kota erken sıfırlandıktan sonra plan kotası geçmişi grafiğinde önceki döngünün tarihinin ve sırasının yanlış gösterilmesi düzeltildi
-
-<details>
-<summary>v2.21.0-beta.32 / v2.20.0</summary>
 
 ### v2.21.0-beta.32
 

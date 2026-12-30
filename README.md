@@ -334,6 +334,19 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 
 ## 更新日志
 
+### v2.21.0-beta.36
+
+**新功能**
+- **accounts** 自动切号新增「切号阈值」，可以在剩余 2% 到 20% 时提前切换；默认仍是用完再切。设置后会在对话结束时查询一次实时额度
+- **plugins** 伴生插件目录新增 Mobile Web（用手机浏览器操作电脑上的 Antigravity）和 ZMemory（用 Markdown 保存项目记忆） (PR #863, PR #931)
+
+**问题修复**
+- **ssh** 修复 SSH 连接较慢且历史请求较多时，概览和请求事件一直加载或超时的问题 (PR #941)
+- **context** 修复查看另一台电脑上的对话时，上下文不显示分类明细，以及速度可能停在旧请求的问题 (#936)
+- **sidebar** 修复鼠标停在侧栏对话上时，悬浮卡片后面短暂露出原版卡片的问题 (#938)
+- **requests** 修复部分语言下，请求事件表格的文字互相重叠的问题 (#939, PR #940)
+- **files** 修复预览 CSV 时，单元格内有换行可能导致分列错误的问题 (PR #935)
+
 ### v2.21.0-beta.35
 
 **新功能**
@@ -368,6 +381,9 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 - **subagents** 修复 Kimi K3、GLM-5.4、MiniMax M4 和 Qwen4 的上下文长度被显示得过小，并可能过早压缩的问题 (#912)
 - **subagents** 修复伴生插件启动较慢时，它的子智能体模型列表无法加载的问题 (#909)
 
+<details>
+<summary>v2.21.0-beta.33 / v2.20.0</summary>
+
 ### v2.21.0-beta.33
 
 **新功能**
@@ -376,9 +392,6 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 
 **问题修复**
 - **quota** 修复「套餐额度变化」图表中，额度提前重置后，上一周期的日期和先后顺序显示错误的问题
-
-<details>
-<summary>v2.21.0-beta.32 / v2.20.0</summary>
 
 ### v2.21.0-beta.32
 

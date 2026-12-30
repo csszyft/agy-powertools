@@ -74,6 +74,17 @@ test('ordinary observations cannot overwrite a newer identity or backdated switc
   assert.equal(tracker.timeline().length, 3);
 });
 
+test('switching early only picks accounts that stay above the threshold', async () => {
+  const { autoSwitchMinFraction } = await import('../lib/account-helpers.mjs');
+  assert.deepEqual([undefined, null, '0.1', NaN, 0, 0.02, 0.05, 0.15, 0.9].map(autoSwitchMinFraction), [0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.15, 0.2]);
+  const now = 1_795_700_000_000;
+  const acct = (id, fraction) => ({ id, hasCredential: true, tier: { name: 'Google AI Pro' }, groups: [{ displayName: 'Gemini Models', buckets: [
+    { bucketId: 'gemini-5h', window: '5h', remainingFraction: fraction, resetTimeMs: now + 3600_000 }] }] });
+  const pick = value => rankAutoSwitchCandidates([acct('low', 0.12), acct('high', 0.6)], 'active', 'gemini', now, autoSwitchMinFraction(value)).map(item => item.acct.id);
+  assert.deepEqual(pick(0.05), ['high', 'low']);
+  assert.deepEqual(pick(0.15), ['high']);
+});
+
 test('automatic switching picks the account with the most quota left, counting the week and the plan', async () => {
   const { planQuotaWeight } = await import('../lib/dashboard.mjs');
   const now = 1_795_700_000_000;
