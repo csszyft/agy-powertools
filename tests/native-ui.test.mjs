@@ -17396,7 +17396,7 @@ test('Issue #254: ComposerHalo renders subtle closed full-perimeter track behind
 });
 
 test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and depletion auto-switch across any, gemini, claude, and active modes', async t => {
-  async function createHarness({ autoSwitchQuotaGroup = 'any', autoSwitchThreshold = 0, model = 'Gemini 4 Neon', geminiFrac = 0.8, claudeFrac = 0.8, holdCandidate = false } = {}) {
+  async function createHarness({ autoSwitchQuotaGroup = 'any', autoSwitchThreshold = 0, autoSwitchForce = false, model = 'Gemini 4 Neon', geminiFrac = 0.8, claudeFrac = 0.8, holdCandidate = false } = {}) {
     const p = page(true);
     p.context.location.pathname = '/c/conv-qgroup';
     const intervals = new Map();
@@ -17416,7 +17416,7 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
     const switchCalls = [];
     let replyToCandidate;
     let env;
-    const options = { enabled: true, multiAccount: true, autoSwitchAccount: true, autoSwitchQuotaGroup, autoSwitchThreshold };
+    const options = { enabled: true, multiAccount: true, autoSwitchAccount: true, autoSwitchQuotaGroup, autoSwitchThreshold, autoSwitchForce };
     const minFractions = [];
     const cand = { id: 'acct-b', email: 'bob@example.com', name: 'Bob', hasCredential: true, disabled: false, groups: [] };
     const accounts = { activeId: 'acct-a', accounts: [{ id: 'acct-a', email: 'alice@example.com', hasCredential: true }, cand] };
@@ -17487,6 +17487,7 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
       refreshQuotas: () => env.refreshAccountQuotas(),
       setMode: mode => env.change({ autoSwitchQuotaGroup: mode }),
       setEnabled: value => env.change({ autoSwitchAccount: value }),
+      setForce: value => env.change({ autoSwitchForce: value }),
       setRunning: ids => { p.context.__agyNativeAdapter.runningConversationIds = () => ids; },
       texts: () => p.nodes.map(node => String(node.textContent || '')),
       clickCancel: () => p.nodes.findLast(node => node.dataset.testid === 'agy-autoswitch-cancel').onclick(),
@@ -17655,6 +17656,54 @@ test('Issue #250: autoSwitchQuotaGroup filters both 5% forced verification and d
     await standard.tick(61_000);
     assert.equal(forced(standard), 0);
     assert.deepEqual(standard.candidateCalls, []);
+  });
+
+  await t.test('Issue #951: with autoSwitchForce on, a switch does not wait for running conversations', async () => {
+    const forced = h => h.quotaCalls.filter(call => call.forceRefresh === true).length;
+    const note = /有任务正在运行，切换会中断它们|Tasks are still running/;
+    const force = await createHarness({ autoSwitchThreshold: 10, autoSwitchForce: true, geminiFrac: 0.8, claudeFrac: 0.9 });
+    force.setRunning(['swarm-worker']);
+    await force.tick(1000, true);
+    assert.equal(forced(force), 1, 'the live quota is read while tasks run');
+    await force.tick(61_000, true);
+    assert.equal(forced(force), 1, 'plenty of quota is checked every five minutes only');
+    force.setQuotas({ gemini: 0.2 });
+    await force.tick(240_000, true);
+    assert.equal(forced(force), 2);
+    await force.tick(30_000, true);
+    assert.equal(forced(force), 2, 'never more than once a minute');
+    assert.equal(force.banner(), undefined);
+    force.setQuotas({ gemini: 0.08 });
+    await force.tick(31_000, true);
+    assert.equal(forced(force), 3);
+    assert.ok(force.banner(), 'the countdown starts although a worker still runs');
+    assert.ok(force.texts().some(value => note.test(value)));
+    for (let i = 0; i < 6; i++) force.countdownTick();
+    await force.flush();
+    assert.equal(force.switchCalls.length, 1);
+    assert.equal(force.waiting(), undefined);
+
+    // Off by default: the same situation waits and reads nothing extra.
+    const wait = await createHarness({ autoSwitchThreshold: 10, geminiFrac: 0.8, claudeFrac: 0.9 });
+    wait.setRunning(['swarm-worker']);
+    await wait.tick(1000, true);
+    wait.setQuotas({ gemini: 0.08 });
+    await wait.tick(301_000, true);
+    assert.equal(forced(wait), 0);
+    assert.equal(wait.banner(), undefined);
+    assert.equal(wait.switchCalls.length, 0);
+
+    // Turning it on while a switch is waiting continues that switch.
+    await wait.tick(2000);
+    assert.ok(wait.waiting());
+    await wait.setForce(true);
+    await wait.tick(2000);
+    assert.equal(wait.waiting(), undefined);
+    assert.ok(wait.banner());
+    wait.clickCancel();
+    await wait.tick(61_000);
+    assert.equal(wait.banner(), undefined, 'a canceled switch does not come back');
+    assert.equal(wait.switchCalls.length, 0);
   });
 
   await t.test('Issue #833: a turn refused for quota switches accounts although a little quota is still reported', async () => {
@@ -26516,4 +26565,486 @@ test('Issue #919: /powertools fullscreen round-trip restores docked panel and op
   } finally {
     h.dispose();
   }
+});
+
+test('unfocused finished chats establish finish baseline without premature clear, transition immediately to read on remote view, and drop without retaining when archived or killed', async () => {
+  const p = page(true);
+  p.context.location.pathname = '/c/conv-blur-settled';
+  let focused = true;
+  p.document.title = 'Antigravity';
+  p.document.hasFocus = () => focused;
+  const winListeners = new Map();
+  const addTo = (map, type, fn) => { if (!map.has(type)) map.set(type, []); map.get(type).push(fn); };
+  p.context.window = { addEventListener: (type, fn) => addTo(winListeners, type, fn) };
+
+  vm.runInContext(readFileSync(new URL('../lib/native-sidebar-monitor.js', import.meta.url), 'utf8'), p.context);
+  const realFactory = p.context.__agySidebarMonitor;
+  let realMonitor = null;
+  let monitorEnv = null;
+  const notedIds = [];
+  let syncCalls = 0;
+  let lastSyncedItems = [];
+  p.context.__agySidebarMonitor = env => {
+    monitorEnv = env;
+    realMonitor = realFactory(env);
+    const origNote = realMonitor.noteViewedFinished;
+    realMonitor.noteViewedFinished = id => {
+      notedIds.push(id);
+      return origNote(id);
+    };
+    const origSync = realMonitor.sync;
+    realMonitor.sync = (...args) => {
+      syncCalls++;
+      const res = origSync(...args);
+      lastSyncedItems = realMonitor.getGroupItems();
+      return res;
+    };
+    return realMonitor;
+  };
+
+  let activeConv = 'conv-blur-settled';
+  let execStatus = 2;
+  let summaryRunning = true;
+  let summaries = {
+    'conv-blur-settled': {
+      status: 2,
+      summary: 'Blur Settled',
+      lastModifiedTime: { seconds: 300 },
+      annotations: { lastUserViewTime: { seconds: 300 } }
+    }
+  };
+  const cacheByKind = new Map();
+  const storeListeners = new Set();
+  const emitStore = () => {
+    for (const fn of [...storeListeners]) fn();
+  };
+
+  p.context.__agyNativeAdapter.store = () => ({ getState: () => ({ trajectorySummaries: { summaries } }) });
+  p.context.__agyNativeAdapter.subscribeStore = fn => {
+    storeListeners.add(fn);
+    return () => storeListeners.delete(fn);
+  };
+  p.context.__agyNativeAdapter.sidebarCacheState = kind => {
+    const nextSig = `${activeConv}|${summaryRunning}|${JSON.stringify(summaries)}`;
+    const prev = cacheByKind.get(kind);
+    if (prev && prev.sig === nextSig) return prev.token;
+    const next = { sig: nextSig, token: {} };
+    cacheByKind.set(kind, next);
+    return next.token;
+  };
+  p.context.__agyNativeAdapter.executionState = cid => ({
+    conversationId: cid,
+    status: cid === activeConv ? execStatus : 1,
+    notFullyIdle: cid === activeConv && execStatus === 2
+  });
+  p.context.__agyNativeAdapter.runningConversations = () => (summaryRunning
+    ? [{ id: activeConv, title: summaries[activeConv]?.summary || activeConv, projectId: 'p1', projectName: 'Proj', status: 'running', activeSubagents: 0, stepCount: 2, updatedAtMs: 350000 }]
+    : []);
+  const collectUnread = (activeId, isFocused, extraIds) => {
+    const extraSet = new Set(extraIds || []);
+    const items = [];
+    for (const [id, s] of Object.entries(summaries)) {
+      if (!s || s.killed || s.annotations?.archived) continue;
+      if (summaryRunning && id === activeConv) continue;
+      if (id === activeId && isFocused && !s.annotations?.markedAsUnread) continue;
+      const mod = Number(s.lastModifiedTime?.seconds || 0);
+      const view = Number(s.annotations?.lastUserViewTime?.seconds || 0);
+      const isUnread = Boolean(s.annotations?.markedAsUnread || extraSet.has(id) || (mod > 0 && view > 0 && mod > view));
+      if (isUnread) {
+        items.push({ id, title: s.summary || id, projectId: 'p1', projectName: 'Proj', status: 'unread', activeSubagents: 0, stepCount: 2, updatedAtMs: 350000 });
+      }
+    }
+    return items;
+  };
+  p.context.__agyNativeAdapter.unreadConversations = collectUnread;
+  p.context.__agyNativeAdapter.unreadCount = (activeId, isFocused, extraIds) => collectUnread(activeId, isFocused, extraIds).length;
+  p.context.__agyNativeAdapter.conversationDirectory = () => ({
+    byId: Object.fromEntries(Object.entries(summaries).map(([id, s]) => [id, { id, title: s.summary || id, projectId: 'p1', projectName: 'Proj', archived: Boolean(s.annotations?.archived), updatedAtMs: 350000 }]))
+  });
+
+  let stateRev = 1;
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    queueMicrotask(() => {
+      if (typeof p.context.__agyPowertoolsReceive !== 'function') return;
+      if (req.method === 'settings.get') {
+        p.context.__agyPowertoolsReceive(req.id, { enabled: true, taskbarBadge: true, sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true, sidebarRunningGroupKeepRead: true });
+      } else if (req.method === 'state') {
+        p.context.__agyPowertoolsReceive(req.id, { conversationId: req.conversationId, stateRev: ++stateRev, turns: [] });
+      } else {
+        p.context.__agyPowertoolsReceive(req.id, { ok: true });
+      }
+    });
+  };
+  p.context.__agyInitialSettings = { enabled: true, taskbarBadge: true, sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true, sidebarRunningGroupKeepRead: true };
+  let panelsEnv = null;
+  p.context.__agyNativeAdapter.installPage = () => true;
+  p.context.__agyPanels = env => { panelsEnv = env; return { Page: () => null, Sidebar: () => null, dispose() {} }; };
+
+  vm.runInContext(source, p.context);
+  try {
+    await new Promise(r => setTimeout(r, 30));
+    assert.ok(realMonitor && monitorEnv);
+
+    // Case 1: summary is already status: 1 with lastModifiedTime === lastUserViewTime === 350 on unfocused completion.
+    await panelsEnv.refreshState();
+    focused = false;
+    for (const fn of winListeners.get('blur') || []) fn();
+    execStatus = 1;
+    summaryRunning = false;
+    summaries = {
+      'conv-blur-settled': {
+        status: 1,
+        summary: 'Blur Settled',
+        lastModifiedTime: { seconds: 350 },
+        annotations: { lastUserViewTime: { seconds: 350 } }
+      }
+    };
+    await panelsEnv.refreshState();
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], ['conv-blur-settled'], 'Baseline 350 must prevent immediate clear when completed while unfocused');
+    assert.equal(p.document.title, '(1) Antigravity');
+    assert.equal(realMonitor.getGroupItems().find(i => i.id === 'conv-blur-settled')?.status, 'unread');
+
+    // Re-emitting the same timestamp 350 must not clear the unread entry.
+    emitStore();
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], ['conv-blur-settled']);
+    assert.equal(p.document.title, '(1) Antigravity');
+
+    // Remote view advances lastUserViewTime to 355 and triggers subscribeStore: taskbar badge and monitor group update immediately.
+    const beforeSync1 = syncCalls;
+    summaries = {
+      'conv-blur-settled': {
+        status: 1,
+        summary: 'Blur Settled',
+        lastModifiedTime: { seconds: 350 },
+        annotations: { lastUserViewTime: { seconds: 355 } }
+      }
+    };
+    emitStore();
+    assert.ok(syncCalls > beforeSync1, 'subscribeStore must synchronously trigger sidebarMonitor.sync()');
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], []);
+    assert.equal(p.document.title, 'Antigravity', 'Taskbar badge must clear immediately on remote view');
+    assert.equal(lastSyncedItems.find(i => i.id === 'conv-blur-settled')?.status, 'read', 'Monitor group must immediately retain remote-viewed chat as read');
+    realMonitor.clearRetained('conv-blur-settled');
+
+    // Case 2: summary arrives one frame late (status: 2, viewed=300 -> status: 1, modified=350, viewed=350 -> viewed=355).
+    activeConv = 'conv-blur-delayed';
+    p.context.location.pathname = '/c/conv-blur-delayed';
+    focused = true;
+    execStatus = 2;
+    summaryRunning = true;
+    summaries = {
+      'conv-blur-delayed': {
+        status: 2,
+        summary: 'Blur Delayed',
+        lastModifiedTime: { seconds: 300 },
+        annotations: { lastUserViewTime: { seconds: 300 } }
+      }
+    };
+    await panelsEnv.refreshState();
+    focused = false;
+    for (const fn of winListeners.get('blur') || []) fn();
+    execStatus = 1;
+    // Summary has not yet reached status: 1.
+    await panelsEnv.refreshState();
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], ['conv-blur-delayed']);
+
+    // Next frame settles status: 1 at 350/350: establish baseline without consuming on this frame.
+    summaryRunning = false;
+    summaries = {
+      'conv-blur-delayed': {
+        status: 1,
+        summary: 'Blur Delayed',
+        lastModifiedTime: { seconds: 350 },
+        annotations: { lastUserViewTime: { seconds: 350 } }
+      }
+    };
+    emitStore();
+    realMonitor.sync(true);
+    await panelsEnv.refreshState();
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], ['conv-blur-delayed'], 'Delayed summary settling at 350 must not prematurely clear unread');
+    assert.equal(p.document.title, '(1) Antigravity');
+    assert.equal(realMonitor.getGroupItems().find(i => i.id === 'conv-blur-delayed')?.status, 'unread');
+
+    // Subsequent remote view at 355 clears the badge and transitions immediately to read.
+    const beforeSync2 = syncCalls;
+    summaries = {
+      'conv-blur-delayed': {
+        status: 1,
+        summary: 'Blur Delayed',
+        lastModifiedTime: { seconds: 350 },
+        annotations: { lastUserViewTime: { seconds: 355 } }
+      }
+    };
+    emitStore();
+    assert.ok(syncCalls > beforeSync2, 'subscribeStore must synchronously trigger sidebarMonitor.sync()');
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], []);
+    assert.equal(p.document.title, 'Antigravity');
+    assert.equal(lastSyncedItems.find(i => i.id === 'conv-blur-delayed')?.status, 'read');
+    realMonitor.clearRetained('conv-blur-delayed');
+
+    // Case 3a: remotely archived while unfocused -> clear unread/badge without retaining as read or calling noteViewedFinished.
+    activeConv = 'conv-blur-archived';
+    p.context.location.pathname = '/c/conv-blur-archived';
+    focused = true;
+    execStatus = 2;
+    summaryRunning = true;
+    summaries = {
+      'conv-blur-archived': {
+        status: 2,
+        summary: 'Blur Archived',
+        lastModifiedTime: { seconds: 300 },
+        annotations: { lastUserViewTime: { seconds: 300 } }
+      }
+    };
+    await panelsEnv.refreshState();
+    focused = false;
+    for (const fn of winListeners.get('blur') || []) fn();
+    execStatus = 1;
+    summaryRunning = false;
+    summaries = {
+      'conv-blur-archived': {
+        status: 1,
+        summary: 'Blur Archived',
+        lastModifiedTime: { seconds: 350 },
+        annotations: { lastUserViewTime: { seconds: 350 } }
+      }
+    };
+    await panelsEnv.refreshState();
+    assert.equal(p.document.title, '(1) Antigravity');
+    assert.equal(realMonitor.getGroupItems().find(i => i.id === 'conv-blur-archived')?.status, 'unread');
+
+    const notedBeforeArchive = notedIds.length;
+    const beforeSyncArchive = syncCalls;
+    summaries = {
+      'conv-blur-archived': {
+        status: 1,
+        summary: 'Blur Archived',
+        lastModifiedTime: { seconds: 350 },
+        annotations: { lastUserViewTime: { seconds: 355 }, archived: true }
+      }
+    };
+    emitStore();
+    assert.ok(syncCalls > beforeSyncArchive, 'Archived remote finish must trigger immediate sidebarMonitor.sync()');
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], []);
+    assert.equal(p.document.title, 'Antigravity');
+    assert.equal(notedIds.length, notedBeforeArchive, 'Archived remote finish must not call noteViewedFinished');
+    assert.equal(lastSyncedItems.some(i => i.id === 'conv-blur-archived'), false, 'Archived chat must not be retained as read');
+
+    // Case 3b: remotely killed while unfocused -> clear unread/badge without retaining as read or calling noteViewedFinished.
+    activeConv = 'conv-blur-killed';
+    p.context.location.pathname = '/c/conv-blur-killed';
+    focused = true;
+    execStatus = 2;
+    summaryRunning = true;
+    summaries = {
+      'conv-blur-killed': {
+        status: 2,
+        summary: 'Blur Killed',
+        lastModifiedTime: { seconds: 300 },
+        annotations: { lastUserViewTime: { seconds: 300 } }
+      }
+    };
+    await panelsEnv.refreshState();
+    focused = false;
+    for (const fn of winListeners.get('blur') || []) fn();
+    execStatus = 1;
+    summaryRunning = false;
+    summaries = {
+      'conv-blur-killed': {
+        status: 1,
+        summary: 'Blur Killed',
+        lastModifiedTime: { seconds: 350 },
+        annotations: { lastUserViewTime: { seconds: 350 } }
+      }
+    };
+    await panelsEnv.refreshState();
+    assert.equal(p.document.title, '(1) Antigravity');
+    assert.equal(realMonitor.getGroupItems().find(i => i.id === 'conv-blur-killed')?.status, 'unread');
+
+    const notedBeforeKill = notedIds.length;
+    const beforeSyncKill = syncCalls;
+    summaries = {
+      'conv-blur-killed': {
+        status: 1,
+        killed: true,
+        summary: 'Blur Killed',
+        lastModifiedTime: { seconds: 350 },
+        annotations: { lastUserViewTime: { seconds: 355 } }
+      }
+    };
+    emitStore();
+    assert.ok(syncCalls > beforeSyncKill, 'Killed remote finish must trigger immediate sidebarMonitor.sync()');
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], []);
+    assert.equal(p.document.title, 'Antigravity');
+    assert.equal(notedIds.length, notedBeforeKill, 'Killed remote finish must not call noteViewedFinished');
+    assert.equal(lastSyncedItems.some(i => i.id === 'conv-blur-killed'), false, 'Killed chat must not be retained as read');
+
+    // Case 4: unfocused re-awakening (status: 1 (350/350) -> status: 2 -> status: 1 (400/400) -> 400/405).
+    activeConv = 'conv-blur-reawaken';
+    p.context.location.pathname = '/c/conv-blur-reawaken';
+    focused = true;
+    execStatus = 2;
+    summaryRunning = true;
+    summaries = {
+      'conv-blur-reawaken': {
+        status: 2,
+        summary: 'Blur Reawaken',
+        lastModifiedTime: { seconds: 300 },
+        annotations: { lastUserViewTime: { seconds: 300 } }
+      }
+    };
+    await panelsEnv.refreshState();
+    focused = false;
+    for (const fn of winListeners.get('blur') || []) fn();
+    execStatus = 1;
+    summaryRunning = false;
+    summaries = {
+      'conv-blur-reawaken': {
+        status: 1,
+        summary: 'Blur Reawaken',
+        lastModifiedTime: { seconds: 350 },
+        annotations: { lastUserViewTime: { seconds: 350 } }
+      }
+    };
+    await panelsEnv.refreshState();
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], ['conv-blur-reawaken']);
+    assert.equal(p.document.title, '(1) Antigravity');
+    assert.equal(realMonitor.getGroupItems().find(i => i.id === 'conv-blur-reawaken')?.status, 'unread');
+
+    // Chat wakes up for a second turn while still unfocused (e.g., subagent wake):
+    // first execStatus turns 2 while summaries[id].status still lags at 1; even if store emits mod=400/view=401 while active,
+    // reconciliation must keep settled: false and avoid clearing the badge or calling noteViewedFinished.
+    const notedBeforeReawaken = notedIds.length;
+    execStatus = 2;
+    await panelsEnv.refreshState();
+    summaries = {
+      'conv-blur-reawaken': {
+        status: 1,
+        summary: 'Blur Reawaken',
+        lastModifiedTime: { seconds: 400 },
+        annotations: { lastUserViewTime: { seconds: 401 } }
+      }
+    };
+    emitStore();
+    await panelsEnv.refreshState();
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], ['conv-blur-reawaken'], 'Lagged summary with active execStatus=2 must keep settled=false and not clear unread');
+    assert.equal(p.document.title, '(1) Antigravity');
+    assert.equal(notedIds.length, notedBeforeReawaken, 'Lagged summary while execStatus=2 must not call noteViewedFinished');
+
+    summaryRunning = true;
+    summaries = {
+      'conv-blur-reawaken': {
+        status: 2,
+        summary: 'Blur Reawaken',
+        lastModifiedTime: { seconds: 400 },
+        annotations: { lastUserViewTime: { seconds: 401 } }
+      }
+    };
+    emitStore();
+    await panelsEnv.refreshState();
+
+    execStatus = 1;
+    summaryRunning = false;
+    summaries = {
+      'conv-blur-reawaken': {
+        status: 1,
+        summary: 'Blur Reawaken',
+        lastModifiedTime: { seconds: 402 },
+        annotations: { lastUserViewTime: { seconds: 402 } }
+      }
+    };
+    emitStore();
+    await panelsEnv.refreshState();
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], ['conv-blur-reawaken'], 'Reawakened turn finishing at 402/402 must re-settle baseline without clearing unread');
+    assert.equal(p.document.title, '(1) Antigravity');
+    assert.equal(notedIds.length, notedBeforeReawaken, 'Reawakened turn finishing while unfocused must not call noteViewedFinished');
+    assert.equal(realMonitor.getGroupItems().find(i => i.id === 'conv-blur-reawaken')?.status, 'unread');
+
+    // Remote view advances lastUserViewTime strictly past 402 to 405 -> clears badge and transitions to read.
+    const beforeSyncReawaken = syncCalls;
+    summaries = {
+      'conv-blur-reawaken': {
+        status: 1,
+        summary: 'Blur Reawaken',
+        lastModifiedTime: { seconds: 402 },
+        annotations: { lastUserViewTime: { seconds: 405 } }
+      }
+    };
+    emitStore();
+    assert.ok(syncCalls > beforeSyncReawaken);
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], []);
+    assert.equal(p.document.title, 'Antigravity');
+    assert.equal(lastSyncedItems.find(i => i.id === 'conv-blur-reawaken')?.status, 'read');
+    realMonitor.clearRetained('conv-blur-reawaken');
+
+    // Case 5: late metadata/title writeback advances both modified and unfocused view to 352/352 before remote view at 355.
+    activeConv = 'conv-blur-meta';
+    p.context.location.pathname = '/c/conv-blur-meta';
+    focused = true;
+    execStatus = 2;
+    summaryRunning = true;
+    summaries = {
+      'conv-blur-meta': {
+        status: 2,
+        summary: 'Blur Meta',
+        lastModifiedTime: { seconds: 300 },
+        annotations: { lastUserViewTime: { seconds: 300 } }
+      }
+    };
+    await panelsEnv.refreshState();
+    focused = false;
+    for (const fn of winListeners.get('blur') || []) fn();
+    execStatus = 1;
+    summaryRunning = false;
+    summaries = {
+      'conv-blur-meta': {
+        status: 1,
+        summary: 'Blur Meta',
+        lastModifiedTime: { seconds: 350 },
+        annotations: { lastUserViewTime: { seconds: 350 } }
+      }
+    };
+    await panelsEnv.refreshState();
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], ['conv-blur-meta']);
+    assert.equal(p.document.title, '(1) Antigravity');
+    assert.equal(realMonitor.getGroupItems().find(i => i.id === 'conv-blur-meta')?.status, 'unread');
+
+    // Late writeback pushes both modified and unfocused view to 352/352: raise baseline without clearing badge or switching to read.
+    const notedBeforeMeta = notedIds.length;
+    summaries = {
+      'conv-blur-meta': {
+        status: 1,
+        summary: 'Blur Meta Retitled',
+        lastModifiedTime: { seconds: 352 },
+        annotations: { lastUserViewTime: { seconds: 352 } }
+      }
+    };
+    emitStore();
+    await panelsEnv.refreshState();
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], ['conv-blur-meta'], 'Late metadata writeback at 352/352 must raise baseline without clearing unread');
+    assert.equal(p.document.title, '(1) Antigravity');
+    assert.equal(notedIds.length, notedBeforeMeta, 'Late metadata writeback must not call noteViewedFinished');
+    assert.equal(realMonitor.getGroupItems().find(i => i.id === 'conv-blur-meta')?.status, 'unread');
+
+    // Remote view strictly exceeds 352 at 355 -> clears badge and transitions immediately to read.
+    const beforeSyncMeta = syncCalls;
+    summaries = {
+      'conv-blur-meta': {
+        status: 1,
+        summary: 'Blur Meta Retitled',
+        lastModifiedTime: { seconds: 352 },
+        annotations: { lastUserViewTime: { seconds: 355 } }
+      }
+    };
+    emitStore();
+    assert.ok(syncCalls > beforeSyncMeta);
+    assert.deepEqual([...monitorEnv.unfocusedFinishedIds()], []);
+    assert.equal(p.document.title, 'Antigravity');
+    assert.equal(lastSyncedItems.find(i => i.id === 'conv-blur-meta')?.status, 'read');
+    realMonitor.clearRetained('conv-blur-meta');
+  } finally {
+    p.context.__agyPowertools?.dispose?.();
+  }
+  assert.equal(storeListeners.size, 0, 'dispose() must unsubscribe all store listeners including unfocusedStoreUnsub');
 });

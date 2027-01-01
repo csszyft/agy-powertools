@@ -334,6 +334,19 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.37
+
+**Neue Funktionen**
+- **accounts** Der automatische Kontowechsel kann jetzt erfolgen, ohne auf laufende Aufgaben zu warten. Standardmäßig aus. Wenn aktiviert, wird gewechselt, sobald das Kontingent die Grenze erreicht; laufende Unterhaltungen und Subagenten werden abgebrochen (#951)
+
+**Fehlerbehebungen**
+- **quota** Behoben, dass die Schätzung für 100 % Kontingent nach intensiver Nutzung direkt zu Beginn eines Zyklus bei - blieb (PR #942)
+- **subagents** Behoben, dass die Seitenleiste zu wenige Teilaufgaben anzeigte, während Swarm-Mitglieder auf Hintergrundaufgaben warten (PR #948)
+- **subagents** Behoben, dass das Codex-Subagenten-Panel nach einem Tool-Aufruf denselben Text doppelt anzeigte (#945, PR #946)
+- **sidebar** Behoben, dass über Remote Control im Web angesehene Unterhaltungen aus der Gruppe in der Seitenleiste verschwanden oder ungelesen blieben (PR #949)
+- **requests** Behoben, dass die Anfragetabelle in schmalen Fenstern seitliches Scrollen erforderte (#950)
+- **files** Behoben, dass CSV-Vorschauen den Rest der Datei in eine Zelle setzten, wenn eine Zelle ein Anführungszeichen enthält (PR #944)
+
 ### v2.21.0-beta.36
 
 **Neue Funktionen**
@@ -369,6 +382,9 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **wsl** Behoben, dass beim Öffnen des Ordners einer Datei in WSL immer der Ordner Dokumente geöffnet wurde (#929)
 - **macos** Behoben, dass automatische Neustarts unter macOS und Linux manchmal ein gerade geöffnetes Fenster schlossen (#934)
 
+<details>
+<summary>v2.21.0-beta.34 / v2.20.0</summary>
+
 ### v2.21.0-beta.34
 
 **Neue Funktionen**
@@ -380,9 +396,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **accounts** Behoben, dass das Konto teilweise nicht automatisch gewechselt wurde, wenn die Meldung über das aufgebrauchte Kontingent nicht auf Englisch war
 - **subagents** Zu klein angezeigte Kontextlänge von Kimi K3, GLM-5.4, MiniMax M4 und Qwen4 behoben, die auch zu früher Komprimierung führen konnte (#912)
 - **subagents** Behoben, dass die Subagent-Modelle eines Begleit-Plugins nicht geladen wurden, wenn das Plugin langsam startet (#909)
-
-<details>
-<summary>v2.21.0-beta.33 / v2.20.0</summary>
 
 ### v2.21.0-beta.33
 

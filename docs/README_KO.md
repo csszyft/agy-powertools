@@ -334,6 +334,19 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 
 ## 변경 이력
 
+### v2.21.0-beta.37
+
+**새 기능**
+- **accounts** 계정 자동 전환에 작업이 끝나기를 기다리지 않고 전환하는 옵션을 추가했습니다. 기본값은 꺼짐입니다. 켜면 할당량이 기준에 도달하는 즉시 전환하며, 실행 중인 대화와 하위 에이전트는 중단됩니다 (#951)
+
+**버그 수정**
+- **quota** 새 주기가 시작되자마자 계속 사용하면 100% 할당량 추정치가 -로 남던 문제를 수정했습니다 (PR #942)
+- **subagents** Swarm 구성원이 백그라운드 작업을 기다리는 동안 사이드바의 하위 작업 수가 적게 표시되던 문제를 수정했습니다 (PR #948)
+- **subagents** Codex 하위 에이전트 패널에서 도구 호출 후 같은 글이 두 번 표시되던 문제를 수정했습니다 (#945, PR #946)
+- **sidebar** 웹의 원격 제어에서 본 대화가 사이드바 그룹에서 사라지거나 읽지 않음으로 남던 문제를 수정했습니다 (PR #949)
+- **requests** 창이 좁을 때 요청 표를 가로로 스크롤해야 하던 문제를 수정했습니다 (#950)
+- **files** 셀에 따옴표가 있는 CSV를 미리 볼 때 이후 내용이 한 셀에 몰리던 문제를 수정했습니다 (PR #944)
+
 ### v2.21.0-beta.36
 
 **새 기능**
@@ -369,6 +382,9 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 - **wsl** WSL에서 파일이 있는 폴더를 열면 항상 문서 폴더가 열리던 문제를 수정했습니다 (#929)
 - **macos** macOS와 Linux에서 자동으로 다시 시작할 때 방금 연 창까지 닫힐 수 있던 문제를 수정했습니다 (#934)
 
+<details>
+<summary>v2.21.0-beta.34 / v2.20.0</summary>
+
 ### v2.21.0-beta.34
 
 **새 기능**
@@ -380,9 +396,6 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 - **accounts** 할당량 소진 메시지가 영어가 아닐 때 계정이 자동으로 전환되지 않을 수 있는 문제 수정
 - **subagents** Kimi K3, GLM-5.4, MiniMax M4, Qwen4의 컨텍스트 길이가 너무 작게 표시되고 너무 일찍 압축될 수 있는 문제 수정 (#912)
 - **subagents** 컴패니언 플러그인이 느리게 시작될 때 해당 서브에이전트 모델 목록을 불러오지 못하는 문제 수정 (#909)
-
-<details>
-<summary>v2.21.0-beta.33 / v2.20.0</summary>
 
 ### v2.21.0-beta.33
 

@@ -334,6 +334,19 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 
 ## 変更履歴
 
+### v2.21.0-beta.37
+
+**新機能**
+- **accounts** アカウントの自動切り替えに「タスクの終了を待たずに切り替える」を追加。既定ではオフです。オンにすると、クォータが条件に達した時点で切り替わり、実行中の会話とサブエージェントは中断されます (#951)
+
+**不具合修正**
+- **quota** 新しい周期の開始直後に続けて使うと、100% クォータの推定値が - のままになる問題を修正 (PR #942)
+- **subagents** Swarm メンバーがバックグラウンドタスクを待っている間、サイドバーのサブタスク数が少なく表示される問題を修正 (PR #948)
+- **subagents** Codex サブエージェントのパネルで、ツール呼び出しの後に同じ文章が 2 回表示される問題を修正 (#945, PR #946)
+- **sidebar** Web 版のリモートコントロールで見た会話が、サイドバーのグループから消えたり未読のままになったりする問題を修正 (PR #949)
+- **requests** ウィンドウの幅が狭いと、リクエスト一覧を横にスクロールしないと全体を見られない問題を修正 (#950)
+- **files** セル内に引用符がある CSV をプレビューすると、以降の内容が 1 つのセルにまとまる問題を修正 (PR #944)
+
 ### v2.21.0-beta.36
 
 **新機能**
@@ -369,6 +382,9 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 - **wsl** WSL でファイルの保存先フォルダーを開くと、常に「ドキュメント」が開く問題を修正 (#929)
 - **macos** macOS と Linux の自動再起動で、開いたばかりのウィンドウまで閉じることがある問題を修正 (#934)
 
+<details>
+<summary>v2.21.0-beta.34 / v2.20.0</summary>
+
 ### v2.21.0-beta.34
 
 **新機能**
@@ -380,9 +396,6 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 - **accounts** クォータを使い切ったときのメッセージが英語でない場合、アカウントが自動で切り替わらないことがある問題を修正
 - **subagents** Kimi K3、GLM-5.4、MiniMax M4、Qwen4 のコンテキスト長が小さく表示され、早すぎる圧縮が起こることがある問題を修正 (#912)
 - **subagents** コンパニオンプラグインの起動が遅いと、そのサブエージェントのモデル一覧を読み込めない問題を修正 (#909)
-
-<details>
-<summary>v2.21.0-beta.33 / v2.20.0</summary>
 
 ### v2.21.0-beta.33
 

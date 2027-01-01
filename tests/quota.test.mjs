@@ -1311,3 +1311,209 @@ test('a restore that left the curve is found through the older checkpoints (#885
   }
   closeTo(estimate.estimateUsd, FULL_USD, 0.03, 'after passing the old level');
 });
+
+test('cycle-start delayed-settlement 100% reading does not poison quota estimate and self-heals existing records', t => {
+  const WEEK = 7 * 86_400_000;
+  const FIVE_HOURS = 5 * 3_600_000;
+  const claudeRates = [...RATES, { model: 'claude-sonnet-4-6', input: 3, output: 15, cache: 0.3 }];
+
+  // 1. Brand-new weekly cycle: burst finishes in ~2m, poll 11s later still sees 100%, next poll 1m later sees 50% settled.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-quota-delayed-start-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const tracker = createQuotaTracker(dir);
+    const nominalStart = BASE;
+    const reset = nominalStart + WEEK;
+    const burstReqs = Array.from({ length: 9 }, (_, i) => ({
+      ...request(nominalStart + (i + 1) * 10_000),
+      model: 'Claude Sonnet 4.6'
+    }));
+    const fullPollAt = nominalStart + 2 * MINUTE;
+    const settledPollAt = fullPollAt + MINUTE;
+
+    tracker.observe(
+      [{ displayName: 'Claude and GPT models', buckets: [{ bucketId: '3p-weekly', window: 'weekly', remainingFraction: 1, resetTimeMs: null }] }],
+      burstReqs,
+      claudeRates,
+      fullPollAt,
+      EMAIL
+    );
+    const est = tracker.observe(
+      [{ displayName: 'Claude and GPT models', buckets: [{ bucketId: '3p-weekly', window: 'weekly', remainingFraction: 0.5, resetTimeMs: reset }] }],
+      burstReqs,
+      claudeRates,
+      settledPollAt,
+      EMAIL
+    ).estimates[0];
+
+    assert.equal(est.cycleStartMs, nominalStart);
+    assert.equal(est.observedRequests, 9);
+    assert.ok(est.estimateTokens > 0);
+    assert.ok(est.estimateUsd > 0);
+    const samples = JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
+    assert.equal(samples.some(s => s.fullMarker), false);
+    assert.equal(samples.some(s => s.hasRemoteGap || s.clampedLastFullAt), false);
+  }
+
+  // 2. Pre-upgrade poisoned quota-samples.json (clampedLastFullAt + hasRemoteGap) self-heals on next observe() days later.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-quota-delayed-heal-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const nominalStart = BASE;
+    const reset = nominalStart + WEEK;
+    const fullPollAt = nominalStart + 2 * MINUTE;
+    const settledPollAt = fullPollAt + MINUTE;
+    const burstReqs = Array.from({ length: 9 }, (_, i) => ({
+      ...request(nominalStart + (i + 1) * 10_000),
+      model: 'Claude Sonnet 4.6'
+    }));
+
+    writeFileSync(join(dir, 'quota-samples.json'), JSON.stringify([
+      {
+        id: `${EMAIL}::3p-weekly`,
+        fullMarker: true,
+        active: false,
+        lastFullAt: fullPollAt,
+        resetTimeMs: fullPollAt + WEEK
+      },
+      {
+        id: `${EMAIL}::3p-weekly`,
+        resetTimeMs: reset,
+        active: true,
+        lastAt: settledPollAt + 2 * 86_400_000,
+        clampedLastFullAt: fullPollAt,
+        hasRemoteGap: true,
+        checkpoints: [{ atMs: settledPollAt, fraction: 0.5, observedCost: 0, observedTokens: 0, observedRequests: 0 }],
+        curve: [
+          { atMs: settledPollAt, fraction: 0.5 },
+          { atMs: settledPollAt + 2 * 86_400_000, fraction: 0.5 }
+        ]
+      }
+    ]));
+
+    const tracker = createQuotaTracker(dir);
+    const healed = tracker.observe(
+      [{ displayName: 'Claude and GPT models', buckets: [{ bucketId: '3p-weekly', window: 'weekly', remainingFraction: 0.5, resetTimeMs: reset }] }],
+      burstReqs,
+      claudeRates,
+      settledPollAt + 3 * 86_400_000,
+      EMAIL
+    ).estimates[0];
+
+    assert.equal(healed.cycleStartMs, nominalStart);
+    assert.equal(healed.observedRequests, 9);
+    assert.ok(healed.estimateTokens > 0);
+    assert.ok(healed.estimateUsd > 0);
+    const samples = JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
+    assert.equal(samples.some(s => s.fullMarker), false);
+    assert.equal(samples[0].clampedLastFullAt, undefined);
+    assert.equal(samples[0].hasRemoteGap, undefined);
+  }
+
+  // 3. Continuous 5h usage while early polls still report 100% keeps all cycle-start requests once charges land.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-quota-delayed-5h-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const tracker = createQuotaTracker(dir);
+    const nominalStart = BASE;
+    const reset = nominalStart + FIVE_HOURS;
+    const earlyReqs = [1, 2, 3].map(i => request(nominalStart + i * MINUTE));
+    const laterReqs = [5, 6].map(i => request(nominalStart + i * MINUTE));
+
+    tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: null }] }],
+      earlyReqs,
+      RATES,
+      nominalStart + 4 * MINUTE,
+      EMAIL
+    );
+    const est = tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.95, resetTimeMs: reset }] }],
+      [...earlyReqs, ...laterReqs],
+      RATES,
+      nominalStart + 7 * MINUTE,
+      EMAIL
+    ).estimates[0];
+
+    assert.equal(est.cycleStartMs, nominalStart);
+    assert.equal(est.observedRequests, 5);
+    closeTo(est.estimateUsd, FULL_USD, 0.01, '5h delayed-settlement burst');
+    const samples = JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
+    assert.equal(samples.some(s => s.fullMarker), false);
+    assert.equal(samples.some(s => s.hasRemoteGap), false);
+  }
+
+  // 4. A real 100% reset outside the initial settlement window (> 10m after nominalStartMs) still preserves fullMarker.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-quota-delayed-guard-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const tracker = createQuotaTracker(dir);
+    const nominalStart = BASE;
+    const reset = nominalStart + FIVE_HOURS;
+    const resetAt = nominalStart + 20 * MINUTE;
+    const preReqs = [1, 2, 3].map(i => request(nominalStart + i * MINUTE));
+
+    tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: null }] }],
+      preReqs,
+      RATES,
+      resetAt,
+      EMAIL
+    );
+    const est = tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.8, resetTimeMs: reset }] }],
+      preReqs,
+      RATES,
+      resetAt + MINUTE,
+      EMAIL
+    ).estimates[0];
+
+    assert.equal(est.cycleStartMs, resetAt);
+    assert.equal(est.observedRequests, 0);
+    assert.equal(est.estimateUsd, null);
+    const samples = JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
+    assert.equal(samples.some(s => s.fullMarker), true);
+  }
+
+  // 5. Lazy rollover: previous cycle stays active past its resetTimeMs while user sends requests, then really resets within 10m.
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-quota-lazy-rollover-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const tracker = createQuotaTracker(dir);
+    const oldReset = BASE;
+    const newReset = oldReset + FIVE_HOURS;
+    const oldCycleReqs = [1, 2].map(i => request(oldReset + i * MINUTE));
+    const newCycleReqs = [7, 8, 9].map(i => request(oldReset + i * MINUTE));
+
+    // Old cycle is still active 3m past oldReset while oldCycleReqs ran on it.
+    tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.05, resetTimeMs: oldReset }] }],
+      oldCycleReqs,
+      RATES,
+      oldReset + 3 * MINUTE,
+      EMAIL
+    );
+    // Server performs the real rollover reset to 100% at oldReset + 5m (within 10m of new nominalStart = oldReset).
+    tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 1, resetTimeMs: null }] }],
+      oldCycleReqs,
+      RATES,
+      oldReset + 5 * MINUTE,
+      EMAIL
+    );
+    // New cycle starts with aligned resetTimeMs = oldReset + 5h; oldCycleReqs must stay excluded.
+    const est = tracker.observe(
+      [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.97, resetTimeMs: newReset }] }],
+      [...oldCycleReqs, ...newCycleReqs],
+      RATES,
+      oldReset + 10 * MINUTE,
+      EMAIL
+    ).estimates[0];
+
+    assert.equal(est.cycleStartMs, oldReset + 5 * MINUTE);
+    assert.equal(est.observedRequests, 3);
+    closeTo(est.estimateUsd, FULL_USD, 0.01, 'lazy rollover excludes old-cycle requests');
+    const samples = JSON.parse(readFileSync(join(dir, 'quota-samples.json'), 'utf8'));
+    assert.equal(samples.some(s => s.fullMarker), true);
+  }
+});

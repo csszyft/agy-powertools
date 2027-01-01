@@ -334,6 +334,19 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 
 ## 更新日志
 
+### v2.21.0-beta.37
+
+**新功能**
+- **accounts** 自动切号新增「不等任务结束，直接切换」，默认关闭。开启后，额度到达切号条件就会切换，正在运行的对话和子代理会中断 (#951)
+
+**问题修复**
+- **quota** 修复新周期刚开始就连续使用时，「推算 100% 的额度」一直显示为 - 的问题 (PR #942)
+- **subagents** 修复 Swarm 成员等待后台任务时，侧栏显示的子任务数量偏少的问题 (PR #948)
+- **subagents** 修复 Codex 子智能体面板在调用工具后，把同一段文字显示两遍的问题 (#945, PR #946)
+- **sidebar** 修复在网页端远程控制中看过的对话，从侧栏分组中消失或一直显示未读的问题 (PR #949)
+- **requests** 修复窗口较窄时，请求事件表格需要左右滚动才能看全的问题 (#950)
+- **files** 修复预览 CSV 时，单元格内有引号会让后面的内容挤进同一格的问题 (PR #944)
+
 ### v2.21.0-beta.36
 
 **新功能**
@@ -369,6 +382,9 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 - **wsl** 修复在 WSL 中点击「打开所在文件夹」时，总是打开「文档」文件夹的问题 (#929)
 - **macos** 修复 macOS 和 Linux 上自动重启时，可能把刚打开的新窗口一起关掉的问题 (#934)
 
+<details>
+<summary>v2.21.0-beta.34 / v2.20.0</summary>
+
 ### v2.21.0-beta.34
 
 **新功能**
@@ -380,9 +396,6 @@ Start-Process "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe" -Argument
 - **accounts** 修复额度用完的提示不是英文时，可能不会自动切换账号的问题
 - **subagents** 修复 Kimi K3、GLM-5.4、MiniMax M4 和 Qwen4 的上下文长度被显示得过小，并可能过早压缩的问题 (#912)
 - **subagents** 修复伴生插件启动较慢时，它的子智能体模型列表无法加载的问题 (#909)
-
-<details>
-<summary>v2.21.0-beta.33 / v2.20.0</summary>
 
 ### v2.21.0-beta.33
 

@@ -5489,3 +5489,710 @@ test('Antigravity 2.42+/2.43.0 official i18n: syncNativeGroupMetrics resolves lo
   assert.equal(metric('head-weight'), '500');
   assert.equal(metric('head-color'), 'rgb(161, 161, 170)');
 });
+
+test('keep-read retains externally viewed unread/active chats and handles requireViewed pendingFinish paths', () => {
+  const { document } = createMiniDom();
+  let collapsed = false;
+  const context = vm.createContext({
+    document, setTimeout, clearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      useState: () => [collapsed, value => { collapsed = value; }]
+    }
+  });
+  vm.runInContext(monitorSrc, context);
+
+  const state = {
+    options: { enabled: true, language: 'en', sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true, sidebarRunningGroupKeepRead: true, sidebarRunningBeam: true },
+    active: 'elsewhere',
+    focused: true,
+    running: [],
+    unread: [],
+    dirById: {},
+    summaries: {}
+  };
+  const monitor = context.__agySidebarMonitor({
+    document,
+    adapter: {
+      runningConversations: () => state.running,
+      unreadConversations: () => state.unread,
+      conversationDirectory: () => ({ byId: state.dirById }),
+      store: () => (state.summaries ? { getState: () => ({ trajectorySummaries: { summaries: state.summaries } }) } : null),
+      focusSideQuestion: () => true
+    },
+    options: () => state.options,
+    currentId: () => state.active,
+    isWindowFocused: () => state.focused,
+    navigateToConversation: () => {}
+  });
+  const nodes = id => collectNodes(monitor.RunningGroup()).filter(n => n.props?.['data-testid'] === id);
+
+  try {
+    // 1. Unread chat viewed remotely (active unchanged, entry.viewed false, viewed >= modified) -> retain as read.
+    state.summaries['c-ext-unread'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 200 },
+      annotations: { lastUserViewTime: { seconds: 150 } }
+    };
+    state.unread = [{ id: 'c-ext-unread', title: 'External Unread', status: 'unread', updatedAtMs: 200000 }];
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-ext-unread')?.status, 'unread');
+    state.summaries['c-ext-unread'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 200 },
+      annotations: { lastUserViewTime: { seconds: 205 } }
+    };
+    state.unread = [];
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-ext-unread')?.status, 'read');
+    monitor.clearRetained('c-ext-unread');
+
+    // 2. Running chat finished while watched remotely (skipping unread, sawMainActive true) for both id !== activeId and !focused.
+    state.active = 'elsewhere';
+    state.focused = true;
+    state.summaries['c-ext-run-other'] = { status: 2 };
+    state.running = [{ id: 'c-ext-run-other', title: 'Remote Run Other', status: 'running', updatedAtMs: 300000 }];
+    monitor.sync(true);
+    state.running = [];
+    state.summaries['c-ext-run-other'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 300 },
+      annotations: { lastUserViewTime: { seconds: 300 } }
+    };
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-ext-run-other')?.status, 'read');
+    monitor.clearRetained('c-ext-run-other');
+
+    state.active = 'c-ext-run-blur';
+    state.focused = false;
+    state.summaries['c-ext-run-blur'] = { status: 2 };
+    state.running = [{ id: 'c-ext-run-blur', title: 'Remote Run Blur', status: 'running', updatedAtMs: 310000 }];
+    monitor.sync(true);
+    state.running = [];
+    state.summaries['c-ext-run-blur'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 310 },
+      annotations: { lastUserViewTime: { seconds: 315 } }
+    };
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-ext-run-blur')?.status, 'read');
+    monitor.clearRetained('c-ext-run-blur');
+
+    // 3a. Running chat finishes remotely with summary delayed one frame (status: 0 -> pendingFinish requireViewed: true -> status: 1 + viewed -> read).
+    state.active = 'elsewhere';
+    state.focused = true;
+    state.summaries['c-pf-ext-ok'] = { status: 2 };
+    state.running = [{ id: 'c-pf-ext-ok', title: 'Pending Remote OK', status: 'running', updatedAtMs: 320000 }];
+    monitor.sync(true);
+    state.running = [];
+    state.summaries['c-pf-ext-ok'] = { status: 0 };
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().some(i => i.id === 'c-pf-ext-ok'), false);
+    state.summaries['c-pf-ext-ok'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 320 },
+      annotations: { lastUserViewTime: { seconds: 325 } }
+    };
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-pf-ext-ok')?.status, 'read');
+    monitor.clearRetained('c-pf-ext-ok');
+
+    // 3b. Delayed summary arrives without a remote view timestamp -> do not retain.
+    state.summaries['c-pf-ext-noview'] = { status: 2 };
+    state.running = [{ id: 'c-pf-ext-noview', title: 'Pending Remote NoView', status: 'running', updatedAtMs: 330000 }];
+    monitor.sync(true);
+    state.running = [];
+    state.summaries['c-pf-ext-noview'] = { status: 0 };
+    monitor.sync(true);
+    state.summaries['c-pf-ext-noview'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 330 }
+    };
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().some(i => i.id === 'c-pf-ext-noview'), false);
+
+    // 3c. noteViewedFinished while in pendingFinish (requireViewed: true) -> unwrap entry.item and retain as read.
+    state.summaries['c-pf-note'] = { status: 2 };
+    state.running = [{ id: 'c-pf-note', title: 'Pending Note Title', status: 'running', updatedAtMs: 340000 }];
+    monitor.sync(true);
+    state.running = [];
+    state.summaries['c-pf-note'] = { status: 0 };
+    monitor.sync(true);
+    assert.equal(monitor.noteViewedFinished('c-pf-note'), true);
+    monitor.sync(true);
+    const noted = monitor.getGroupItems().find(i => i.id === 'c-pf-note');
+    assert.equal(noted?.status, 'read');
+    assert.equal(noted?.title, 'Pending Note Title', 'noteViewedFinished must unwrap pendingFinish entry.item');
+    monitor.clearRetained('c-pf-note');
+
+    // 3d. Clear read while in pendingFinish (requireViewed: true) -> must not pollute dismissed, allowing later unread transitions.
+    state.summaries['c-read-seed'] = { status: 1, lastModifiedTime: { seconds: 350 }, annotations: { lastUserViewTime: { seconds: 350 } } };
+    state.unread = [{ id: 'c-read-seed', title: 'Seed Read', status: 'unread', updatedAtMs: 350000 }];
+    monitor.sync(true);
+    state.unread = [];
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-read-seed')?.status, 'read');
+
+    state.summaries['c-pf-clear'] = { status: 2 };
+    state.running = [{ id: 'c-pf-clear', title: 'Pending Clear', status: 'running', updatedAtMs: 360000 }];
+    monitor.sync(true);
+    state.running = [];
+    state.summaries['c-pf-clear'] = { status: 0 };
+    monitor.sync(true);
+    const clearBtns = nodes('agy-sidebar-running-clear-read');
+    assert.equal(clearBtns.length, 1);
+    clearBtns[0].props.onClick(monitorClick);
+    assert.equal(monitor.getGroupItems().some(i => i.id === 'c-read-seed'), false);
+
+    // Later unread transition with the same updatedAtMs must not be blocked by Clear read.
+    state.summaries['c-pf-clear'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 360 },
+      annotations: { lastUserViewTime: { seconds: 300 } }
+    };
+    state.unread = [{ id: 'c-pf-clear', title: 'Pending Clear', status: 'unread', updatedAtMs: 360000 }];
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-pf-clear')?.status, 'unread');
+    state.unread = [];
+    monitor.clearRetained('c-pf-clear');
+
+    // 3e. Returning focus locally (id === activeId && focused) while pendingFinish (requireViewed: true) settles -> retain as read even without remote timestamps.
+    state.active = 'elsewhere';
+    state.focused = true;
+    state.summaries['c-pf-focus'] = { status: 2 };
+    state.running = [{ id: 'c-pf-focus', title: 'Pending Focus', status: 'running', updatedAtMs: 370000 }];
+    monitor.sync(true);
+    state.running = [];
+    state.summaries['c-pf-focus'] = { status: 0 };
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().some(i => i.id === 'c-pf-focus'), false);
+    state.active = 'c-pf-focus';
+    state.focused = true;
+    state.summaries['c-pf-focus'] = { status: 1 };
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-pf-focus')?.status, 'read');
+    state.active = 'elsewhere';
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-pf-focus')?.status, 'read');
+    monitor.clearRetained('c-pf-focus');
+
+    // 3f. pendingFinish (requireViewed: true) settling while finishedChildren.has(id) -> keep /btw unread carrier instead of overwriting as read.
+    state.active = 'elsewhere';
+    state.focused = true;
+    state.summaries['p-pf-btw'] = { status: 2 };
+    state.running = [{ id: 'p-pf-btw', title: 'Pending BTW Parent', projectId: 'proj', status: 'running', updatedAtMs: 380000 }];
+    monitor.sync(true);
+    // Exit frame: main chat leaves runningById with unknown summary into pendingFinish(requireViewed: true) while preview side question enters activeSideQuestions.
+    state.running = [{
+      id: 'p-pf-btw',
+      title: 'Pending BTW Parent',
+      projectId: 'proj',
+      status: 'running',
+      preview: true,
+      sideQuestions: [{ id: 'sq-pf-carrier', title: 'Pending BTW', status: 'running' }]
+    }];
+    state.summaries['p-pf-btw'] = { status: 0 };
+    monitor.sync(true);
+    // Settlement frame: /btw finishes into finishedChildren as the main summary arrives remotely viewed -> preserve /btw unread carrier.
+    state.running = [];
+    state.summaries['p-pf-btw'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 380 },
+      annotations: { lastUserViewTime: { seconds: 385 } }
+    };
+    monitor.sync(true);
+    const pfCarrier = monitor.getGroupItems().find(i => i.id === 'p-pf-btw');
+    assert.equal(pfCarrier?.status, 'unread', 'pendingFinish(requireViewed) must not overwrite /btw unread carrier with read');
+    assert.equal(pfCarrier?.sideQuestionCarrier, true);
+    assert.equal(pfCarrier?.sideQuestions?.[0]?.id, 'sq-pf-carrier');
+  } finally {
+    monitor.dispose();
+  }
+});
+
+test('keep-read clear-read with active machine filter preserves out-of-scope pendingFinish and drops in-scope requireViewed without polluting dismissed', () => {
+  const { document } = createMiniDom();
+  let collapsed = false;
+  const context = vm.createContext({
+    document, setTimeout, clearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      useState: () => [collapsed, value => { collapsed = value; }]
+    }
+  });
+  vm.runInContext(monitorSrc, context);
+
+  let filterActive = false;
+  const state = {
+    options: { enabled: true, language: 'en', sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true, sidebarRunningGroupKeepRead: true },
+    active: 'elsewhere',
+    focused: true,
+    running: [],
+    unread: [],
+    dirById: {
+      'c-scope-seed': { id: 'c-scope-seed', title: 'Scoped Read Seed', projectId: 'proj-in', updatedAtMs: 350000 },
+      'c-pf-in': { id: 'c-pf-in', title: 'Pending In Scope', projectId: 'proj-in', updatedAtMs: 360000 },
+      'c-pf-out-remote': { id: 'c-pf-out-remote', title: 'Pending Out Remote', projectId: 'proj-out', updatedAtMs: 360000 },
+      'c-pf-out-local': { id: 'c-pf-out-local', title: 'Pending Out Local', projectId: 'proj-out', updatedAtMs: 360000 }
+    },
+    summaries: {}
+  };
+  const machineFilter = {
+    active: () => filterActive,
+    matches: item => item?.projectId === 'proj-in'
+  };
+  const monitor = context.__agySidebarMonitor({
+    document,
+    machineFilter: () => machineFilter,
+    adapter: {
+      canFilterSidebarItems: () => true,
+      runningConversations: () => state.running,
+      unreadConversations: () => state.unread,
+      conversationDirectory: () => ({ byId: state.dirById }),
+      store: () => ({ getState: () => ({ trajectorySummaries: { summaries: state.summaries } }) }),
+      focusSideQuestion: () => true
+    },
+    options: () => state.options,
+    currentId: () => state.active,
+    isWindowFocused: () => state.focused,
+    navigateToConversation: () => {}
+  });
+  const nodes = id => collectNodes(monitor.RunningGroup()).filter(n => n.props?.['data-testid'] === id);
+
+  try {
+    // Seed a retained read chat in proj-in so Clear read is rendered under the active filter.
+    state.summaries['c-scope-seed'] = { status: 1, lastModifiedTime: { seconds: 350 }, annotations: { lastUserViewTime: { seconds: 350 } } };
+    state.unread = [{ id: 'c-scope-seed', title: 'Scoped Read Seed', projectId: 'proj-in', status: 'unread', updatedAtMs: 350000 }];
+    monitor.sync(true);
+    state.unread = [];
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-scope-seed')?.status, 'read');
+
+    // Stage an out-of-scope locally focused pendingFinish entry (requireViewed: false).
+    state.active = 'c-pf-out-local';
+    state.focused = true;
+    state.summaries['c-pf-out-local'] = { status: 2 };
+    state.running = [{ id: 'c-pf-out-local', title: 'Pending Out Local', projectId: 'proj-out', status: 'running', updatedAtMs: 360000 }];
+    monitor.sync(true);
+    state.running = [];
+    state.summaries['c-pf-out-local'] = { status: 0 };
+    monitor.sync(true);
+
+    // Stage both an in-scope and an out-of-scope remote pendingFinish entry (requireViewed: true).
+    state.active = 'elsewhere';
+    state.summaries['c-pf-in'] = { status: 2 };
+    state.summaries['c-pf-out-remote'] = { status: 2 };
+    state.running = [
+      { id: 'c-pf-in', title: 'Pending In Scope', projectId: 'proj-in', status: 'running', updatedAtMs: 360000 },
+      { id: 'c-pf-out-remote', title: 'Pending Out Remote', projectId: 'proj-out', status: 'running', updatedAtMs: 360000 }
+    ];
+    monitor.sync(true);
+    state.running = [];
+    state.summaries['c-pf-in'] = { status: 0 };
+    state.summaries['c-pf-out-remote'] = { status: 0 };
+    monitor.sync(true);
+
+    // Activate machine filter for proj-in and click Clear read.
+    filterActive = true;
+    monitor.sync(true);
+    const clearBtns = nodes('agy-sidebar-running-clear-read');
+    assert.equal(clearBtns.length, 1);
+    clearBtns[0].props.onClick(monitorClick);
+    assert.equal(monitor.getGroupItems().some(i => i.id === 'c-scope-seed'), false);
+
+    // Disable filter and settle all pending summaries: out-of-scope entries remain in pendingFinish and become read,
+    // while in-scope requireViewed entry was dropped from pendingFinish and does not auto-retain.
+    filterActive = false;
+    state.summaries['c-pf-out-local'] = { status: 1, lastModifiedTime: { seconds: 360 } };
+    state.summaries['c-pf-out-remote'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 360 },
+      annotations: { lastUserViewTime: { seconds: 365 } }
+    };
+    state.summaries['c-pf-in'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 360 },
+      annotations: { lastUserViewTime: { seconds: 365 } }
+    };
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-pf-out-local')?.status, 'read', 'Out-of-scope locally pending item must be preserved across scoped Clear read');
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-pf-out-remote')?.status, 'read', 'Out-of-scope remote pending item must be preserved across scoped Clear read');
+    assert.equal(monitor.getGroupItems().some(i => i.id === 'c-pf-in'), false, 'In-scope requireViewed pending item must be removed from pendingFinish');
+
+    // Confirm c-pf-in did not pollute dismissed: entering unread with the same updatedAtMs and then viewing retains it as read.
+    state.summaries['c-pf-in'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 360 },
+      annotations: { lastUserViewTime: { seconds: 300 } }
+    };
+    state.unread = [{ id: 'c-pf-in', title: 'Pending In Scope', projectId: 'proj-in', status: 'unread', updatedAtMs: 360000 }];
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-pf-in')?.status, 'unread');
+    state.summaries['c-pf-in'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 360 },
+      annotations: { lastUserViewTime: { seconds: 365 } }
+    };
+    state.unread = [];
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-pf-in')?.status, 'read', 'In-scope requireViewed entry must not pollute dismissed');
+  } finally {
+    monitor.dispose();
+  }
+});
+
+test('keep-read with real viewed summaries preserves /btw carriers and avoids retaining zombie subagent parents', async () => {
+  const { document } = createMiniDom();
+  let collapsed = false;
+  const context = vm.createContext({
+    document, setTimeout, clearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      useState: () => [collapsed, value => { collapsed = value; }]
+    }
+  });
+  vm.runInContext(monitorSrc, context);
+
+  const state = {
+    options: { enabled: true, language: 'en', sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: true, sidebarRunningGroupKeepRead: true },
+    active: 'elsewhere',
+    focused: true,
+    running: [],
+    unread: [],
+    summaries: {}
+  };
+  const monitor = context.__agySidebarMonitor({
+    document,
+    adapter: {
+      runningConversations: () => state.running,
+      unreadConversations: () => state.unread,
+      store: () => ({ getState: () => ({ trajectorySummaries: { summaries: state.summaries } }) }),
+      focusSideQuestion: () => false
+    },
+    options: () => state.options,
+    currentId: () => state.active,
+    isWindowFocused: () => state.focused,
+    navigateToConversation: id => { state.active = id; }
+  });
+  const nodes = id => collectNodes(monitor.RunningGroup()).filter(n => n.props?.['data-testid'] === id);
+
+  try {
+    // 1. Idle parent already viewed remotely with an active /btw: when /btw ends, parent stays unread (sideQuestionCarrier),
+    // becomes carrierOnly after opening /btw, and disappears once the /btw row is dismissed.
+    state.summaries['p-btw-idle'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 200 },
+      annotations: { lastUserViewTime: { seconds: 210 } }
+    };
+    state.running = [{
+      id: 'p-btw-idle',
+      title: 'Idle Parent',
+      projectId: 'proj',
+      status: 'running',
+      activeSubagents: 1,
+      sideQuestions: [{ id: 'sq-idle-1', title: 'Idle BTW', status: 'running' }]
+    }];
+    monitor.sync(true);
+    state.running = [];
+    monitor.sync(true);
+    let item = monitor.getGroupItems().find(i => i.id === 'p-btw-idle');
+    assert.equal(item?.status, 'unread');
+    assert.equal(item?.sideQuestionCarrier, true);
+    assert.equal(nodes('agy-sidebar-running-side-question').length, 1);
+
+    await nodes('agy-sidebar-running-side-question')[0].props.onClick(monitorClick);
+    state.active = 'elsewhere';
+    monitor.sync(true);
+    item = monitor.getGroupItems().find(i => i.id === 'p-btw-idle');
+    assert.equal(item?.carrierOnly, true);
+    assert.equal(item?.sideQuestions?.[0]?.status, 'read');
+
+    nodes('agy-running-dismiss-side-sq-idle-1')[0].props.onClick(monitorClick);
+    assert.equal(monitor.RunningGroup(), null, 'Removing the sole /btw must drop its carrierOnly parent');
+
+    // 2. Active parent with an active /btw finishing together while remotely viewed: finishedChildren guard preserves the /btw carrier.
+    state.summaries['p-btw-main'] = { status: 2 };
+    state.running = [{
+      id: 'p-btw-main',
+      title: 'Active Parent With BTW',
+      projectId: 'proj',
+      status: 'running',
+      activeSubagents: 1,
+      sideQuestions: [{ id: 'sq-main-1', title: 'Main BTW', status: 'running' }]
+    }];
+    monitor.sync(true);
+    state.running = [];
+    state.summaries['p-btw-main'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 250 },
+      annotations: { lastUserViewTime: { seconds: 260 } }
+    };
+    monitor.sync(true);
+    item = monitor.getGroupItems().find(i => i.id === 'p-btw-main');
+    assert.equal(item?.status, 'unread');
+    assert.equal(item?.sideQuestionCarrier, true);
+
+    await nodes('agy-sidebar-running-side-question')[0].props.onClick(monitorClick);
+    state.active = 'elsewhere';
+    monitor.sync(true);
+    item = monitor.getGroupItems().find(i => i.id === 'p-btw-main');
+    assert.equal(item?.carrierOnly, true);
+    nodes('agy-running-dismiss-side-sq-main-1')[0].props.onClick(monitorClick);
+    assert.equal(monitor.RunningGroup(), null);
+
+    // 3. Zombie subagent (idle parent status: 1, viewed >= modified) exits -> sawMainActive is false, so idle parent is not retained.
+    state.summaries['p-zombie'] = {
+      status: 1,
+      lastModifiedTime: { seconds: 100 },
+      annotations: { lastUserViewTime: { seconds: 150 } }
+    };
+    state.running = [{ id: 'p-zombie', title: 'Zombie Parent', status: 'running', activeSubagents: 1 }];
+    monitor.sync(true);
+    state.running = [];
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().some(i => i.id === 'p-zombie'), false, 'Zombie subagent exit must not retain idle parent');
+  } finally {
+    monitor.dispose();
+  }
+});
+
+test('keep-read external view boundary regressions: toggles, invalidation, dismissed, timestamps, and createdTime fallback', () => {
+  const { document } = createMiniDom();
+  let collapsed = false;
+  const context = vm.createContext({
+    document, setTimeout, clearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      useState: () => [collapsed, value => { collapsed = value; }]
+    }
+  });
+  vm.runInContext(monitorSrc, context);
+
+  const state = {
+    options: { enabled: true, language: 'en', sidebarRunningGroup: true, sidebarRunningGroupKeepUnread: false, sidebarRunningGroupKeepRead: true },
+    active: 'elsewhere',
+    focused: true,
+    running: [],
+    unread: [],
+    dirById: {},
+    summaries: {}
+  };
+  const monitor = context.__agySidebarMonitor({
+    document,
+    adapter: {
+      runningConversations: () => state.running,
+      unreadConversations: () => state.unread,
+      conversationDirectory: () => ({ byId: state.dirById }),
+      store: () => ({ getState: () => ({ trajectorySummaries: { summaries: state.summaries } }) }),
+      focusSideQuestion: () => true
+    },
+    options: () => state.options,
+    currentId: () => state.active,
+    isWindowFocused: () => state.focused,
+    navigateToConversation: () => {}
+  });
+
+  try {
+    // 1. keepUnread: false & keepRead: true -> remote view still retains as read.
+    state.summaries['c-only-read'] = { status: 1, lastModifiedTime: { seconds: 200 }, annotations: { lastUserViewTime: { seconds: 100 } } };
+    state.unread = [{ id: 'c-only-read', title: 'Only Read', status: 'unread', updatedAtMs: 200000 }];
+    monitor.sync(true);
+    state.summaries['c-only-read'] = { status: 1, lastModifiedTime: { seconds: 200 }, annotations: { lastUserViewTime: { seconds: 205 } } };
+    state.unread = [];
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-only-read')?.status, 'read');
+    monitor.clearRetained('c-only-read');
+
+    // 2. keepRead: false -> remote view is not retained.
+    state.options.sidebarRunningGroupKeepUnread = true;
+    state.options.sidebarRunningGroupKeepRead = false;
+    state.summaries['c-no-keep-read'] = { status: 1, lastModifiedTime: { seconds: 210 }, annotations: { lastUserViewTime: { seconds: 100 } } };
+    state.unread = [{ id: 'c-no-keep-read', title: 'No KeepRead', status: 'unread', updatedAtMs: 210000 }];
+    monitor.sync(true);
+    state.summaries['c-no-keep-read'] = { status: 1, lastModifiedTime: { seconds: 210 }, annotations: { lastUserViewTime: { seconds: 215 } } };
+    state.unread = [];
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().some(i => i.id === 'c-no-keep-read'), false);
+
+    // Re-enable keepRead: true to cover negative boundary cases and createdTime fallback.
+    state.options.sidebarRunningGroupKeepRead = true;
+
+    // 3. Archived, killed, missing summary, still markedAsUnread, or insufficient timestamps must not retain.
+    const negativeCases = [
+      ['c-archived', { status: 1, lastModifiedTime: { seconds: 220 }, annotations: { lastUserViewTime: { seconds: 230 }, archived: true } }],
+      ['c-killed', { status: 1, killed: true, lastModifiedTime: { seconds: 220 }, annotations: { lastUserViewTime: { seconds: 230 } } }],
+      ['c-missing-summary', null],
+      ['c-still-marked', { status: 1, lastModifiedTime: { seconds: 220 }, annotations: { lastUserViewTime: { seconds: 230 }, markedAsUnread: true } }],
+      ['c-older-view', { status: 1, lastModifiedTime: { seconds: 220 }, annotations: { lastUserViewTime: { seconds: 219 } } }],
+      ['c-zero-view', { status: 1, lastModifiedTime: { seconds: 220 }, annotations: { lastUserViewTime: { seconds: 0 } } }],
+      ['c-zero-mod', { status: 1, annotations: { lastUserViewTime: { seconds: 230 } } }]
+    ];
+    for (const [id, finalSummary] of negativeCases) {
+      state.summaries[id] = { status: 1, lastModifiedTime: { seconds: 220 }, annotations: { lastUserViewTime: { seconds: 100 } } };
+      state.unread = [{ id, title: id, status: 'unread', updatedAtMs: 220000 }];
+      monitor.sync(true);
+      if (finalSummary) state.summaries[id] = finalSummary;
+      else delete state.summaries[id];
+      state.unread = [];
+      monitor.sync(true);
+      assert.equal(monitor.getGroupItems().some(i => i.id === id), false, `case ${id} must not be retained as read`);
+    }
+
+    // Dismissed chat must not be retained even when remotely viewed.
+    state.summaries['c-dismissed'] = { status: 1, lastModifiedTime: { seconds: 240 }, annotations: { lastUserViewTime: { seconds: 100 } } };
+    state.unread = [{ id: 'c-dismissed', title: 'Dismissed', status: 'unread', updatedAtMs: 240000 }];
+    monitor.sync(true);
+    monitor.clearRetained('c-dismissed');
+    state.summaries['c-dismissed'] = { status: 1, lastModifiedTime: { seconds: 240 }, annotations: { lastUserViewTime: { seconds: 250 } } };
+    state.unread = [];
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().some(i => i.id === 'c-dismissed'), false, 'dismissed chat must not be retained');
+
+    // 4. Manually marked unread missing lastModifiedTime falls back to createdTime when remotely viewed.
+    state.summaries['c-created-fallback'] = {
+      status: 1,
+      createdTime: { seconds: 300 },
+      annotations: { markedAsUnread: true, lastUserViewTime: { seconds: 250 } }
+    };
+    state.unread = [{ id: 'c-created-fallback', title: 'Created Fallback', status: 'unread', updatedAtMs: 300000, markedAsUnread: true }];
+    monitor.sync(true);
+    state.summaries['c-created-fallback'] = {
+      status: 1,
+      createdTime: { seconds: 300 },
+      annotations: { markedAsUnread: false, lastUserViewTime: { seconds: 305 } }
+    };
+    state.unread = [];
+    monitor.sync(true);
+    assert.equal(monitor.getGroupItems().find(i => i.id === 'c-created-fallback')?.status, 'read');
+  } finally {
+    monitor.dispose();
+  }
+});
+
+test('native-client and sidebar-monitor integration transitions BigInt-timestamped unread and active chats to read on remote view', () => {
+  let summaries = {
+    'c-bigint-unread': {
+      status: 1,
+      summary: 'BigInt Unread',
+      lastModifiedTime: { seconds: 1700000100n, nanos: 0 },
+      annotations: { lastUserViewTime: { seconds: 1700000050n, nanos: 0 } }
+    },
+    'c-bigint-run': {
+      status: 2,
+      summary: 'BigInt Running',
+      lastModifiedTime: { seconds: 1700000180n, nanos: 0 },
+      annotations: { lastUserViewTime: { seconds: 1700000100n, nanos: 0 } }
+    }
+  };
+  let storeState = {
+    trajectorySummaries: { summaries },
+    projects: { projects: {} },
+    conversation: { localLastViewedTimes: {} }
+  };
+  const storeListeners = new Set();
+  const reduxStore = {
+    getState: () => storeState,
+    dispatch() {},
+    subscribe: fn => {
+      storeListeners.add(fn);
+      return () => storeListeners.delete(fn);
+    }
+  };
+  const emitStore = nextSummaries => {
+    summaries = nextSummaries;
+    storeState = { ...storeState, trajectorySummaries: { summaries } };
+    for (const fn of [...storeListeners]) fn();
+  };
+  const rootFiberEl = {
+    '__reactFiber$ext': {
+      tag: 10,
+      type: {},
+      memoizedProps: { value: { store: reduxStore } },
+      return: null
+    }
+  };
+  const timers = new Map();
+  let nextTimerId = 1;
+  const fakeSetTimeout = fn => {
+    const id = nextTimerId++;
+    timers.set(id, fn);
+    return id;
+  };
+  const fakeClearTimeout = id => { timers.delete(id); };
+  const flushTimers = () => {
+    for (const [id, fn] of [...timers.entries()]) {
+      timers.delete(id);
+      fn();
+    }
+  };
+
+  const sharedCtx = vm.createContext({
+    location: { pathname: '/c/elsewhere', search: '' },
+    document: {
+      querySelector: sel => sel === '[data-testid="side-question-tab-conversation"]' ? null : rootFiberEl,
+      querySelectorAll: () => [rootFiberEl]
+    },
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+      useSyncExternalStore: (_, getSnap) => getSnap(),
+      useState: init => [init, () => {}]
+    }
+  });
+  vm.runInContext(clientSrc, sharedCtx);
+  vm.runInContext(monitorSrc, sharedCtx);
+
+  const realAdapter = sharedCtx.__agyNativeAdapter;
+  const monitor = sharedCtx.__agySidebarMonitor({
+    document: sharedCtx.document,
+    adapter: realAdapter,
+    options: () => ({
+      enabled: true,
+      language: 'en',
+      sidebarRunningGroup: true,
+      sidebarRunningGroupKeepUnread: true,
+      sidebarRunningGroupKeepRead: true
+    }),
+    currentId: () => 'elsewhere',
+    isWindowFocused: () => true,
+    navigateToConversation: () => {}
+  });
+
+  try {
+    // Initial state: verify real sidebarCacheState works, with c-bigint-unread as unread and c-bigint-run as running.
+    const cacheBefore = realAdapter.sidebarCacheState('unread');
+    assert.ok(cacheBefore);
+    monitor.sync(true);
+    let items = monitor.getGroupItems();
+    assert.equal(items.find(i => i.id === 'c-bigint-unread')?.status, 'unread');
+    assert.equal(items.find(i => i.id === 'c-bigint-run')?.status, 'running');
+    assert.ok(storeListeners.size > 0, 'monitor must subscribe to real native-client store');
+
+    // Remote sync update: BigInt lastUserViewTime catches up/exceeds lastModifiedTime while c-bigint-run completes remotely viewed.
+    emitStore({
+      'c-bigint-unread': {
+        status: 1,
+        summary: 'BigInt Unread',
+        lastModifiedTime: { seconds: 1700000100n, nanos: 0 },
+        annotations: { lastUserViewTime: { seconds: 1700000105n, nanos: 0 } }
+      },
+      'c-bigint-run': {
+        status: 1,
+        summary: 'BigInt Running',
+        lastModifiedTime: { seconds: 1700000200n, nanos: 0 },
+        annotations: { lastUserViewTime: { seconds: 1700000200n, nanos: 0 } }
+      }
+    });
+    assert.notEqual(realAdapter.sidebarCacheState('unread'), cacheBefore, 'unread sidebarCacheState must rotate on summaries change');
+    flushTimers();
+
+    assert.equal(realAdapter.unreadConversations('elsewhere', true).length, 0);
+    items = monitor.getGroupItems();
+    assert.equal(items.find(i => i.id === 'c-bigint-unread')?.status, 'read');
+    assert.equal(items.find(i => i.id === 'c-bigint-run')?.status, 'read');
+  } finally {
+    monitor.dispose();
+    realAdapter.dispose();
+  }
+});

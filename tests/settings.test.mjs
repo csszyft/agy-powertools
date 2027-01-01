@@ -2025,6 +2025,8 @@ test('autoSwitchThreshold defaults to switching when the quota runs out and only
     const store = createSettingsStore(dir);
     assert.equal(store.get().autoSwitchThreshold, 0);
     assert.equal(NON_PORTABLE_SETTING_KEYS.has('autoSwitchThreshold'), true);
+    assert.equal(store.get().autoSwitchForce, false);
+    assert.equal(NON_PORTABLE_SETTING_KEYS.has('autoSwitchForce'), true);
     for (const value of [5, 20, 0]) {
       store.set({ autoSwitchThreshold: value });
       assert.equal(createSettingsStore(dir).get().autoSwitchThreshold, value);
