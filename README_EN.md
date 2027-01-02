@@ -334,6 +334,12 @@ The extensions below are maintained and published independently by community aut
 
 ## Changelog
 
+### v2.21.0-beta.38
+
+**Bug Fixes**
+- **ai** Fix intent prediction and prompt enhancement returning nothing when the AI service only supports streaming, or with some models that think first (#952, PR #953)
+- **privacy** Fix cookies and some login tokens in pasted requests not being masked before they are sent to the AI service (#955, PR #956)
+
 ### v2.21.0-beta.37
 
 **Features**
@@ -360,6 +366,9 @@ The extensions below are maintained and published independently by community aut
 - **requests** Fix overlapping text in the Requests table in some languages (#939, PR #940)
 - **files** Fix CSV previews splitting columns incorrectly when a cell contains line breaks (PR #935)
 
+<details>
+<summary>v2.21.0-beta.35 / v2.20.0</summary>
+
 ### v2.21.0-beta.35
 
 **Features**
@@ -381,9 +390,6 @@ The extensions below are maintained and published independently by community aut
 - **files** Fix the editor window sometimes staying hidden when opening a file in VS Code or another editor on Windows (#927, PR #932)
 - **wsl** Fix the option to open a file’s folder always opening Documents in WSL (#929)
 - **macos** Fix automatic restarts on macOS and Linux sometimes closing a window that was just opened (#934)
-
-<details>
-<summary>v2.21.0-beta.34 / v2.20.0</summary>
 
 ### v2.21.0-beta.34
 

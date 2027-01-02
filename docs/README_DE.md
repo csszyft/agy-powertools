@@ -334,6 +334,12 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 
 ## Changelog
 
+### v2.21.0-beta.38
+
+**Fehlerbehebungen**
+- **ai** Behoben, dass Absichtsvorhersage und Prompt-Verbesserung kein Ergebnis lieferten, wenn der KI-Dienst nur Streaming unterstützt oder ein Modell zuerst nachdenkt (#952, PR #953)
+- **privacy** Behoben, dass Cookies und einige Anmeldetoken in eingefügten Anfragen vor dem Senden an den KI-Dienst nicht unkenntlich gemacht wurden (#955, PR #956)
+
 ### v2.21.0-beta.37
 
 **Neue Funktionen**
@@ -360,6 +366,9 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **requests** Überlappende Texte in der Anfragetabelle in einigen Sprachen behoben (#939, PR #940)
 - **files** Behoben, dass CSV-Vorschauen Spalten falsch trennten, wenn eine Zelle Zeilenumbrüche enthält (PR #935)
 
+<details>
+<summary>v2.21.0-beta.35 / v2.20.0</summary>
+
 ### v2.21.0-beta.35
 
 **Neue Funktionen**
@@ -381,9 +390,6 @@ Die folgenden Erweiterungen werden unabhängig von Community-Autoren gepflegt un
 - **files** Behoben, dass das Editorfenster unter Windows beim Öffnen einer Datei in VS Code oder einem anderen Editor verborgen bleiben konnte (#927, PR #932)
 - **wsl** Behoben, dass beim Öffnen des Ordners einer Datei in WSL immer der Ordner Dokumente geöffnet wurde (#929)
 - **macos** Behoben, dass automatische Neustarts unter macOS und Linux manchmal ein gerade geöffnetes Fenster schlossen (#934)
-
-<details>
-<summary>v2.21.0-beta.34 / v2.20.0</summary>
 
 ### v2.21.0-beta.34
 
